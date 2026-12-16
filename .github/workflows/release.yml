@@ -1,0 +1,142 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Builds Lantern Link's Linux downloads on GitHub and makes a DRAFT release.
+# (The Windows app has its own workflow, release-windows.yml, on the
+# windows branch, started by tags named windows-v...)
+#
+# How a release goes:
+#   1. Set the version in app/Cargo.toml and write the notes in
+#      docs/release-notes/<tag>.md (first line "# Title", the rest is the
+#      description). Without that file, GitHub writes plain notes itself.
+#   2. Push a tag named v<version>, for example v0.2.0 or v0.2.0-early.
+#      A tag with a dash in it (v0.2.0-early) becomes a pre-release.
+#   3. This workflow runs the tests, builds the .deb and the AppImage, adds
+#      SHA256SUMS and makes a draft release with all of it attached.
+#   4. The project owner opens the draft on the Releases page and presses
+#      Publish. Nothing is public until then.
+#
+# "Run workflow" on the Actions page (or a push to release-setup) only
+# builds and checks; it never makes a release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+    branches: ["release-setup"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: write   # only the last step uses it, to make the draft
+    env:
+      # linuxdeploy and its Qt plugin, pinned to fixed releases and checked
+      # against these SHA-256 sums before they run.
+      LINUXDEPLOY_URL: https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage
+      LINUXDEPLOY_SHA256: ""
+      LINUXDEPLOY_PLUGIN_QT_URL: https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-qt-x86_64.AppImage
+      LINUXDEPLOY_PLUGIN_QT_SHA256: ""
+    steps:
+      - name: Get the code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Check the tag matches the version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -n 1)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag=$GITHUB_REF_NAME
+            case "$tag" in
+              "v$version"|"v$version"-*) ;;
+              *) echo "::error::Tag $tag doesn't match the version $version in app/Cargo.toml"; exit 1 ;;
+            esac
+          fi
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config dpkg-dev file xvfb xauth \
+            qt6-base-dev qt6-base-dev-tools qmake6 qt6-declarative-dev \
+            qt6-wayland qt6-wayland-dev libpipewire-0.3-dev \
+            libgl-dev libegl-dev libxkbcommon-dev \
+            qml6-module-qtqml qml6-module-qtquick \
+            qml6-module-qtquick-controls qml6-module-qtquick-templates \
+            qml6-module-qtquick-window qml6-module-qtqml-workerscript \
+            qml6-module-qt-labs-platform qt6-qpa-plugins
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - name: Run the tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: cargo test --locked --workspace
+
+      - name: Get linuxdeploy (pinned, checked)
+        run: |
+          mkdir -p "$RUNNER_TEMP/tools"
+          cd "$RUNNER_TEMP/tools"
+          curl -fsSL -o linuxdeploy "$LINUXDEPLOY_URL"
+          curl -fsSL -o linuxdeploy-plugin-qt "$LINUXDEPLOY_PLUGIN_QT_URL"
+          for f in linuxdeploy:LINUXDEPLOY_SHA256 linuxdeploy-plugin-qt:LINUXDEPLOY_PLUGIN_QT_SHA256; do
+            file=${f%%:*}; want=$(printenv "${f#*:}" || true)
+            got=$(sha256sum "$file" | cut -d' ' -f1)
+            echo "::notice title=$file sha256::$got"
+            if [ -z "$want" ]; then
+              if [ "$GITHUB_REF_TYPE" = tag ]; then echo "::error::No checksum pinned for $file"; exit 1; fi
+            elif [ "$got" != "$want" ]; then
+              echo "::error::$file checksum is $got, expected $want"; exit 1
+            fi
+          done
+          chmod +x linuxdeploy linuxdeploy-plugin-qt
+
+      - name: Build the .deb
+        run: sh packaging/deb/build-deb.sh "$RUNNER_TEMP/out"
+
+      - name: Build the AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          QMAKE: qmake6
+        run: |
+          LINUXDEPLOY="$RUNNER_TEMP/tools/linuxdeploy" \
+          LINUXDEPLOY_PLUGIN_QT="$RUNNER_TEMP/tools/linuxdeploy-plugin-qt" \
+            sh packaging/appimage/build-appimage.sh "$RUNNER_TEMP/out"
+
+      - name: Add checksums
+        run: |
+          cd "$RUNNER_TEMP/out"
+          ls -l
+          sha256sum Lantern_Link-*-x86_64.AppImage lantern-link_*_amd64.deb > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Make the draft release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$GITHUB_REF_NAME
+          notes=docs/release-notes/$tag.md
+          set -- --draft --verify-tag
+          case "$tag" in *-*) set -- "$@" --prerelease --latest=false ;; esac
+          if [ -f "$notes" ]; then
+            title=$(head -n 1 "$notes" | sed 's/^# *//')
+            tail -n +2 "$notes" > "$RUNNER_TEMP/notes.md"
+            set -- "$@" --title "$title" --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            set -- "$@" --title "Lantern Link ${tag#v}" --generate-notes
+          fi
+          gh release create "$tag" "$@" --repo "$GITHUB_REPOSITORY" \
+            "$RUNNER_TEMP"/out/Lantern_Link-*-x86_64.AppImage \
+            "$RUNNER_TEMP"/out/lantern-link_*_amd64.deb \
+            "$RUNNER_TEMP"/out/SHA256SUMS
+          echo "::notice::Draft release for $tag is ready. Publish it on the Releases page."
