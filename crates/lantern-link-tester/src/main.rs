@@ -16,11 +16,11 @@ use lantern_link::link_api::*;
 use lantern_link::link_udp::UdpLink;
 use lantern_link::net;
 use lantern_link::report::{TestReport, utc_text};
-use std::sync::atomic::{AtomicBool, Ordering};
 use lantern_link::test_sound::{Pacer, Sound, identify};
 use std::io::{BufRead, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
@@ -83,7 +83,8 @@ fn usage(problem: Option<String>) -> ! {
 }
 
 fn number<T: std::str::FromStr>(opt: &str, v: String) -> T {
-    v.parse().unwrap_or_else(|_| usage(Some(format!("{opt} {v} (it needs a number)"))))
+    v.parse()
+        .unwrap_or_else(|_| usage(Some(format!("{opt} {v} (it needs a number)"))))
 }
 
 fn parse_opts() -> Opts {
@@ -101,7 +102,10 @@ fn parse_opts() -> Opts {
     };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
-        let mut val = || args.next().unwrap_or_else(|| usage(Some(format!("{a} (it needs a value after it)"))));
+        let mut val = || {
+            args.next()
+                .unwrap_or_else(|| usage(Some(format!("{a} (it needs a value after it)"))))
+        };
         match a.as_str() {
             "--connect" => o.connect = Some(val()),
             "--seconds" => o.seconds = Some(number("--seconds", val())),
@@ -113,7 +117,9 @@ fn parse_opts() -> Opts {
             "--port" => o.port = number("--port", val()),
             "--sound" => {
                 let v = val();
-                o.sound = Sound::from_key(&v).unwrap_or_else(|| usage(Some(format!("--sound {v} (use tones, music or leftright)"))))
+                o.sound = Sound::from_key(&v).unwrap_or_else(|| {
+                    usage(Some(format!("--sound {v} (use tones, music or leftright)")))
+                })
             }
             // Developers' test: pretend this PC's clock is off.
             "--skew-ms" => o.skew_ms = number("--skew-ms", val()),
@@ -146,7 +152,10 @@ fn typed_lines() -> Receiver<Option<String>> {
                 // Odd characters don't stop typing from working.
                 Ok(_) => {
                     errors = 0;
-                    if tx.send(Some(String::from_utf8_lossy(&line).trim().to_string())).is_err() {
+                    if tx
+                        .send(Some(String::from_utf8_lossy(&line).trim().to_string()))
+                        .is_err()
+                    {
                         return;
                     }
                 }
@@ -187,7 +196,13 @@ fn flush() {
 }
 
 fn platform() -> &'static str {
-    if cfg!(windows) { "Windows" } else if cfg!(target_os = "linux") { "Linux" } else { "other" }
+    if cfg!(windows) {
+        "Windows"
+    } else if cfg!(target_os = "linux") {
+        "Linux"
+    } else {
+        "other"
+    }
 }
 
 fn print_addresses() {
@@ -200,7 +215,9 @@ fn print_addresses() {
 /// A typed address that's one slip away from a home address (192.168...),
 /// like 192.169.1.5 or 129.168.1.5: the home address it most likely meant.
 fn near_miss(ip: std::net::IpAddr) -> Option<std::net::Ipv4Addr> {
-    let std::net::IpAddr::V4(v4) = ip else { return None };
+    let std::net::IpAddr::V4(v4) = ip else {
+        return None;
+    };
     let [a, b, c, d] = v4.octets();
     if (a, b) == (192, 168) {
         return None;
@@ -217,12 +234,14 @@ fn near_miss(ip: std::net::IpAddr) -> Option<std::net::Ipv4Addr> {
                 t == wb
             })
         };
-        let one_digit = xs.len() == ws.len() && xs.bytes().zip(ws.bytes()).filter(|(p, q)| p != q).count() == 1;
-        let dropped = xs.len() + 1 == ws.len() && (0..ws.len()).any(|i| {
-            let mut w = ws.clone();
-            w.remove(i);
-            w == xs
-        });
+        let one_digit =
+            xs.len() == ws.len() && xs.bytes().zip(ws.bytes()).filter(|(p, q)| p != q).count() == 1;
+        let dropped = xs.len() + 1 == ws.len()
+            && (0..ws.len()).any(|i| {
+                let mut w = ws.clone();
+                w.remove(i);
+                w == xs
+            });
         swapped || one_digit || dropped
     };
     let near = (a == 192 && close(b, 168)) || (b == 168 && close(a, 192));
@@ -233,7 +252,7 @@ fn near_miss(ip: std::net::IpAddr) -> Option<std::net::Ipv4Addr> {
 fn ask_address() {
     println!();
     println!("Type the address the other person sent you (numbers with dots,");
-    println!("like 81.2.69.160), then press Enter:");
+    println!("like 203.0.113.7), then press Enter:");
     flush();
 }
 
@@ -264,7 +283,11 @@ fn main() {
     #[cfg(unix)]
     unix_close::catch_close();
     let lines = typed_lines();
-    let code = if o.send { send(&o, &lines) } else { receive(&o, &lines) };
+    let code = if o.send {
+        send(&o, &lines)
+    } else {
+        receive(&o, &lines)
+    };
     // Opened by a double-click, the window would vanish before anyone
     // could read why it stopped.
     if code >= 2 && o.seconds.is_none() {
@@ -283,11 +306,18 @@ fn main() {
 fn open_in_a_terminal() {
     use std::io::IsTerminal;
     const AGAIN: &str = "LANTERN_TESTER_IN_TERMINAL";
-    let desktop = std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some();
-    if std::env::args().len() > 1 || std::io::stdin().is_terminal() || std::env::var_os(AGAIN).is_some() || !desktop {
+    let desktop =
+        std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some();
+    if std::env::args().len() > 1
+        || std::io::stdin().is_terminal()
+        || std::env::var_os(AGAIN).is_some()
+        || !desktop
+    {
         return;
     }
-    let Ok(me) = std::env::current_exe() else { return };
+    let Ok(me) = std::env::current_exe() else {
+        return;
+    };
     // The desktop's own terminal first (Linux Mint, Ubuntu, Debian), then
     // the usual ones by name (KDE, GNOME, Xfce, MATE, others).
     let terminals: [(&str, &[&str]); 8] = [
@@ -379,7 +409,10 @@ fn type_code(o: &Opts, lines: &Receiver<Option<String>>, link: &mut UdpLink, id:
 }
 
 fn send(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
-    println!("Lantern Link test app {VERSION}: SENDING test sound ({})", o.sound.label());
+    println!(
+        "Lantern Link test app {VERSION}: SENDING test sound ({})",
+        o.sound.label()
+    );
     print_addresses();
     let mut link = match locked_link("Link test sender", &format!("0.0.0.0:{}", o.port)) {
         Ok(l) => l,
@@ -412,7 +445,10 @@ fn send(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
             match ev {
                 LinkEvent::PairingAsked(id) => type_code(o, lines, &mut link, id),
                 LinkEvent::Paired(id) => {
-                    println!("Paired. Sending {} now. Press Enter to stop.", o.sound.label());
+                    println!(
+                        "Paired. Sending {} now. Press Enter to stop.",
+                        o.sound.label()
+                    );
                     peer = Some(id);
                     pacer = Some(Pacer::new(o.sound, link.clock()));
                 }
@@ -457,7 +493,10 @@ fn send(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
     }
     if let Some(id) = peer {
         if let Some(r) = link.remote_stats(id) {
-            println!("Last report from the test app: {} received, {} lost, {} late, delay {:.1} ms", r.received, r.lost, r.late, r.delay_ms_avg);
+            println!(
+                "Last report from the test app: {} received, {} lost, {} late, delay {:.1} ms",
+                r.received, r.lost, r.late, r.delay_ms_avg
+            );
         }
         let _ = link.forget(id);
     }
@@ -481,7 +520,9 @@ fn wait_for_file(f: &PathBuf) -> String {
 /// True if `found` is one of the addresses typed here. A socket bound for
 /// IPv6 sees an IPv4 PC as ::ffff:a.b.c.d, which is the same address.
 fn typed_here(found: SocketAddr, targets: &[SocketAddr]) -> bool {
-    targets.iter().any(|t| t.ip().to_canonical() == found.ip().to_canonical() && t.port() == found.port())
+    targets
+        .iter()
+        .any(|t| t.ip().to_canonical() == found.ip().to_canonical() && t.port() == found.port())
 }
 
 fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
@@ -504,7 +545,11 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
             }
         }
     }
-    let bind = if targets.first().is_some_and(|a| a.is_ipv6()) { "[::]:0" } else { "0.0.0.0:0" };
+    let bind = if targets.first().is_some_and(|a| a.is_ipv6()) {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    };
     let mut link = match locked_link("Link test app", bind) {
         Ok(l) => l,
         Err(e) => {
@@ -567,17 +612,26 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
         if let Some(l) = typed
             && !l.is_empty()
         {
-            let digits: String = l.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
+            let digits: String = l
+                .chars()
+                .filter(|c| !c.is_whitespace() && *c != '-')
+                .collect();
             if digits.len() == 6 && digits.chars().all(|c| c.is_ascii_digit()) {
-                println!("No need to type the code here. Read it out to the other person; they type it.");
+                println!(
+                    "No need to type the code here. Read it out to the other person; they type it."
+                );
             } else {
                 match net::parse_address_any(&l) {
                     Ok(a) if a.is_ipv6() && !bind.starts_with('[') => {
-                        println!("This app can't use that kind of address (IPv6). Please type the other address, with dots.")
+                        println!(
+                            "This app can't use that kind of address (IPv6). Please type the other address, with dots."
+                        )
                     }
                     Ok(a) => {
                         if let Some(m) = near_miss(a.ip()) {
-                            println!("Did you mean {m}? Home addresses usually start with 192.168. If so,");
+                            println!(
+                                "Did you mean {m}? Home addresses usually start with 192.168. If so,"
+                            );
                             println!("type it again. Trying {a} anyway.");
                         }
                         if targets.is_empty() {
@@ -627,12 +681,16 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
                 LinkEvent::Found(info) => {
                     // Only the PC at an address typed here counts; anything
                     // else that says hello is ignored.
-                    let typed = link.peer_addr(info.id).is_some_and(|a| typed_here(a, &targets));
+                    let typed = link
+                        .peer_addr(info.id)
+                        .is_some_and(|a| typed_here(a, &targets));
                     if !typed {
                         let _ = link.forget(info.id);
                         continue;
                     }
-                    let same_place = peer.and_then(|p| link.peer_addr(p)).is_some_and(|a| a.to_string() == info.address);
+                    let same_place = peer
+                        .and_then(|p| link.peer_addr(p))
+                        .is_some_and(|a| a.to_string() == info.address);
                     if peer.is_none() {
                         println!("Found Lantern Audio on the other PC.");
                         peer = Some(info.id);
@@ -651,7 +709,8 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
                 }
                 LinkEvent::Paired(id) if Some(id) == peer => break 'pair id,
                 LinkEvent::PairingFailed(id) if Some(id) == peer => {
-                    let ran_out = code_shown_at.is_some_and(|t| t.elapsed() >= Duration::from_secs(280));
+                    let ran_out =
+                        code_shown_at.is_some_and(|t| t.elapsed() >= Duration::from_secs(280));
                     if ran_out {
                         println!("The code ran out before it was typed.");
                     } else {
@@ -687,7 +746,10 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    let from_kind = link.peer_addr(paired).map(|a| net::kind(a.ip())).unwrap_or(net::NetKind::Outside);
+    let from_kind = link
+        .peer_addr(paired)
+        .map(|a| net::kind(a.ip()))
+        .unwrap_or(net::NetKind::Outside);
     // This app plays what the paired PC sends: tell it to send.
     link.set_wants_sound(paired, true);
 
@@ -704,7 +766,19 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
     // leaves a report.
     CLOSED.store(false, Ordering::SeqCst);
     let saver = Saver::new(o);
-    saver.later(&build_report(&link, link.stats(paired), &started_utc, 0.0, from_kind, &[0; 3], 0, out.describe(), None, true, "still running"));
+    saver.later(&build_report(
+        &link,
+        link.stats(paired),
+        &started_utc,
+        0.0,
+        from_kind,
+        &[0; 3],
+        0,
+        out.describe(),
+        None,
+        true,
+        "still running",
+    ));
     // An Enter pressed before pairing finished doesn't stop the test.
     while lines.try_recv().is_ok() {}
     let first_output = out.describe();
@@ -797,7 +871,19 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
         }
         if last_save.elapsed() >= Duration::from_secs(30) {
             last_save = Instant::now();
-            let r = build_report(&link, last_stats.clone(), &started_utc, start.elapsed().as_secs_f64(), from_kind, &matches, wrong, out.describe(), drift(first_offset, last_offset), true, "still running");
+            let r = build_report(
+                &link,
+                last_stats.clone(),
+                &started_utc,
+                start.elapsed().as_secs_f64(),
+                from_kind,
+                &matches,
+                wrong,
+                out.describe(),
+                drift(first_offset, last_offset),
+                true,
+                "still running",
+            );
             saver.later(&r);
         }
         if last_print.elapsed() >= Duration::from_secs(5) {
@@ -810,8 +896,17 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
             if s.received == printed_received {
                 println!("{t:>5.0} s  waiting for sound: nothing came in the last 5 seconds");
             } else {
-                let doing = if out.plays() { "playing" } else { "checking (no speakers)" };
-                println!("{t:>5.0} s  {doing}  arrived: {}  missing: {}  delay: {:.0} ms", s.received, s.lost + s.late, s.delay_ms_avg);
+                let doing = if out.plays() {
+                    "playing"
+                } else {
+                    "checking (no speakers)"
+                };
+                println!(
+                    "{t:>5.0} s  {doing}  arrived: {}  missing: {}  delay: {:.0} ms",
+                    s.received,
+                    s.lost + s.late,
+                    s.delay_ms_avg
+                );
             }
             printed_received = s.received;
             flush();
@@ -820,11 +915,26 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
     }
     let seconds = start.elapsed().as_secs_f64();
     let output_text = match output_stopped {
-        Some(t) => format!("{first_output}, until the speakers stopped taking sound after {} (after that the app only checked the sound)", seconds_text(t)),
+        Some(t) => format!(
+            "{first_output}, until the speakers stopped taking sound after {} (after that the app only checked the sound)",
+            seconds_text(t)
+        ),
         None => out.describe(),
     };
     let how = ended.unwrap_or("Enter was pressed on the test app");
-    let mut report = build_report(&link, last_stats, &started_utc, seconds, from_kind, &matches, wrong, output_text, drift(first_offset, last_offset), false, how);
+    let mut report = build_report(
+        &link,
+        last_stats,
+        &started_utc,
+        seconds,
+        from_kind,
+        &matches,
+        wrong,
+        output_text,
+        drift(first_offset, last_offset),
+        false,
+        how,
+    );
     let _ = link.forget(paired);
     let _ = link.poll();
     // Saved before the speakers are closed, in case closing them hangs.
@@ -846,18 +956,31 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
     // Not with --seconds: a timed run (a script) stops by itself.
     while lines.try_recv().is_ok() {}
     if o.seconds.is_none() {
-        report.smooth = ask(lines, "Did the sound play smoothly? Type y or n, then Enter (or just Enter to skip): ");
+        report.smooth = ask(
+            lines,
+            "Did the sound play smoothly? Type y or n, then Enter (or just Enter to skip): ",
+        );
     }
     if report.smooth.is_some() {
-        report.obs = ask(lines, "Only if you had OBS open: did its Desktop Audio meter move with the sound? Type y or n. Then press Enter. If you didn't have OBS open, just press Enter: ");
+        report.obs = ask(
+            lines,
+            "Only if you had OBS open: did its Desktop Audio meter move with the sound? Type y or n. Then press Enter. If you didn't have OBS open, just press Enter: ",
+        );
     }
     let saved = saver.now(&report) || saved;
     println!();
     println!("{}", report.text());
     match saver.path().filter(|_| saved) {
         Some(p) => {
-            let place = if desktop_dir().is_some_and(|d| p.parent() == Some(d.as_path())) { "on your Desktop" } else { "here" };
-            println!("The report is saved {place}:\n  {}\nPlease send that file back to the other person.", p.display());
+            let place = if desktop_dir().is_some_and(|d| p.parent() == Some(d.as_path())) {
+                "on your Desktop"
+            } else {
+                "here"
+            };
+            println!(
+                "The report is saved {place}:\n  {}\nPlease send that file back to the other person.",
+                p.display()
+            );
             // Show the file, so it's easy to find and send.
             #[cfg(windows)]
             if o.seconds.is_none() {
@@ -871,13 +994,21 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
         flush();
         let _ = next_line(lines);
     }
-    if report.verdict().starts_with("WORKED") { 0 } else { 1 }
+    if report.verdict().starts_with("WORKED") {
+        0
+    } else {
+        1
+    }
 }
 
 /// A number of seconds in words: "1 second", "12 seconds".
 fn seconds_text(t: f64) -> String {
     let n = t.round() as u64;
-    if n == 1 { "1 second".into() } else { format!("{n} seconds") }
+    if n == 1 {
+        "1 second".into()
+    } else {
+        format!("{n} seconds")
+    }
 }
 
 fn drift(first: Option<(Instant, i64)>, last: Option<(Instant, i64)>) -> Option<f64> {
@@ -902,7 +1033,8 @@ fn locked_link(name: &str, bind: &str) -> Result<UdpLink, String> {
             lantern_lock::ABOUT
         )
     })?;
-    let mut link = UdpLink::with_lock(name, bind, Box::new(lock)).map_err(|e| format!("Couldn't start the network part: {}", e.plain()))?;
+    let mut link = UdpLink::with_lock(name, bind, Box::new(lock))
+        .map_err(|e| format!("Couldn't start the network part: {}", e.plain()))?;
     // Paired PCs send nothing until this app says it plays their sound
     // (only the receiving side does, once paired).
     link.only_wanted_sound();
@@ -912,13 +1044,24 @@ fn locked_link(name: &str, bind: &str) -> Result<UdpLink, String> {
 /// How the link is locked, in plain words, for the report. Never holds a
 /// key or a code.
 fn lock_text(link: &UdpLink) -> String {
-    let paired = link.peers().into_iter().find(|p| p.state == PeerState::Paired).map(|p| p.id);
+    let paired = link
+        .peers()
+        .into_iter()
+        .find(|p| p.state == PeerState::Paired)
+        .map(|p| p.id);
     let sound = match paired.and_then(|id| link.sound_locked(id)) {
         Some(true) => "the sound was locked too",
         Some(false) => "the sound was NOT locked (both PCs had the home-network switch off)",
         None => "not paired",
     };
-    if link.lock_is_real() { format!("pairing and keys locked with {}; {sound}", lantern_lock::ABOUT) } else { format!("PRETEND lock (developers' build); {sound}") }
+    if link.lock_is_real() {
+        format!(
+            "pairing and keys locked with {}; {sound}",
+            lantern_lock::ABOUT
+        )
+    } else {
+        format!("PRETEND lock (developers' build); {sound}")
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -935,7 +1078,9 @@ fn build_report(
     partial: bool,
     ended: &str,
 ) -> TestReport {
-    let best = (0..3).max_by_key(|i| matches[*i]).filter(|i| matches[*i] > 0);
+    let best = (0..3)
+        .max_by_key(|i| matches[*i])
+        .filter(|i| matches[*i] > 0);
     TestReport {
         app_version: format!("Lantern Link test app {VERSION}"),
         platform: platform().into(),
@@ -992,14 +1137,20 @@ fn ask(lines: &Receiver<Option<String>>, q: &str) -> Option<bool> {
 /// The report's name, with the time to the second so two tests never share one.
 fn report_name() -> String {
     let secs = wall_us() / 1_000_000;
-    format!("lantern-link-report-{}-{:02}.txt", utc_text(secs).replace([' ', ':'], "-"), secs % 60)
+    format!(
+        "lantern-link-report-{}-{:02}.txt",
+        utc_text(secs).replace([' ', ':'], "-"),
+        secs % 60
+    )
 }
 
 fn report_dirs(o: &Opts) -> Vec<PathBuf> {
     [
         o.report_dir.clone(),
         desktop_dir(),
-        std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())),
+        std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(|p| p.to_path_buf())),
         std::env::current_dir().ok(),
         Some(std::env::temp_dir()),
     ]
@@ -1019,7 +1170,11 @@ fn desktop_dir() -> Option<PathBuf> {
         .output()
         .ok()
         .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
-        .filter(|p| p.is_absolute() && p.is_dir() && std::env::var_os("HOME").is_some_and(|h| p.as_os_str() != h))
+        .filter(|p| {
+            p.is_absolute()
+                && p.is_dir()
+                && std::env::var_os("HOME").is_some_and(|h| p.as_os_str() != h)
+        })
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Desktop")));
     d.filter(|d| d.is_dir())
 }
@@ -1027,9 +1182,19 @@ fn desktop_dir() -> Option<PathBuf> {
 /// Write the report: to `path` if it has one (trying twice), else to the
 /// first folder that takes it. A new folder keeps the same file name, so the
 /// Desktop never ends up with two reports. True if saved.
-fn write_report(path: &mut Option<PathBuf>, dirs: &[PathBuf], name: &str, text: &str, patient: bool) -> bool {
+fn write_report(
+    path: &mut Option<PathBuf>,
+    dirs: &[PathBuf],
+    name: &str,
+    text: &str,
+    patient: bool,
+) -> bool {
     // Windows line endings so Notepad shows it properly everywhere.
-    let text = if cfg!(windows) { text.replace('\n', "\r\n") } else { text.to_string() };
+    let text = if cfg!(windows) {
+        text.replace('\n', "\r\n")
+    } else {
+        text.to_string()
+    };
     if let Some(p) = path.as_ref() {
         for i in 0..if patient { 3 } else { 1 } {
             if i > 0 {
@@ -1127,7 +1292,10 @@ struct Pacing {
 
 impl Pacing {
     fn new() -> Pacing {
-        Pacing { start: Instant::now(), taken: 0 }
+        Pacing {
+            start: Instant::now(),
+            taken: 0,
+        }
     }
     fn wanted(&mut self) -> usize {
         let due = self.start.elapsed().as_micros() as u64 / BLOCK_US;
@@ -1158,9 +1326,20 @@ impl Output {
         // or PulseAudio), so the sound comes out where the desktop's other
         // sound does. aplay can pick a sound card nobody listens to.
         for (cmd, args) in [
-            ("pacat", &["--raw", "--format=s16le", "--rate=48000", "--channels=2"][..]),
-            ("aplay", &["-q", "-t", "raw", "-f", "S16_LE", "-r", "48000", "-c", "2", "-"][..]),
-            ("pw-play", &["--format", "s16", "--rate", "48000", "--channels", "2", "-"][..]),
+            (
+                "pacat",
+                &["--raw", "--format=s16le", "--rate=48000", "--channels=2"][..],
+            ),
+            (
+                "aplay",
+                &[
+                    "-q", "-t", "raw", "-f", "S16_LE", "-r", "48000", "-c", "2", "-",
+                ][..],
+            ),
+            (
+                "pw-play",
+                &["--format", "s16", "--rate", "48000", "--channels", "2", "-"][..],
+            ),
         ] {
             let spawned = std::process::Command::new(cmd)
                 .args(args)
@@ -1214,7 +1393,11 @@ impl Output {
             }
             #[cfg(unix)]
             Output::Player(child, _, _) => {
-                let ok = child.stdin.as_mut().map(|i| i.write_all(&samples_bytes(s)).is_ok()).unwrap_or(false);
+                let ok = child
+                    .stdin
+                    .as_mut()
+                    .map(|i| i.write_all(&samples_bytes(s)).is_ok())
+                    .unwrap_or(false);
                 if !ok {
                     println!("The sound player stopped; carrying on without sound.");
                     *self = Output::Timer(Pacing::new());
@@ -1281,7 +1464,14 @@ mod wave {
 
     #[link(name = "winmm")]
     unsafe extern "system" {
-        fn waveOutOpen(h: *mut HWaveOut, device: u32, fmt: *const WaveFormatEx, cb: usize, inst: usize, flags: u32) -> u32;
+        fn waveOutOpen(
+            h: *mut HWaveOut,
+            device: u32,
+            fmt: *const WaveFormatEx,
+            cb: usize,
+            inst: usize,
+            flags: u32,
+        ) -> u32;
         fn waveOutPrepareHeader(h: HWaveOut, hdr: *mut WaveHdr, size: u32) -> u32;
         fn waveOutUnprepareHeader(h: HWaveOut, hdr: *mut WaveHdr, size: u32) -> u32;
         fn waveOutWrite(h: HWaveOut, hdr: *mut WaveHdr, size: u32) -> u32;
@@ -1324,7 +1514,12 @@ mod wave {
             }
             // Built up as it goes, so if a step fails, dropping `w` undoes
             // the steps before it.
-            let mut w = WaveOut { h, hdrs: Vec::new(), bufs: Vec::new(), busy: vec![false; BUFFERS] };
+            let mut w = WaveOut {
+                h,
+                hdrs: Vec::new(),
+                bufs: Vec::new(),
+                busy: vec![false; BUFFERS],
+            };
             for _ in 0..BUFFERS {
                 let mut buf = vec![0u8; BLOCK_SAMPLES * 2];
                 let mut hdr = Box::new(WaveHdr {
@@ -1366,13 +1561,16 @@ mod wave {
 
         /// Hand one block to the speakers. False if Windows refused it.
         pub fn write(&mut self, bytes: &[u8]) -> bool {
-            let Some(i) = self.busy.iter().position(|b| !*b) else { return true };
+            let Some(i) = self.busy.iter().position(|b| !*b) else {
+                return true;
+            };
             let n = bytes.len().min(self.bufs[i].len());
             self.bufs[i][..n].copy_from_slice(&bytes[..n]);
             self.hdrs[i].flags &= !WHDR_DONE;
             self.busy[i] = true;
             // SAFETY: the header was prepared in `open` and stays alive.
-            let r = unsafe { waveOutWrite(self.h, &mut *self.hdrs[i], size_of::<WaveHdr>() as u32) };
+            let r =
+                unsafe { waveOutWrite(self.h, &mut *self.hdrs[i], size_of::<WaveHdr>() as u32) };
             if r != 0 {
                 self.busy[i] = false;
                 return false;
@@ -1406,14 +1604,24 @@ mod winbits {
     #[repr(C)]
     struct Guid(u32, u16, u16, [u8; 8]);
     // FOLDERID_Desktop
-    const DESKTOP: Guid = Guid(0xB4BF_CC3A, 0xDB2C, 0x424C, [0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41]);
+    const DESKTOP: Guid = Guid(
+        0xB4BF_CC3A,
+        0xDB2C,
+        0x424C,
+        [0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41],
+    );
     const STD_INPUT_HANDLE: u32 = -10i32 as u32;
     const ENABLE_QUICK_EDIT_MODE: u32 = 0x0040;
     const ENABLE_EXTENDED_FLAGS: u32 = 0x0080;
 
     #[link(name = "shell32")]
     unsafe extern "system" {
-        fn SHGetKnownFolderPath(id: *const Guid, flags: u32, token: *mut c_void, path: *mut *mut u16) -> i32;
+        fn SHGetKnownFolderPath(
+            id: *const Guid,
+            flags: u32,
+            token: *mut c_void,
+            path: *mut *mut u16,
+        ) -> i32;
     }
     #[link(name = "ole32")]
     unsafe extern "system" {
@@ -1425,7 +1633,10 @@ mod winbits {
         fn GetConsoleMode(h: *mut c_void, mode: *mut u32) -> i32;
         fn SetConsoleMode(h: *mut c_void, mode: u32) -> i32;
         fn SetConsoleTitleW(title: *const u16) -> i32;
-        fn SetConsoleCtrlHandler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;
+        fn SetConsoleCtrlHandler(
+            handler: Option<unsafe extern "system" fn(u32) -> i32>,
+            add: i32,
+        ) -> i32;
         fn CreateMutexW(attrs: *mut c_void, owner: i32, name: *const u16) -> *mut c_void;
         fn GetLastError() -> u32;
     }
@@ -1434,7 +1645,10 @@ mod winbits {
     /// user. The mutex stays open until this app ends.
     pub fn already_open() -> bool {
         const ERROR_ALREADY_EXISTS: u32 = 183;
-        let name: Vec<u16> = "Local\\LanternLinkTestApp".encode_utf16().chain([0]).collect();
+        let name: Vec<u16> = "Local\\LanternLinkTestApp"
+            .encode_utf16()
+            .chain([0])
+            .collect();
         // SAFETY: a named mutex owned by this process; its handle is kept
         // on purpose (Windows closes it when the app ends).
         unsafe {
@@ -1451,13 +1665,16 @@ mod winbits {
         let mut p: *mut u16 = std::ptr::null_mut();
         // SAFETY: Windows fills `p` with a string we free with CoTaskMemFree.
         unsafe {
-            let ok = SHGetKnownFolderPath(&DESKTOP, 0, std::ptr::null_mut(), &mut p) == 0 && !p.is_null();
+            let ok = SHGetKnownFolderPath(&DESKTOP, 0, std::ptr::null_mut(), &mut p) == 0
+                && !p.is_null();
             let out = if ok {
                 let mut n = 0;
                 while *p.add(n) != 0 && n < 32_768 {
                     n += 1;
                 }
-                Some(PathBuf::from(std::ffi::OsString::from_wide(std::slice::from_raw_parts(p, n))))
+                Some(PathBuf::from(std::ffi::OsString::from_wide(
+                    std::slice::from_raw_parts(p, n),
+                )))
             } else {
                 None
             };
@@ -1525,7 +1742,9 @@ mod winbits {
         use std::os::windows::process::CommandExt;
         let wide: Vec<u16> = p.as_os_str().encode_wide().collect();
         let text = String::from_utf16_lossy(&wide);
-        let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{text}\"")).spawn();
+        let _ = std::process::Command::new("explorer.exe")
+            .raw_arg(format!("/select,\"{text}\""))
+            .spawn();
     }
 }
 
@@ -1548,14 +1767,28 @@ mod tests {
     #[test]
     fn typos_of_a_home_address_are_caught() {
         let want = Some(Ipv4Addr::new(192, 168, 1, 233));
-        for typo in [v4(192, 169, 1, 233), v4(192, 186, 1, 233), v4(192, 16, 1, 233), v4(129, 168, 1, 233), v4(193, 168, 1, 233), v4(19, 168, 1, 233)] {
+        for typo in [
+            v4(192, 169, 1, 233),
+            v4(192, 186, 1, 233),
+            v4(192, 16, 1, 233),
+            v4(129, 168, 1, 233),
+            v4(193, 168, 1, 233),
+            v4(19, 168, 1, 233),
+        ] {
             assert_eq!(near_miss(typo), want, "{typo}");
         }
     }
 
     #[test]
     fn real_addresses_are_left_alone() {
-        for fine in [v4(192, 168, 1, 233), v4(10, 0, 0, 5), v4(81, 2, 69, 160), v4(172, 16, 0, 2), v4(8, 8, 8, 8), v4(192, 0, 2, 1)] {
+        for fine in [
+            v4(192, 168, 1, 233),
+            v4(10, 0, 0, 5),
+            v4(81, 2, 69, 160),
+            v4(172, 16, 0, 2),
+            v4(8, 8, 8, 8),
+            v4(192, 0, 2, 1),
+        ] {
             assert_eq!(near_miss(fine), None, "{fine}");
         }
         assert_eq!(near_miss("::1".parse().unwrap()), None);
@@ -1588,8 +1821,14 @@ mod tests {
     fn a_mapped_address_matches_the_typed_one() {
         let typed: Vec<SocketAddr> = vec!["192.168.1.20:47800".parse().unwrap()];
         assert!(typed_here("192.168.1.20:47800".parse().unwrap(), &typed));
-        assert!(typed_here("[::ffff:192.168.1.20]:47800".parse().unwrap(), &typed));
-        assert!(!typed_here("[::ffff:192.168.1.20]:47801".parse().unwrap(), &typed));
+        assert!(typed_here(
+            "[::ffff:192.168.1.20]:47800".parse().unwrap(),
+            &typed
+        ));
+        assert!(!typed_here(
+            "[::ffff:192.168.1.20]:47801".parse().unwrap(),
+            &typed
+        ));
         assert!(!typed_here("192.168.1.21:47800".parse().unwrap(), &typed));
         let typed6: Vec<SocketAddr> = vec!["[::ffff:192.168.1.20]:47800".parse().unwrap()];
         assert!(typed_here("192.168.1.20:47800".parse().unwrap(), &typed6));

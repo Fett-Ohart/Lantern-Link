@@ -40,7 +40,9 @@ impl Sound {
     }
 
     pub fn from_key(k: &str) -> Option<Sound> {
-        Sound::ALL.into_iter().find(|s| s.key() == k.trim().to_ascii_lowercase())
+        Sound::ALL
+            .into_iter()
+            .find(|s| s.key() == k.trim().to_ascii_lowercase())
     }
 }
 
@@ -127,12 +129,18 @@ pub fn block(sound: Sound, seq: u32, sent_us: u64) -> Block {
         samples.push((l.clamp(-1.0, 1.0) * 32767.0) as i16);
         samples.push((r.clamp(-1.0, 1.0) * 32767.0) as i16);
     }
-    Block { seq, sent_us, samples }
+    Block {
+        seq,
+        sent_us,
+        samples,
+    }
 }
 
 /// Which test sound this block is, if it matches one sample for sample.
 pub fn identify(b: &Block) -> Option<Sound> {
-    Sound::ALL.into_iter().find(|s| block(*s, b.seq, 0).samples == b.samples)
+    Sound::ALL
+        .into_iter()
+        .find(|s| block(*s, b.seq, 0).samples == b.samples)
 }
 
 /// Sends a test sound at its real speed: call `due` often, and send the
@@ -145,7 +153,11 @@ pub struct Pacer {
 
 impl Pacer {
     pub fn new(sound: Sound, now_us: u64) -> Pacer {
-        Pacer { sound, start_us: now_us, next: 0 }
+        Pacer {
+            sound,
+            start_us: now_us,
+            next: 0,
+        }
     }
 
     /// Blocks due by `now_us` (at most 20, so a stalled PC catches up
@@ -168,7 +180,11 @@ impl Pacer {
     /// sound or pausing doesn't start the numbers again (the other PC would
     /// take the new blocks for old ones).
     pub fn continuing(sound: Sound, now_us: u64, first: u32) -> Pacer {
-        Pacer { sound, start_us: now_us.saturating_sub(first as u64 * BLOCK_US), next: first }
+        Pacer {
+            sound,
+            start_us: now_us.saturating_sub(first as u64 * BLOCK_US),
+            next: first,
+        }
     }
 
     pub fn sent(&self) -> u32 {
@@ -187,7 +203,10 @@ mod tests {
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].seq, 500);
         let v = p.due(10_000_000 + 3 * BLOCK_US);
-        assert_eq!(v.iter().map(|b| b.seq).collect::<Vec<_>>(), vec![501, 502, 503]);
+        assert_eq!(
+            v.iter().map(|b| b.seq).collect::<Vec<_>>(),
+            vec![501, 502, 503]
+        );
     }
 
     #[test]
@@ -206,7 +225,14 @@ mod tests {
             assert!(loud >= 2, "{s:?} is mostly silent");
             assert_eq!(Sound::from_key(s.key()), Some(s));
         }
-        assert_eq!(identify(&Block { seq: 3, sent_us: 0, samples: vec![1; BLOCK_SAMPLES] }), None);
+        assert_eq!(
+            identify(&Block {
+                seq: 3,
+                sent_us: 0,
+                samples: vec![1; BLOCK_SAMPLES]
+            }),
+            None
+        );
     }
 
     #[test]
@@ -219,10 +245,29 @@ mod tests {
 
     #[test]
     fn tune_loops_every_eight_seconds() {
-        assert_eq!(block(Sound::Music, 5, 0).samples, block(Sound::Music, 5 + 1600, 0).samples);
+        assert_eq!(
+            block(Sound::Music, 5, 0).samples,
+            block(Sound::Music, 5 + 1600, 0).samples
+        );
         // Same numbers every time (nothing depends on the PC).
-        let sum: i64 = (0..1600).map(|s| block(Sound::Music, s, 0).samples.iter().map(|&x| x as i64).sum::<i64>()).sum();
-        let again: i64 = (0..1600).map(|s| block(Sound::Music, s, 0).samples.iter().map(|&x| x as i64).sum::<i64>()).sum();
+        let sum: i64 = (0..1600)
+            .map(|s| {
+                block(Sound::Music, s, 0)
+                    .samples
+                    .iter()
+                    .map(|&x| x as i64)
+                    .sum::<i64>()
+            })
+            .sum();
+        let again: i64 = (0..1600)
+            .map(|s| {
+                block(Sound::Music, s, 0)
+                    .samples
+                    .iter()
+                    .map(|&x| x as i64)
+                    .sum::<i64>()
+            })
+            .sum();
         assert_eq!(sum, again);
     }
 

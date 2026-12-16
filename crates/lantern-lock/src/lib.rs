@@ -67,7 +67,9 @@ pub struct NoiseLock {
 impl std::fmt::Debug for NoiseLock {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Never print the secret.
-        f.debug_struct("NoiseLock").field("id", &LinkId::from_key(&self.public)).finish_non_exhaustive()
+        f.debug_struct("NoiseLock")
+            .field("id", &LinkId::from_key(&self.public))
+            .finish_non_exhaustive()
     }
 }
 
@@ -83,8 +85,15 @@ impl Drop for NoiseLock {
 impl NoiseLock {
     /// A new key pair from the system's random source.
     pub fn generate() -> Result<NoiseLock, LockError> {
-        let mut kp = Builder::new(PAIR.parse().map_err(bad)?).generate_keypair().map_err(bad)?;
-        let made = kp.private.as_slice().try_into().map_err(bad).and_then(|s: [u8; KEY_LEN]| Self::from_secret(&s));
+        let mut kp = Builder::new(PAIR.parse().map_err(bad)?)
+            .generate_keypair()
+            .map_err(bad)?;
+        let made = kp
+            .private
+            .as_slice()
+            .try_into()
+            .map_err(bad)
+            .and_then(|s: [u8; KEY_LEN]| Self::from_secret(&s));
         // snow's key pair doesn't wipe itself; wipe its copy of the secret.
         for b in kp.private.iter_mut() {
             // SAFETY: a plain write to a byte we own, kept from being optimized away.
@@ -95,10 +104,15 @@ impl NoiseLock {
 
     /// The lock for a saved secret key.
     pub fn from_secret(secret: &[u8; KEY_LEN]) -> Result<NoiseLock, LockError> {
-        let mut dh = DefaultResolver.resolve_dh(&DHChoice::Curve25519).ok_or(LockError::Bad)?;
+        let mut dh = DefaultResolver
+            .resolve_dh(&DHChoice::Curve25519)
+            .ok_or(LockError::Bad)?;
         dh.set(secret);
         let public = dh.pubkey().try_into().map_err(bad)?;
-        Ok(NoiseLock { secret: *secret, public })
+        Ok(NoiseLock {
+            secret: *secret,
+            public,
+        })
     }
 
     /// The secret key, for saving in the key file only.
@@ -107,7 +121,11 @@ impl NoiseLock {
     }
 
     fn builder<'a>(&'a self, pattern: &str, prologue: &'a [u8]) -> Result<Builder<'a>, LockError> {
-        Builder::new(pattern.parse().map_err(bad)?).local_private_key(&self.secret).map_err(bad)?.prologue(prologue).map_err(bad)
+        Builder::new(pattern.parse().map_err(bad)?)
+            .local_private_key(&self.secret)
+            .map_err(bad)?
+            .prologue(prologue)
+            .map_err(bad)
     }
 }
 
@@ -127,7 +145,11 @@ fn read(hs: &mut HandshakeState, msg: &[u8]) -> Result<Vec<u8>, LockError> {
 
 enum Step {
     /// A: SPAKE2 started, waiting for the proof.
-    Shower { spake: Box<Spake2<Ed25519Group>>, prologue: Vec<u8>, secret: [u8; KEY_LEN] },
+    Shower {
+        spake: Box<Spake2<Ed25519Group>>,
+        prologue: Vec<u8>,
+        secret: [u8; KEY_LEN],
+    },
     /// A: answer sent, waiting for the last message. B: proof sent,
     /// waiting for the answer.
     Noise(Box<HandshakeState>),
@@ -156,14 +178,24 @@ impl Drop for NoisePairing {
 impl Pairing for NoisePairing {
     fn read(&mut self, msg: &[u8]) -> Result<Option<Vec<u8>>, LockError> {
         match std::mem::replace(&mut self.step, Step::Spent) {
-            Step::Shower { spake, prologue, secret } => {
+            Step::Shower {
+                spake,
+                prologue,
+                secret,
+            } => {
                 if msg.len() <= SPAKE_LEN {
                     // Not a proof at all: keep waiting for a real one.
-                    self.step = Step::Shower { spake, prologue, secret };
+                    self.step = Step::Shower {
+                        spake,
+                        prologue,
+                        secret,
+                    };
                     return Err(LockError::Bad);
                 }
                 let (theirs, noise) = msg.split_at(SPAKE_LEN);
-                let Ok(shared) = spake.finish(theirs) else { return Err(LockError::Bad) };
+                let Ok(shared) = spake.finish(theirs) else {
+                    return Err(LockError::Bad);
+                };
                 let psk: [u8; 32] = shared.as_slice().try_into().map_err(bad)?;
                 let mut hs = Builder::new(PAIR.parse().map_err(bad)?)
                     .local_private_key(&secret)
@@ -188,7 +220,11 @@ impl Pairing for NoisePairing {
                     self.step = Step::Noise(hs);
                     return Err(LockError::Bad);
                 }
-                let reply = if hs.is_handshake_finished() { None } else { Some(write(&mut hs, &[])?) };
+                let reply = if hs.is_handshake_finished() {
+                    None
+                } else {
+                    Some(write(&mut hs, &[])?)
+                };
                 if !hs.is_handshake_finished() {
                     return Err(LockError::Bad);
                 }
@@ -231,14 +267,20 @@ const TAG: usize = 16;
 impl Sealer for NoiseSealer {
     fn seal(&mut self, counter: u64, header: &[u8], plain: &[u8]) -> Option<Vec<u8>> {
         let mut out = vec![0u8; plain.len() + TAG];
-        let n = self.t.write_message_with_additional_data(counter, header, plain, &mut out).ok()?;
+        let n = self
+            .t
+            .write_message_with_additional_data(counter, header, plain, &mut out)
+            .ok()?;
         out.truncate(n);
         Some(out)
     }
 
     fn open(&mut self, counter: u64, header: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
         let mut out = vec![0u8; sealed.len()];
-        let n = self.t.read_message_with_additional_data(counter, header, sealed, &mut out).ok()?;
+        let n = self
+            .t
+            .read_message_with_additional_data(counter, header, sealed, &mut out)
+            .ok()?;
         out.truncate(n);
         Some(out)
     }
@@ -253,36 +295,95 @@ impl Lock for NoiseLock {
         self.public
     }
 
-    fn pair_as_shower(&self, code: &str, me: LinkId, them: LinkId) -> Result<(Box<dyn Pairing>, Vec<u8>), LockError> {
-        let (spake, first) = Spake2::<Ed25519Group>::start_a(&Password::new(code.as_bytes()), &Identity::new(&me.0), &Identity::new(&them.0));
-        let step = Step::Shower { spake: Box::new(spake), prologue: prologue(b"lantern-link pair v1", me, them), secret: self.secret };
-        Ok((Box::new(NoisePairing { step, them, theirs: None }), first))
+    fn pair_as_shower(
+        &self,
+        code: &str,
+        me: LinkId,
+        them: LinkId,
+    ) -> Result<(Box<dyn Pairing>, Vec<u8>), LockError> {
+        let (spake, first) = Spake2::<Ed25519Group>::start_a(
+            &Password::new(code.as_bytes()),
+            &Identity::new(&me.0),
+            &Identity::new(&them.0),
+        );
+        let step = Step::Shower {
+            spake: Box::new(spake),
+            prologue: prologue(b"lantern-link pair v1", me, them),
+            secret: self.secret,
+        };
+        Ok((
+            Box::new(NoisePairing {
+                step,
+                them,
+                theirs: None,
+            }),
+            first,
+        ))
     }
 
-    fn pair_as_typer(&self, code: &str, me: LinkId, them: LinkId, first: &[u8]) -> Result<(Box<dyn Pairing>, Vec<u8>), LockError> {
+    fn pair_as_typer(
+        &self,
+        code: &str,
+        me: LinkId,
+        them: LinkId,
+        first: &[u8],
+    ) -> Result<(Box<dyn Pairing>, Vec<u8>), LockError> {
         if first.len() != SPAKE_LEN {
             return Err(LockError::Bad);
         }
-        let (spake, mine) = Spake2::<Ed25519Group>::start_b(&Password::new(code.as_bytes()), &Identity::new(&them.0), &Identity::new(&me.0));
+        let (spake, mine) = Spake2::<Ed25519Group>::start_b(
+            &Password::new(code.as_bytes()),
+            &Identity::new(&them.0),
+            &Identity::new(&me.0),
+        );
         let shared = spake.finish(first).map_err(bad)?;
         let psk: [u8; 32] = shared.as_slice().try_into().map_err(bad)?;
         let pro = prologue(b"lantern-link pair v1", them, me);
-        let mut hs = self.builder(PAIR, &pro)?.psk(0, &psk).and_then(|b| b.build_initiator()).map_err(bad)?;
+        let mut hs = self
+            .builder(PAIR, &pro)?
+            .psk(0, &psk)
+            .and_then(|b| b.build_initiator())
+            .map_err(bad)?;
         let mut proof = mine;
         proof.extend_from_slice(&write(&mut hs, &[])?);
-        Ok((Box::new(NoisePairing { step: Step::Noise(Box::new(hs)), them, theirs: None }), proof))
+        Ok((
+            Box::new(NoisePairing {
+                step: Step::Noise(Box::new(hs)),
+                them,
+                theirs: None,
+            }),
+            proof,
+        ))
     }
 
-    fn session_start(&self, me: LinkId, them: LinkId, their_key: &[u8; KEY_LEN], stamp: u64) -> Result<(Box<dyn Handshake>, Vec<u8>), LockError> {
+    fn session_start(
+        &self,
+        me: LinkId,
+        them: LinkId,
+        their_key: &[u8; KEY_LEN],
+        stamp: u64,
+    ) -> Result<(Box<dyn Handshake>, Vec<u8>), LockError> {
         let pro = prologue(b"lantern-link session v1", me, them);
-        let mut hs = self.builder(SESSION, &pro)?.remote_public_key(their_key).and_then(|b| b.build_initiator()).map_err(bad)?;
+        let mut hs = self
+            .builder(SESSION, &pro)?
+            .remote_public_key(their_key)
+            .and_then(|b| b.build_initiator())
+            .map_err(bad)?;
         let msg = write(&mut hs, &stamp.to_le_bytes())?;
         Ok((Box::new(NoiseHandshake { hs }), msg))
     }
 
-    fn session_answer(&self, me: LinkId, them: LinkId, msg: &[u8]) -> Result<SessionAnswer, LockError> {
+    fn session_answer(
+        &self,
+        me: LinkId,
+        them: LinkId,
+        msg: &[u8],
+    ) -> Result<SessionAnswer, LockError> {
         let pro = prologue(b"lantern-link session v1", them, me);
-        let mut hs = self.builder(SESSION, &pro)?.build_responder().map_err(bad)?;
+        let mut hs = self
+            .builder(SESSION, &pro)?
+            .build_responder()
+            .map_err(bad)?;
         let payload = read(&mut hs, msg)?;
         let stamp = u64::from_le_bytes(payload.as_slice().try_into().map_err(bad)?);
         let their_key = key_of(hs.get_remote_static()).ok_or(LockError::Bad)?;
@@ -292,7 +393,12 @@ impl Lock for NoiseLock {
         }
         let reply = write(&mut hs, &[])?;
         let t = hs.into_stateless_transport_mode().map_err(bad)?;
-        Ok(SessionAnswer { their_key, stamp, reply, sealer: Box::new(NoiseSealer { t }) })
+        Ok(SessionAnswer {
+            their_key,
+            stamp,
+            reply,
+            sealer: Box::new(NoiseSealer { t }),
+        })
     }
 }
 

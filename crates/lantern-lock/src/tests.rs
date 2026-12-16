@@ -4,12 +4,18 @@ use super::*;
 use lantern_link::lock::check::pair_and_talk;
 
 fn ids(a: &NoiseLock, b: &NoiseLock) -> (LinkId, LinkId) {
-    (LinkId::from_key(&a.public_key()), LinkId::from_key(&b.public_key()))
+    (
+        LinkId::from_key(&a.public_key()),
+        LinkId::from_key(&b.public_key()),
+    )
 }
 
 #[test]
 fn the_real_lock_pairs_and_talks() {
-    let (a, b) = (NoiseLock::generate().unwrap(), NoiseLock::generate().unwrap());
+    let (a, b) = (
+        NoiseLock::generate().unwrap(),
+        NoiseLock::generate().unwrap(),
+    );
     assert!(a.real());
     pair_and_talk(&a, &b);
     pair_and_talk(&b, &a);
@@ -21,24 +27,37 @@ fn a_saved_secret_gives_the_same_key() {
     let again = NoiseLock::from_secret(a.secret()).unwrap();
     assert_eq!(a.public_key(), again.public_key());
     assert_ne!(a.public_key(), NoiseLock::generate().unwrap().public_key());
-    assert!(!format!("{a:?}").contains(&format!("{:?}", a.secret())), "the secret is never printed");
+    assert!(
+        !format!("{a:?}").contains(&format!("{:?}", a.secret())),
+        "the secret is never printed"
+    );
 }
 
 #[test]
 fn messages_from_the_wire_are_tiny_and_never_hold_the_code() {
-    let (a, b) = (NoiseLock::generate().unwrap(), NoiseLock::generate().unwrap());
+    let (a, b) = (
+        NoiseLock::generate().unwrap(),
+        NoiseLock::generate().unwrap(),
+    );
     let (ia, ib) = ids(&a, &b);
     let (_pa, first) = a.pair_as_shower("314159", ia, ib).unwrap();
     assert_eq!(first.len(), SPAKE_LEN);
     let (_pb, proof) = b.pair_as_typer("314159", ib, ia, &first).unwrap();
     for m in [&first, &proof] {
-        assert!(!m.windows(6).any(|w| w == b"314159"), "the code itself is never sent");
+        assert!(
+            !m.windows(6).any(|w| w == b"314159"),
+            "the code itself is never sent"
+        );
     }
 }
 
 #[test]
 fn junk_and_a_third_pc_get_nowhere() {
-    let (a, b, c) = (NoiseLock::generate().unwrap(), NoiseLock::generate().unwrap(), NoiseLock::generate().unwrap());
+    let (a, b, c) = (
+        NoiseLock::generate().unwrap(),
+        NoiseLock::generate().unwrap(),
+        NoiseLock::generate().unwrap(),
+    );
     let (ia, ib) = ids(&a, &b);
     let ic = LinkId::from_key(&c.public_key());
     // Junk instead of a first message or a proof.
@@ -67,14 +86,20 @@ fn junk_and_a_third_pc_get_nowhere() {
 /// after it still finishes it, on both sides.
 #[test]
 fn junk_mid_pairing_doesnt_end_the_real_one() {
-    let (a, b) = (NoiseLock::generate().unwrap(), NoiseLock::generate().unwrap());
+    let (a, b) = (
+        NoiseLock::generate().unwrap(),
+        NoiseLock::generate().unwrap(),
+    );
     let (ia, ib) = ids(&a, &b);
     let (mut pa, first) = a.pair_as_shower("271828", ia, ib).unwrap();
     let (mut pb, proof) = b.pair_as_typer("271828", ib, ia, &first).unwrap();
     let answer = pa.read(&proof).unwrap().unwrap();
     // Junk instead of the answer, then the real answer.
     assert_eq!(pb.read(&[0u8; 80]).err(), Some(LockError::Bad));
-    assert_eq!(pb.read(&answer[..answer.len() - 1]).err(), Some(LockError::Bad));
+    assert_eq!(
+        pb.read(&answer[..answer.len() - 1]).err(),
+        Some(LockError::Bad)
+    );
     let last = pb.read(&answer).unwrap().unwrap();
     // Junk instead of the last message, then the real one.
     assert_eq!(pa.read(&[0u8; 64]).err(), Some(LockError::Bad));
@@ -87,7 +112,11 @@ fn junk_mid_pairing_doesnt_end_the_real_one() {
 
 #[test]
 fn a_session_meant_for_another_pc_cant_be_read() {
-    let (a, b, c) = (NoiseLock::generate().unwrap(), NoiseLock::generate().unwrap(), NoiseLock::generate().unwrap());
+    let (a, b, c) = (
+        NoiseLock::generate().unwrap(),
+        NoiseLock::generate().unwrap(),
+        NoiseLock::generate().unwrap(),
+    );
     let (ia, ib) = ids(&a, &b);
     let ic = LinkId::from_key(&c.public_key());
     let (_hs, hi) = a.session_start(ia, ib, &b.public_key(), 5).unwrap();
@@ -96,7 +125,10 @@ fn a_session_meant_for_another_pc_cant_be_read() {
 
 #[test]
 fn sealed_packets_from_another_session_are_refused() {
-    let (a, b) = (NoiseLock::generate().unwrap(), NoiseLock::generate().unwrap());
+    let (a, b) = (
+        NoiseLock::generate().unwrap(),
+        NoiseLock::generate().unwrap(),
+    );
     let (ia, ib) = ids(&a, &b);
     let (h1, m1) = a.session_start(ia, ib, &b.public_key(), 1).unwrap();
     let ans1 = b.session_answer(ib, ia, &m1).unwrap();
@@ -123,13 +155,61 @@ fn the_key_file_is_private_and_kept() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         key_file::load_or_make(&path).unwrap();
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600, "made private again");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "made private again"
+        );
     }
     std::fs::write(&path, b"lantern-link key v1\nshort").unwrap();
-    assert!(key_file::load_or_make(&path).is_err(), "a damaged key is never replaced quietly");
+    assert!(
+        key_file::load_or_make(&path).is_err(),
+        "a damaged key is never replaced quietly"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_key_that_couldnt_be_saved_leaves_nothing_behind() {
+    let dir = std::env::temp_dir().join(format!("lantern-lock-fail-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    // Something that can't be replaced (a folder) where the key belongs:
+    // the last step of saving fails.
+    let path = dir.join("link.key");
+    std::fs::create_dir_all(path.join("in-the-way")).unwrap();
+    let lock = NoiseLock::generate().unwrap();
+    assert!(key_file::save(&path, &lock).is_err());
+    let left: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        left,
+        vec![std::ffi::OsString::from("link.key")],
+        "no half-saved copy of the secret is left"
+    );
+    // A good save swaps the whole key in, private, with nothing beside it.
+    std::fs::remove_dir_all(&path).unwrap();
+    key_file::save(&path, &lock).unwrap();
+    assert_eq!(
+        key_file::load_or_make(&path).unwrap().public_key(),
+        lock.public_key()
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -137,7 +217,12 @@ use lantern_link::link_api::{LinkTransport, PeerState, contract, demo_block, now
 use lantern_link::link_udp::UdpLink;
 
 fn noise_link(name: &str) -> UdpLink {
-    UdpLink::with_lock(name, "127.0.0.1:0", Box::new(NoiseLock::generate().unwrap())).unwrap()
+    UdpLink::with_lock(
+        name,
+        "127.0.0.1:0",
+        Box::new(NoiseLock::generate().unwrap()),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -157,7 +242,11 @@ fn the_real_lock_refuses_a_pretend_copy() {
     contract::find_each_other(&mut a, &mut b);
     let (ai, bi) = (a.id(), b.id());
     let code = a.start_pairing(bi).unwrap();
-    assert!(contract::settle(&mut a, &mut b, |_, b| b.peer(ai).unwrap().state == PeerState::WaitingForCode));
+    assert!(contract::settle(&mut a, &mut b, |_, b| b
+        .peer(ai)
+        .unwrap()
+        .state
+        == PeerState::WaitingForCode));
     let _ = b.enter_code(ai, &code);
     contract::pump(&mut a, &mut b, 300);
     assert_ne!(a.peer(bi).unwrap().state, PeerState::Paired);
@@ -170,18 +259,33 @@ fn a_saved_key_and_pairing_reconnect_with_the_real_lock() {
     let dir = std::env::temp_dir().join(format!("lantern-lock-relink-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let path = dir.join("link.key");
-    let mut a = UdpLink::with_lock("This PC", "127.0.0.1:0", Box::new(key_file::load_or_make(&path).unwrap())).unwrap();
+    let mut a = UdpLink::with_lock(
+        "This PC",
+        "127.0.0.1:0",
+        Box::new(key_file::load_or_make(&path).unwrap()),
+    )
+    .unwrap();
     let mut b = noise_link("Streaming PC");
     contract::find_each_other(&mut a, &mut b);
     contract::pair_with_code(&mut a, &mut b);
     let saved = a.pairings();
     let ai = a.id();
     drop(a);
-    let mut a = UdpLink::with_lock("This PC", "127.0.0.1:0", Box::new(key_file::load_or_make(&path).unwrap())).unwrap();
+    let mut a = UdpLink::with_lock(
+        "This PC",
+        "127.0.0.1:0",
+        Box::new(key_file::load_or_make(&path).unwrap()),
+    )
+    .unwrap();
     assert_eq!(a.id(), ai);
-    a.remember(saved[0].0, saved[0].1, &saved[0].2, &b.address()).unwrap();
+    a.remember(saved[0].0, saved[0].1, &saved[0].2, &b.address())
+        .unwrap();
     let bi = b.id();
-    assert!(contract::settle(&mut a, &mut b, |a, _| a.peer(bi).unwrap().state == PeerState::Paired));
+    assert!(contract::settle(&mut a, &mut b, |a, _| a
+        .peer(bi)
+        .unwrap()
+        .state
+        == PeerState::Paired));
     contract::sound_arrives_exactly(&mut a, &mut b, 40);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -212,10 +316,20 @@ fn paired_then_restarted() -> (UdpLink, UdpLink, [u8; KEY_LEN]) {
     contract::pair_with_code(&mut a, &mut b);
     let saved = a.pairings();
     drop(a);
-    let mut a = UdpLink::with_lock("This PC", "127.0.0.1:0", Box::new(NoiseLock::from_secret(&sa).unwrap())).unwrap();
-    a.remember(saved[0].0, saved[0].1, &saved[0].2, &b.address()).unwrap();
+    let mut a = UdpLink::with_lock(
+        "This PC",
+        "127.0.0.1:0",
+        Box::new(NoiseLock::from_secret(&sa).unwrap()),
+    )
+    .unwrap();
+    a.remember(saved[0].0, saved[0].1, &saved[0].2, &b.address())
+        .unwrap();
     let bi = b.id();
-    assert!(contract::settle(&mut a, &mut b, |a, _| a.peer(bi).unwrap().state == PeerState::Paired), "back in touch");
+    assert!(
+        contract::settle(&mut a, &mut b, |a, _| a.peer(bi).unwrap().state
+            == PeerState::Paired),
+        "back in touch"
+    );
     (a, b, sb)
 }
 
@@ -229,9 +343,13 @@ fn a_replayed_session_start_doesnt_break_a_working_session() {
     contract::sound_arrives_exactly(&mut b, &mut a, 40);
     let b_addr = a.peer_addr(bi).unwrap();
     let a_key = b.pairings()[0].1;
-    let (_hs, old) = NoiseLock::from_secret(&sb).unwrap().session_start(bi, ai, &a_key, 1).unwrap();
+    let (_hs, old) = NoiseLock::from_secret(&sb)
+        .unwrap()
+        .session_start(bi, ai, &a_key, 1)
+        .unwrap();
     let raw = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    raw.send_to(&raw_packet(bi, SESSION_INIT, &old), a.address()).unwrap();
+    raw.send_to(&raw_packet(bi, SESSION_INIT, &old), a.address())
+        .unwrap();
     contract::pump(&mut a, &mut b, 300);
     assert_eq!(a.peer_addr(bi), Some(b_addr), "the address didn't move");
     contract::sound_arrives_exactly(&mut b, &mut a, 40);
@@ -252,11 +370,19 @@ fn a_broken_session_mends_itself() {
         a.poll();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    let (_hs, old) = NoiseLock::from_secret(&sb).unwrap().session_start(bi, ai, &a_key, 1).unwrap();
+    let (_hs, old) = NoiseLock::from_secret(&sb)
+        .unwrap()
+        .session_start(bi, ai, &a_key, 1)
+        .unwrap();
     let raw = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    raw.send_to(&raw_packet(bi, SESSION_INIT, &old), a.address()).unwrap();
+    raw.send_to(&raw_packet(bi, SESSION_INIT, &old), a.address())
+        .unwrap();
     contract::pump(&mut a, &mut b, 200);
-    assert_eq!(a.peer_addr(bi), Some(raw.local_addr().unwrap()), "the old start got in");
+    assert_eq!(
+        a.peer_addr(bi),
+        Some(raw.local_addr().unwrap()),
+        "the old start got in"
+    );
     let start = std::time::Instant::now();
     let mut mended = false;
     while start.elapsed() < std::time::Duration::from_secs(10) {
@@ -298,8 +424,14 @@ fn junk_session_starts_dont_block_the_real_one() {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     });
-    let mut a = UdpLink::with_lock("This PC", "127.0.0.1:0", Box::new(NoiseLock::from_secret(&sa).unwrap())).unwrap();
-    a.remember(saved[0].0, saved[0].1, &saved[0].2, &b.address()).unwrap();
+    let mut a = UdpLink::with_lock(
+        "This PC",
+        "127.0.0.1:0",
+        Box::new(NoiseLock::from_secret(&sa).unwrap()),
+    )
+    .unwrap();
+    a.remember(saved[0].0, saved[0].1, &saved[0].2, &b.address())
+        .unwrap();
     let start = std::time::Instant::now();
     let mut paired = false;
     while start.elapsed() < std::time::Duration::from_secs(6) {

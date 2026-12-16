@@ -93,17 +93,39 @@ pub trait Lock: Send {
     fn public_key(&self) -> [u8; KEY_LEN];
 
     /// Step 1, on the PC showing `code`.
-    fn pair_as_shower(&self, code: &str, me: LinkId, them: LinkId) -> Result<(Box<dyn Pairing>, Vec<u8>), LockError>;
+    fn pair_as_shower(
+        &self,
+        code: &str,
+        me: LinkId,
+        them: LinkId,
+    ) -> Result<(Box<dyn Pairing>, Vec<u8>), LockError>;
 
     /// Step 2, on the PC where `code` was typed, with the shower's first
     /// message.
-    fn pair_as_typer(&self, code: &str, me: LinkId, them: LinkId, first: &[u8]) -> Result<(Box<dyn Pairing>, Vec<u8>), LockError>;
+    fn pair_as_typer(
+        &self,
+        code: &str,
+        me: LinkId,
+        them: LinkId,
+        first: &[u8],
+    ) -> Result<(Box<dyn Pairing>, Vec<u8>), LockError>;
 
     /// Start a session with a paired PC. `stamp` should grow every time.
-    fn session_start(&self, me: LinkId, them: LinkId, their_key: &[u8; KEY_LEN], stamp: u64) -> Result<(Box<dyn Handshake>, Vec<u8>), LockError>;
+    fn session_start(
+        &self,
+        me: LinkId,
+        them: LinkId,
+        their_key: &[u8; KEY_LEN],
+        stamp: u64,
+    ) -> Result<(Box<dyn Handshake>, Vec<u8>), LockError>;
 
     /// Answer a session handshake from `them`.
-    fn session_answer(&self, me: LinkId, them: LinkId, msg: &[u8]) -> Result<SessionAnswer, LockError>;
+    fn session_answer(
+        &self,
+        me: LinkId,
+        them: LinkId,
+        msg: &[u8],
+    ) -> Result<SessionAnswer, LockError>;
 }
 
 impl LinkId {
@@ -138,7 +160,11 @@ impl ReplayWindow {
             }
             Some(n) if counter > n => {
                 let shift = counter - n;
-                self.seen = if shift >= Self::SPAN { 0 } else { self.seen << shift };
+                self.seen = if shift >= Self::SPAN {
+                    0
+                } else {
+                    self.seen << shift
+                };
                 self.seen |= 1;
                 self.newest = Some(counter);
                 true
@@ -167,7 +193,9 @@ pub struct PretendLock {
 
 impl PretendLock {
     pub fn new() -> PretendLock {
-        PretendLock { key: crate::link_api::random_bytes() }
+        PretendLock {
+            key: crate::link_api::random_bytes(),
+        }
     }
 
     /// The same pretend PC again (a test of a copy starting over).
@@ -193,11 +221,23 @@ fn sum(parts: &[&[u8]]) -> [u8; 8] {
 
 enum PretendStep {
     /// A: waiting for the proof.
-    Shower { code: String, an: [u8; 8], a: LinkId, b: LinkId },
+    Shower {
+        code: String,
+        an: [u8; 8],
+        a: LinkId,
+        b: LinkId,
+    },
     /// B: waiting for the answer.
-    Typer { code: String, an: [u8; 8], bn: [u8; 8] },
+    Typer {
+        code: String,
+        an: [u8; 8],
+        bn: [u8; 8],
+    },
     /// A: waiting for the last message.
-    Confirm { check: [u8; 8], theirs: [u8; KEY_LEN] },
+    Confirm {
+        check: [u8; 8],
+        theirs: [u8; KEY_LEN],
+    },
     Done,
 }
 
@@ -223,13 +263,18 @@ impl Pairing for PretendPairing {
                     return Err(LockError::WrongCode);
                 }
                 let theirs: [u8; KEY_LEN] = key.try_into().map_err(|_| LockError::Bad)?;
-                self.step = PretendStep::Confirm { check: sum(&[b"last", code.as_bytes(), &an, bn]), theirs };
+                self.step = PretendStep::Confirm {
+                    check: sum(&[b"last", code.as_bytes(), &an, bn]),
+                    theirs,
+                };
                 let mut out = sum(&[b"answer", code.as_bytes(), &an, bn, &self.mine]).to_vec();
                 out.extend_from_slice(&self.mine);
                 Ok(Some(out))
             }
             PretendStep::Typer { code, an, bn } => {
-                if msg.len() != 8 + KEY_LEN || msg[..8] != sum(&[b"answer", code.as_bytes(), &an, &bn, &msg[8..]]) {
+                if msg.len() != 8 + KEY_LEN
+                    || msg[..8] != sum(&[b"answer", code.as_bytes(), &an, &bn, &msg[8..]])
+                {
                     self.step = PretendStep::Typer { code, an, bn };
                     return Err(LockError::Bad);
                 }
@@ -293,41 +338,109 @@ impl Lock for PretendLock {
         self.key
     }
 
-    fn pair_as_shower(&self, code: &str, me: LinkId, them: LinkId) -> Result<(Box<dyn Pairing>, Vec<u8>), LockError> {
+    fn pair_as_shower(
+        &self,
+        code: &str,
+        me: LinkId,
+        them: LinkId,
+    ) -> Result<(Box<dyn Pairing>, Vec<u8>), LockError> {
         let an: [u8; 8] = crate::link_api::random_bytes();
-        let p = PretendPairing { mine: self.key, step: PretendStep::Shower { code: code.into(), an, a: me, b: them }, theirs: None };
+        let p = PretendPairing {
+            mine: self.key,
+            step: PretendStep::Shower {
+                code: code.into(),
+                an,
+                a: me,
+                b: them,
+            },
+            theirs: None,
+        };
         Ok((Box::new(p), an.to_vec()))
     }
 
-    fn pair_as_typer(&self, code: &str, me: LinkId, them: LinkId, first: &[u8]) -> Result<(Box<dyn Pairing>, Vec<u8>), LockError> {
+    fn pair_as_typer(
+        &self,
+        code: &str,
+        me: LinkId,
+        them: LinkId,
+        first: &[u8],
+    ) -> Result<(Box<dyn Pairing>, Vec<u8>), LockError> {
         let an: [u8; 8] = first.try_into().map_err(|_| LockError::Bad)?;
         let bn: [u8; 8] = crate::link_api::random_bytes();
         let mut proof = bn.to_vec();
-        proof.extend_from_slice(&sum(&[b"proof", code.as_bytes(), &an, &bn, &them.0, &me.0, &self.key]));
+        proof.extend_from_slice(&sum(&[
+            b"proof",
+            code.as_bytes(),
+            &an,
+            &bn,
+            &them.0,
+            &me.0,
+            &self.key,
+        ]));
         proof.extend_from_slice(&self.key);
-        let p = PretendPairing { mine: self.key, step: PretendStep::Typer { code: code.into(), an, bn }, theirs: None };
+        let p = PretendPairing {
+            mine: self.key,
+            step: PretendStep::Typer {
+                code: code.into(),
+                an,
+                bn,
+            },
+            theirs: None,
+        };
         Ok((Box::new(p), proof))
     }
 
-    fn session_start(&self, me: LinkId, them: LinkId, their_key: &[u8; KEY_LEN], stamp: u64) -> Result<(Box<dyn Handshake>, Vec<u8>), LockError> {
+    fn session_start(
+        &self,
+        me: LinkId,
+        them: LinkId,
+        their_key: &[u8; KEY_LEN],
+        stamp: u64,
+    ) -> Result<(Box<dyn Handshake>, Vec<u8>), LockError> {
         let mut msg = stamp.to_le_bytes().to_vec();
         msg.extend_from_slice(&self.key);
-        msg.extend_from_slice(&sum(&[b"hi", &me.0, &them.0, &stamp.to_le_bytes(), &self.key, their_key]));
+        msg.extend_from_slice(&sum(&[
+            b"hi",
+            &me.0,
+            &them.0,
+            &stamp.to_le_bytes(),
+            &self.key,
+            their_key,
+        ]));
         let check = sum(&[b"hi back", &me.0, &them.0, &stamp.to_le_bytes()]);
         Ok((Box::new(PretendHandshake { check }), msg))
     }
 
-    fn session_answer(&self, me: LinkId, them: LinkId, msg: &[u8]) -> Result<SessionAnswer, LockError> {
+    fn session_answer(
+        &self,
+        me: LinkId,
+        them: LinkId,
+        msg: &[u8],
+    ) -> Result<SessionAnswer, LockError> {
         if msg.len() != 8 + KEY_LEN + 8 {
             return Err(LockError::Bad);
         }
         let stamp = u64::from_le_bytes(msg[..8].try_into().unwrap());
         let their_key: [u8; KEY_LEN] = msg[8..8 + KEY_LEN].try_into().unwrap();
-        if msg[8 + KEY_LEN..] != sum(&[b"hi", &them.0, &me.0, &stamp.to_le_bytes(), &their_key, &self.key]) {
+        if msg[8 + KEY_LEN..]
+            != sum(&[
+                b"hi",
+                &them.0,
+                &me.0,
+                &stamp.to_le_bytes(),
+                &their_key,
+                &self.key,
+            ])
+        {
             return Err(LockError::Bad);
         }
         let reply = sum(&[b"hi back", &them.0, &me.0, &stamp.to_le_bytes()]).to_vec();
-        Ok(SessionAnswer { their_key, stamp, reply, sealer: Box::new(PretendSealer) })
+        Ok(SessionAnswer {
+            their_key,
+            stamp,
+            reply,
+            sealer: Box::new(PretendSealer),
+        })
     }
 }
 
@@ -349,7 +462,10 @@ pub mod check {
         let (mut pa, first) = a.pair_as_shower("123456", ia, ib).unwrap();
         let (mut pb, proof) = b.pair_as_typer("123456", ib, ia, &first).unwrap();
         let answer = pa.read(&proof).unwrap().expect("an answer");
-        assert!(pa.their_key().is_none(), "A only trusts B after the last message");
+        assert!(
+            pa.their_key().is_none(),
+            "A only trusts B after the last message"
+        );
         let last = pb.read(&answer).unwrap().expect("a last message");
         assert_eq!(pb.their_key(), Some(a.public_key()));
         assert_eq!(pa.read(&last).unwrap(), None);
@@ -363,13 +479,22 @@ pub mod check {
         let mut sa = hs.finish(&ans.reply).unwrap();
         let sealed = sa.seal(1, b"head", b"hello").unwrap();
         assert_eq!(sb.open(1, b"head", &sealed).as_deref(), Some(&b"hello"[..]));
-        assert!(sb.open(2, b"head", &sealed).is_none(), "the counter is checked");
-        assert!(sb.open(1, b"heap", &sealed).is_none(), "the header is checked");
+        assert!(
+            sb.open(2, b"head", &sealed).is_none(),
+            "the counter is checked"
+        );
+        assert!(
+            sb.open(1, b"heap", &sealed).is_none(),
+            "the header is checked"
+        );
         let back = sb.seal(1, b"h", b"hi").unwrap();
         assert_eq!(sa.open(1, b"h", &back).as_deref(), Some(&b"hi"[..]));
         let mut bent = sealed.clone();
         bent[0] ^= 1;
-        assert!(sb.open(1, b"head", &bent).is_none(), "a changed packet is refused");
+        assert!(
+            sb.open(1, b"head", &bent).is_none(),
+            "a changed packet is refused"
+        );
         // A handshake made for someone else is refused.
         let ic = LinkId([9; 16]);
         assert!(b.session_answer(ib, ic, &hi).is_err());

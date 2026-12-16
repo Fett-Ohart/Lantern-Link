@@ -10,5 +10,5 @@ pub mod link_udp;
 pub mod lock;
 pub mod net;
 pub mod report;
-pub mod upnp;
 pub mod test_sound;
+pub mod upnp;

@@ -54,7 +54,10 @@ impl LinkId {
 
     /// Short form shown to people, like `3F2A-91C0`.
     pub fn short(&self) -> String {
-        format!("{:02X}{:02X}-{:02X}{:02X}", self.0[0], self.0[1], self.0[2], self.0[3])
+        format!(
+            "{:02X}{:02X}-{:02X}{:02X}",
+            self.0[0], self.0[1], self.0[2], self.0[3]
+        )
     }
 }
 
@@ -78,7 +81,10 @@ pub fn random_bytes<const N: usize>() -> [u8; N] {
         // Never expected on Linux. Fall back to the clock and the process,
         // which is still unique enough for ids (not for keys; the full Link
         // asks the system's own key generator and stops if it can't).
-        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
         let mut h = fnv(&t.to_le_bytes()) ^ (std::process::id() as u64);
         for b in out.iter_mut() {
             h = fnv(&h.to_le_bytes());
@@ -91,7 +97,9 @@ pub fn random_bytes<const N: usize>() -> [u8; N] {
 #[cfg(not(windows))]
 fn system_random(out: &mut [u8]) -> bool {
     use std::io::Read;
-    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(out)).is_ok()
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(out))
+        .is_ok()
 }
 
 #[cfg(windows)]
@@ -133,7 +141,11 @@ pub struct Block {
 impl Block {
     /// A block of silence, used in place of one that never arrived.
     pub fn silence(seq: u32) -> Block {
-        Block { seq, sent_us: 0, samples: vec![0; BLOCK_SAMPLES] }
+        Block {
+            seq,
+            sent_us: 0,
+            samples: vec![0; BLOCK_SAMPLES],
+        }
     }
 
     /// Loudest sample on the left and right, from 0 to 1.
@@ -235,7 +247,12 @@ pub fn clean_name(name: &str) -> String {
                 | '\u{E0000}'..='\u{E007F}')
     }
     let kept: String = name.chars().filter(|c| !invisible(*c)).collect();
-    kept.trim().chars().take(NAME_CHARS).collect::<String>().trim_end().to_string()
+    kept.trim()
+        .chars()
+        .take(NAME_CHARS)
+        .collect::<String>()
+        .trim_end()
+        .to_string()
 }
 
 /// `text` as a sentence for the window: a capital first letter and one
@@ -418,7 +435,11 @@ pub fn demo_block(seq: u32, sent_us: u64) -> Block {
         samples.push((l * 32767.0) as i16);
         samples.push((r * 32767.0) as i16);
     }
-    Block { seq, sent_us, samples }
+    Block {
+        seq,
+        sent_us,
+        samples,
+    }
 }
 
 /// Sine of a whole turn's `phase` (0 to 1), worked out with plain adding and
@@ -439,7 +460,8 @@ pub fn sine(phase: f64) -> f64 {
     let x = p * std::f64::consts::TAU;
     let x2 = x * x;
     // Taylor series to x^11: error under 1e-9 on this range.
-    x * (1.0 - x2 / 6.0 * (1.0 - x2 / 20.0 * (1.0 - x2 / 42.0 * (1.0 - x2 / 72.0 * (1.0 - x2 / 110.0)))))
+    x * (1.0
+        - x2 / 6.0 * (1.0 - x2 / 20.0 * (1.0 - x2 / 42.0 * (1.0 - x2 / 72.0 * (1.0 - x2 / 110.0)))))
 }
 
 /// Microseconds on this PC's clock, for block times and timeouts.
@@ -458,7 +480,10 @@ pub fn now_us() -> u64 {
 
 /// The wall-clock time in microseconds since 1970, for dates in reports.
 pub fn wall_us() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_micros() as u64
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_micros() as u64
 }
 
 /// Shared checks that every transport must pass. `UdpLink` runs them in its
@@ -468,7 +493,11 @@ pub mod contract {
     use super::*;
 
     /// Wait (up to 2 seconds) until `cond` holds, polling both copies.
-    pub fn settle(a: &mut dyn LinkTransport, b: &mut dyn LinkTransport, mut cond: impl FnMut(&dyn LinkTransport, &dyn LinkTransport) -> bool) -> bool {
+    pub fn settle(
+        a: &mut dyn LinkTransport,
+        b: &mut dyn LinkTransport,
+        mut cond: impl FnMut(&dyn LinkTransport, &dyn LinkTransport) -> bool,
+    ) -> bool {
         for _ in 0..400 {
             a.poll();
             b.poll();
@@ -509,8 +538,14 @@ pub mod contract {
 
     /// Before pairing, nothing can be sent.
     pub fn unpaired_cannot_send(a: &mut dyn LinkTransport, b: &mut dyn LinkTransport) {
-        assert_eq!(a.send(b.id(), &demo_block(0, now_us())), Err(LinkError::NotPaired));
-        assert_eq!(a.enter_code(b.id(), "123456"), Err(LinkError::NoPairingStarted));
+        assert_eq!(
+            a.send(b.id(), &demo_block(0, now_us())),
+            Err(LinkError::NotPaired)
+        );
+        assert_eq!(
+            a.enter_code(b.id(), "123456"),
+            Err(LinkError::NoPairingStarted)
+        );
     }
 
     /// A wrong code pairs nothing; the right one pairs both sides.
@@ -520,7 +555,9 @@ pub mod contract {
         let code = b.start_pairing(ai).unwrap();
         assert_eq!(code.len(), 6, "codes are six digits");
         assert!(code.chars().all(|c| c.is_ascii_digit()));
-        assert!(settle(a, b, |a, _| a.peer(bi).is_some_and(|p| p.state == PeerState::WaitingForCode)));
+        assert!(settle(a, b, |a, _| a
+            .peer(bi)
+            .is_some_and(|p| p.state == PeerState::WaitingForCode)));
         let wrong = if code == "000000" { "111111" } else { "000000" };
         a.enter_code(bi, wrong).unwrap();
         // Wait for the answer (a slow lock in a debug build, with other
@@ -534,23 +571,45 @@ pub mod contract {
             }
         }
         events.extend(pump(a, b, 150));
-        assert_eq!(events, vec![LinkEvent::WrongCode(bi)], "{}: a wrong code must be reported", a.name());
-        assert_ne!(a.peer(bi).unwrap().state, PeerState::Paired, "a wrong code must not pair");
-        assert_ne!(b.peer(ai).unwrap().state, PeerState::Paired, "a wrong code must not pair");
+        assert_eq!(
+            events,
+            vec![LinkEvent::WrongCode(bi)],
+            "{}: a wrong code must be reported",
+            a.name()
+        );
+        assert_ne!(
+            a.peer(bi).unwrap().state,
+            PeerState::Paired,
+            "a wrong code must not pair"
+        );
+        assert_ne!(
+            b.peer(ai).unwrap().state,
+            PeerState::Paired,
+            "a wrong code must not pair"
+        );
         a.enter_code(bi, &code).unwrap();
         assert!(
-            settle(a, b, |a, b| a.peer(bi).unwrap().state == PeerState::Paired && b.peer(ai).unwrap().state == PeerState::Paired),
+            settle(a, b, |a, b| a.peer(bi).unwrap().state == PeerState::Paired
+                && b.peer(ai).unwrap().state == PeerState::Paired),
             "{}: the right code must pair both copies",
             a.name()
         );
     }
 
     /// Sound arrives exactly as sent, in order.
-    pub fn sound_arrives_exactly(a: &mut dyn LinkTransport, b: &mut dyn LinkTransport, blocks: u32) {
+    pub fn sound_arrives_exactly(
+        a: &mut dyn LinkTransport,
+        b: &mut dyn LinkTransport,
+        blocks: u32,
+    ) {
         let (ai, bi) = (a.id(), b.id());
         // `b` plays `a`'s sound; `a` sends once it has heard so.
         b.set_wants_sound(ai, true);
-        assert!(settle(a, b, |a, _| a.peer_wants_sound(bi)), "{}: the sender must hear that the other PC wants its sound", a.name());
+        assert!(
+            settle(a, b, |a, _| a.peer_wants_sound(bi)),
+            "{}: the sender must hear that the other PC wants its sound",
+            a.name()
+        );
         let start = b.stats(ai).played as u32;
         let mut got = Vec::new();
         let mut seq = start;
@@ -572,10 +631,20 @@ pub mod contract {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         // The buffer keeps the last couple of blocks back until more come.
-        assert!(got.len() as u32 >= blocks - 2, "{}: only {} of {blocks} blocks played", a.name(), got.len());
+        assert!(
+            got.len() as u32 >= blocks - 2,
+            "{}: only {} of {blocks} blocks played",
+            a.name(),
+            got.len()
+        );
         for (i, blk) in got.iter().enumerate() {
             assert_eq!(blk.seq, start + i as u32, "blocks must play in order");
-            assert_eq!(blk.samples, demo_block(blk.seq, 0).samples, "block {} changed on the way", blk.seq);
+            assert_eq!(
+                blk.samples,
+                demo_block(blk.seq, 0).samples,
+                "block {} changed on the way",
+                blk.seq
+            );
         }
         assert_eq!(b.stats(ai).lost, 0);
     }
@@ -585,13 +654,22 @@ pub mod contract {
     pub fn sound_only_when_wanted(a: &mut dyn LinkTransport, b: &mut dyn LinkTransport) {
         let (ai, bi) = (a.id(), b.id());
         b.set_wants_sound(ai, false);
-        assert!(settle(a, b, |a, _| !a.peer_wants_sound(bi)), "{}: the sender must hear that the other PC doesn't want its sound", a.name());
+        assert!(
+            settle(a, b, |a, _| !a.peer_wants_sound(bi)),
+            "{}: the sender must hear that the other PC doesn't want its sound",
+            a.name()
+        );
         let before = b.stats(ai).received;
         for seq in 0..20 {
             a.send(bi, &demo_block(seq, now_us())).unwrap();
         }
         pump(a, b, 100);
-        assert_eq!(b.stats(ai).received, before, "{}: sound went to a PC that doesn't play it", a.name());
+        assert_eq!(
+            b.stats(ai).received,
+            before,
+            "{}: sound went to a PC that doesn't play it",
+            a.name()
+        );
         sound_arrives_exactly(a, b, 20);
     }
 
@@ -600,9 +678,20 @@ pub mod contract {
         let (ai, bi) = (a.id(), b.id());
         b.forget(ai).unwrap();
         assert_eq!(b.peer(ai).map(|p| p.state), Some(PeerState::Found));
-        assert!(settle(a, b, |a, _| a.peer(bi).is_some_and(|p| p.state == PeerState::Found)), "the other side must hear it was forgotten");
-        assert_eq!(a.send(bi, &demo_block(0, now_us())), Err(LinkError::NotPaired));
-        assert_eq!(b.send(ai, &demo_block(0, now_us())), Err(LinkError::NotPaired));
+        assert!(
+            settle(a, b, |a, _| a
+                .peer(bi)
+                .is_some_and(|p| p.state == PeerState::Found)),
+            "the other side must hear it was forgotten"
+        );
+        assert_eq!(
+            a.send(bi, &demo_block(0, now_us())),
+            Err(LinkError::NotPaired)
+        );
+        assert_eq!(
+            b.send(ai, &demo_block(0, now_us())),
+            Err(LinkError::NotPaired)
+        );
     }
 
     /// Run every check on two fresh copies.
@@ -613,7 +702,17 @@ pub mod contract {
         sound_arrives_exactly(a, b, 60);
         sound_only_when_wanted(a, b);
         forget_stops_sound(a, b);
-        assert_eq!(a.send(b.id(), &Block { seq: 0, sent_us: 0, samples: vec![0; 3] }), Err(LinkError::NotPaired));
+        assert_eq!(
+            a.send(
+                b.id(),
+                &Block {
+                    seq: 0,
+                    sent_us: 0,
+                    samples: vec![0; 3]
+                }
+            ),
+            Err(LinkError::NotPaired)
+        );
     }
 }
 
@@ -625,23 +724,53 @@ mod plain_tests {
     /// letter and a single full stop at the end.
     #[test]
     fn plain_texts_are_whole_sentences() {
-        assert_eq!(LinkError::Io("the router said no".into()).plain(), "The router said no.");
-        assert_eq!(LinkError::Io("Type all 6 digits of the code.".into()).plain(), "Type all 6 digits of the code.");
-        assert_eq!(LinkError::Io("Is another copy open?".into()).plain(), "Is another copy open?");
-        assert_eq!(LinkError::Io(String::new()).plain(), "Something went wrong on the network.");
-        for e in [LinkError::UnknownPeer, LinkError::NotPaired, LinkError::WrongCode, LinkError::NoPairingStarted, LinkError::BadBlock] {
+        assert_eq!(
+            LinkError::Io("the router said no".into()).plain(),
+            "The router said no."
+        );
+        assert_eq!(
+            LinkError::Io("Type all 6 digits of the code.".into()).plain(),
+            "Type all 6 digits of the code."
+        );
+        assert_eq!(
+            LinkError::Io("Is another copy open?".into()).plain(),
+            "Is another copy open?"
+        );
+        assert_eq!(
+            LinkError::Io(String::new()).plain(),
+            "Something went wrong on the network."
+        );
+        for e in [
+            LinkError::UnknownPeer,
+            LinkError::NotPaired,
+            LinkError::WrongCode,
+            LinkError::NoPairingStarted,
+            LinkError::BadBlock,
+        ] {
             let t = e.plain();
-            assert!(t.starts_with(char::is_uppercase) && t.ends_with('.') && !t.ends_with(".."), "{t}");
+            assert!(
+                t.starts_with(char::is_uppercase) && t.ends_with('.') && !t.ends_with(".."),
+                "{t}"
+            );
         }
-        assert_eq!(LinkError::Io("no route".into()).to_string(), "Network problem: No route.");
+        assert_eq!(
+            LinkError::Io("no route".into()).to_string(),
+            "Network problem: No route."
+        );
     }
 
     /// Names can't hide or reverse themselves with invisible characters,
     /// and stay short.
     #[test]
     fn names_lose_invisible_characters() {
-        assert_eq!(clean_name("Stream\u{202E}CP gnimaerts"), "StreamCP gnimaerts");
-        assert_eq!(clean_name("\u{200B}\u{2066}Studio\u{2069}\u{FEFF} PC\u{200F}\u{7}\n"), "Studio PC");
+        assert_eq!(
+            clean_name("Stream\u{202E}CP gnimaerts"),
+            "StreamCP gnimaerts"
+        );
+        assert_eq!(
+            clean_name("\u{200B}\u{2066}Studio\u{2069}\u{FEFF} PC\u{200F}\u{7}\n"),
+            "Studio PC"
+        );
         assert_eq!(clean_name("  Living room  "), "Living room");
         assert_eq!(clean_name("Büro-PC 日本"), "Büro-PC 日本");
         assert_eq!(clean_name(&"é".repeat(200)).chars().count(), NAME_CHARS);

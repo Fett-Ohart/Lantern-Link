@@ -11,12 +11,16 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 
-/// The port the Lantern Link test app and its listener use (UDP).
+/// The port the Lantern Link test app and its listener use (UDP), and
+/// nothing else. Lantern Audio's "Test with a PC somewhere else" listens
+/// here so it can run beside its real Link on `HOME_PORT`.
 pub const LINK_PORT: u16 = 47800;
 
-/// The port Link with PCs at home uses (UDP): the "Link with my PCs at
-/// home" hello and the paired PCs there. Copies that want to find each
-/// other at home must all use this one; `LINK_PORT` is for the test app.
+/// The port real Link uses (UDP), at home and over the internet: the "Link
+/// with my PCs at home" hello, the paired PCs, and the one port the router
+/// is asked to let through. Every copy that links for real, the Lantern
+/// Link app and Lantern Audio alike, uses this one; `LINK_PORT` is only for
+/// the test app.
 pub const HOME_PORT: u16 = 47801;
 
 /// What kind of network an address is on.
@@ -100,7 +104,12 @@ pub fn allowed(ip: IpAddr) -> bool {
 /// are never one.
 pub fn public_v4(ip: IpAddr) -> bool {
     match plain(ip) {
-        IpAddr::V4(v4) => kind(IpAddr::V4(v4)) == NetKind::Outside && !v4.is_multicast() && !v4.is_documentation() && !crate::upnp::shared_address(v4),
+        IpAddr::V4(v4) => {
+            kind(IpAddr::V4(v4)) == NetKind::Outside
+                && !v4.is_multicast()
+                && !v4.is_documentation()
+                && !crate::upnp::shared_address(v4)
+        }
         IpAddr::V6(_) => false,
     }
 }
@@ -118,7 +127,7 @@ pub fn parse_address(text: &str) -> Result<SocketAddr, String> {
 }
 
 /// Like [`parse_address`], and also takes an ordinary internet address, for
-/// a PC in another home (`81.2.69.160`).
+/// a PC in another home (`203.0.113.7`).
 pub fn parse_address_any(text: &str) -> Result<SocketAddr, String> {
     parse_with(text, true)
 }
@@ -140,17 +149,36 @@ fn parse_with(text: &str, internet: bool) -> Result<SocketAddr, String> {
         }
     };
     if let Ok(a) = t.parse::<SocketAddr>() {
-        return if ok(a.ip()) && a.port() != 0 { Ok(a) } else { Err(refused()) };
+        return if ok(a.ip()) && a.port() != 0 {
+            Ok(a)
+        } else {
+            Err(refused())
+        };
     }
     if let Ok(ip) = t.parse::<IpAddr>() {
-        return if ok(ip) { Ok(SocketAddr::new(ip, LINK_PORT)) } else { Err(refused()) };
+        return if ok(ip) {
+            Ok(SocketAddr::new(ip, LINK_PORT))
+        } else {
+            Err(refused())
+        };
     }
     // Numbers that aren't a whole address (a typo) aren't looked up as a name.
-    if t.bytes().all(|b| b.is_ascii_digit() || b == b'.' || b == b':') {
-        return Err(format!("\"{t}\" isn't a whole address. It should look like 81.2.69.160 (four numbers from 0 to 255 with dots)."));
+    if t.bytes()
+        .all(|b| b.is_ascii_digit() || b == b'.' || b == b':')
+    {
+        return Err(format!(
+            "\"{t}\" isn't a whole address. It should look like 203.0.113.7 (four numbers from 0 to 255 with dots)."
+        ));
     }
-    let with_port = if t.contains(':') { t.to_string() } else { format!("{t}:{LINK_PORT}") };
-    let found: Vec<SocketAddr> = with_port.to_socket_addrs().map_err(|_| format!("Couldn't find \"{t}\". Check the address."))?.collect();
+    let with_port = if t.contains(':') {
+        t.to_string()
+    } else {
+        format!("{t}:{LINK_PORT}")
+    };
+    let found: Vec<SocketAddr> = with_port
+        .to_socket_addrs()
+        .map_err(|_| format!("Couldn't find \"{t}\". Check the address."))?
+        .collect();
     // Prefer an address Link will talk to, and IPv4 (simpler for people to read).
     found
         .iter()
@@ -189,10 +217,31 @@ mod tests {
 
     #[test]
     fn only_home_and_private_networks() {
-        for ok in ["127.0.0.1", "192.168.1.20", "10.0.0.5", "172.16.3.4", "100.64.0.1", "100.127.255.254", "169.254.1.1", "::1", "fd7a:115c:a1e0::1", "fd00::5", "fe80::1", "::ffff:192.168.1.2"] {
+        for ok in [
+            "127.0.0.1",
+            "192.168.1.20",
+            "10.0.0.5",
+            "172.16.3.4",
+            "100.64.0.1",
+            "100.127.255.254",
+            "169.254.1.1",
+            "::1",
+            "fd7a:115c:a1e0::1",
+            "fd00::5",
+            "fe80::1",
+            "::ffff:192.168.1.2",
+        ] {
             assert!(allowed(ip(ok)), "{ok}");
         }
-        for no in ["8.8.8.8", "100.63.255.255", "100.128.0.1", "172.32.0.1", "1.1.1.1", "2001:4860::8888", "::ffff:8.8.8.8"] {
+        for no in [
+            "8.8.8.8",
+            "100.63.255.255",
+            "100.128.0.1",
+            "172.32.0.1",
+            "1.1.1.1",
+            "2001:4860::8888",
+            "::ffff:8.8.8.8",
+        ] {
             assert!(!allowed(ip(no)), "{no}");
         }
         assert_eq!(kind(ip("100.101.102.103")), NetKind::Vpn);
@@ -203,12 +252,24 @@ mod tests {
 
     #[test]
     fn typed_addresses() {
-        assert_eq!(parse_address(" 100.101.102.103 ").unwrap(), "100.101.102.103:47800".parse().unwrap());
-        assert_eq!(parse_address("192.168.1.20:5000").unwrap(), "192.168.1.20:5000".parse().unwrap());
-        assert_eq!(parse_address("fd7a:115c:a1e0::1").unwrap(), "[fd7a:115c:a1e0::1]:47800".parse().unwrap());
+        assert_eq!(
+            parse_address(" 100.101.102.103 ").unwrap(),
+            "100.101.102.103:47800".parse().unwrap()
+        );
+        assert_eq!(
+            parse_address("192.168.1.20:5000").unwrap(),
+            "192.168.1.20:5000".parse().unwrap()
+        );
+        assert_eq!(
+            parse_address("fd7a:115c:a1e0::1").unwrap(),
+            "[fd7a:115c:a1e0::1]:47800".parse().unwrap()
+        );
         assert_eq!(parse_address("localhost").unwrap().port(), LINK_PORT);
         assert!(parse_address("").is_err());
-        assert!(parse_address("8.8.8.8").is_err(), "the open internet is refused");
+        assert!(
+            parse_address("8.8.8.8").is_err(),
+            "the open internet is refused"
+        );
         assert!(parse_address("192.168.1.20:0").is_err());
         assert!(parse_address("192.168.1.20 ; rm").is_err());
         assert!(parse_address(&"a".repeat(300)).is_err());
@@ -216,12 +277,35 @@ mod tests {
 
     #[test]
     fn internet_addresses_only_when_asked() {
-        assert_eq!(parse_address_any("81.2.69.160").unwrap(), "81.2.69.160:47800".parse().unwrap());
+        assert_eq!(
+            parse_address_any("81.2.69.160").unwrap(),
+            "81.2.69.160:47800".parse().unwrap()
+        );
         assert_eq!(parse_address_any("81.2.69.160:5000").unwrap().port(), 5000);
-        assert!(parse_address_any("192.168.1.20").is_ok(), "home still works");
-        assert!(parse_address_any("300.1.1.1").unwrap_err().contains("isn't a whole address"));
-        assert!(parse_address_any("81.2.69").unwrap_err().contains("isn't a whole address"));
-        for no in ["224.0.0.1", "255.255.255.255", "0.0.0.0", "192.0.2.4", "203.0.113.9", "2001:4860::8888", "81.2.69.160:0", "999.1.1.1"] {
+        assert!(
+            parse_address_any("192.168.1.20").is_ok(),
+            "home still works"
+        );
+        assert!(
+            parse_address_any("300.1.1.1")
+                .unwrap_err()
+                .contains("isn't a whole address")
+        );
+        assert!(
+            parse_address_any("81.2.69")
+                .unwrap_err()
+                .contains("isn't a whole address")
+        );
+        for no in [
+            "224.0.0.1",
+            "255.255.255.255",
+            "0.0.0.0",
+            "192.0.2.4",
+            "203.0.113.9",
+            "2001:4860::8888",
+            "81.2.69.160:0",
+            "999.1.1.1",
+        ] {
             assert!(parse_address_any(no).is_err(), "{no}");
         }
         assert!(public_v4(ip("81.2.69.160")));

@@ -41,7 +41,11 @@ pub struct TestReport {
 }
 
 fn pct(part: u64, whole: u64) -> f64 {
-    if whole == 0 { 0.0 } else { (part as f64 * 100.0 / whole as f64).min(100.0) }
+    if whole == 0 {
+        0.0
+    } else {
+        (part as f64 * 100.0 / whole as f64).min(100.0)
+    }
 }
 
 /// "1 block", "2 blocks".
@@ -78,7 +82,11 @@ impl TestReport {
         } else {
             "WORKED: sound arrived exactly as sent, with few or no gaps.".to_string()
         };
-        let main = if self.partial && s.received > 0 { format!("SO FAR: {main}") } else { main };
+        let main = if self.partial && s.received > 0 {
+            format!("SO FAR: {main}")
+        } else {
+            main
+        };
         if self.smooth == Some(false) && main.starts_with("WORKED") {
             format!("{main} (But the tester said it didn't sound smooth.)")
         } else {
@@ -110,7 +118,11 @@ impl TestReport {
             "{} never arrived ({:.2}%) and {}. The sound paused {} to wait for more.\n",
             count(s.lost, "block", "blocks"),
             pct(s.lost, s.received + s.lost),
-            count(s.late, "came too late or was dropped", "came too late or were dropped"),
+            count(
+                s.late,
+                "came too late or was dropped",
+                "came too late or were dropped"
+            ),
             count(s.underruns, "time", "times")
         ));
         t.push_str(&format!(
@@ -141,19 +153,46 @@ impl TestReport {
         }
         t.push_str(&format!("\nSound output: {}\n", self.output));
         if !self.partial {
-            t.push_str(&format!("Did it sound smooth to the tester? {}\n", yes_no(self.smooth)));
+            t.push_str(&format!(
+                "Did it sound smooth to the tester? {}\n",
+                yes_no(self.smooth)
+            ));
             t.push_str(&format!("Did OBS show the sound? {}\n", yes_no(self.obs)));
         }
         t.push_str("\nExact numbers (for the developers)\n----------------------------------\n");
         let rows: Vec<(&str, String)> = vec![
             ("app", self.app_version.clone()),
             ("platform", self.platform.clone()),
-            ("lock", if self.lock.is_empty() { "unknown".into() } else { self.lock.clone() }),
+            (
+                "lock",
+                if self.lock.is_empty() {
+                    "unknown".into()
+                } else {
+                    self.lock.clone()
+                },
+            ),
             ("started_utc", self.started.clone()),
             ("seconds", format!("{:.1}", self.seconds)),
-            ("finished", if self.partial { "no (saved while running)".into() } else { "yes".to_string() }),
-            ("network", self.from_kind.map(|k| k.label().to_string()).unwrap_or_else(|| "unknown".into())),
-            ("sound", self.sound.map(|x| x.key().to_string()).unwrap_or_else(|| "none".into())),
+            (
+                "finished",
+                if self.partial {
+                    "no (saved while running)".into()
+                } else {
+                    "yes".to_string()
+                },
+            ),
+            (
+                "network",
+                self.from_kind
+                    .map(|k| k.label().to_string())
+                    .unwrap_or_else(|| "unknown".into()),
+            ),
+            (
+                "sound",
+                self.sound
+                    .map(|x| x.key().to_string())
+                    .unwrap_or_else(|| "none".into()),
+            ),
             ("block_ms", format!("{}", BLOCK_US as f64 / 1000.0)),
             ("received", s.received.to_string()),
             ("played", s.played.to_string()),
@@ -168,11 +207,19 @@ impl TestReport {
             ("delay_ms_max", format!("{:.2}", s.delay_ms_max)),
             ("round_trip_ms", format!("{:.2}", s.round_trip_ms)),
             ("buffer_ms", format!("{:.0}", s.buffer_ms)),
-            ("drift_ppm", self.drift_ppm.map(|d| format!("{d:.1}")).unwrap_or_else(|| "not measured (run 11+ minutes)".into())),
+            (
+                "drift_ppm",
+                self.drift_ppm
+                    .map(|d| format!("{d:.1}"))
+                    .unwrap_or_else(|| "not measured (run 11+ minutes)".into()),
+            ),
             ("refused_packets", self.totals.refused.to_string()),
             ("outside_packets", self.totals.outside.to_string()),
             ("junk_packets", self.totals.malformed.to_string()),
-            ("other_version_packets", self.totals.other_version.to_string()),
+            (
+                "other_version_packets",
+                self.totals.other_version.to_string(),
+            ),
         ];
         for (k, v) in rows {
             t.push_str(&format!("{k}: {v}\n"));
@@ -196,7 +243,11 @@ pub fn utc_text(secs: u64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
-    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", rem / 3600, (rem % 3600) / 60)
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}",
+        rem / 3600,
+        (rem % 3600) / 60
+    )
 }
 
 #[cfg(test)]
@@ -212,7 +263,13 @@ mod tests {
 
     #[test]
     fn report_reads_plainly() {
-        let mut r = TestReport { seconds: 600.0, from_kind: Some(NetKind::Outside), sound: Some(Sound::Music), exact: 119_000, ..Default::default() };
+        let mut r = TestReport {
+            seconds: 600.0,
+            from_kind: Some(NetKind::Outside),
+            sound: Some(Sound::Music),
+            exact: 119_000,
+            ..Default::default()
+        };
         r.stats.received = 119_000;
         r.stats.played = 119_000;
         r.stats.lost = 12;
@@ -220,14 +277,25 @@ mod tests {
         assert!(r.verdict().starts_with("WORKED:"), "{}", r.verdict());
         let t = r.text();
         assert!(t.contains("higher than it will be at home"), "{t}");
-        assert!(t.contains("matched a test sound exactly (mostly Music)"), "{t}");
+        assert!(
+            t.contains("matched a test sound exactly (mostly Music)"),
+            "{t}"
+        );
         assert!(t.contains("12 blocks never arrived"), "{t}");
         assert!(t.contains("paused 0 times"), "{t}");
         r.stats.underruns = 1;
         assert!(r.text().contains("paused 1 time to"), "{}", r.text());
-        assert!(r.text().contains("and 0 came too late or were dropped."), "{}", r.text());
+        assert!(
+            r.text().contains("and 0 came too late or were dropped."),
+            "{}",
+            r.text()
+        );
         r.stats.late = 1;
-        assert!(r.text().contains("and 1 came too late or was dropped."), "{}", r.text());
+        assert!(
+            r.text().contains("and 1 came too late or was dropped."),
+            "{}",
+            r.text()
+        );
         r.stats.late = 0;
         r.smooth = Some(false);
         assert!(r.verdict().contains("didn't sound smooth"));
@@ -240,11 +308,17 @@ mod tests {
         assert!(r.verdict().starts_with("PROBLEM"));
         r.wrong = 0;
         r.exact = 0;
-        assert!(r.verdict().starts_with("UNCLEAR"), "arrived but nothing checked");
+        assert!(
+            r.verdict().starts_with("UNCLEAR"),
+            "arrived but nothing checked"
+        );
         r.stats.received = 0;
         assert!(r.verdict().starts_with("DIDN'T"));
         r.partial = true;
-        assert!(r.verdict().starts_with("NOT FINISHED"), "a save before any sound isn't a failure");
+        assert!(
+            r.verdict().starts_with("NOT FINISHED"),
+            "a save before any sound isn't a failure"
+        );
         r.stats.received = 10;
         r.stats.lost = 0;
         r.exact = 10;

@@ -49,7 +49,9 @@ impl std::fmt::Display for UpnpError {
         match self {
             UpnpError::NoRouter => write!(f, "no router answered"),
             UpnpError::Refused { code, what } => write!(f, "the router refused ({code} {what})"),
-            UpnpError::PortTaken => write!(f, "another PC at home already uses this port on the router"),
+            UpnpError::PortTaken => {
+                write!(f, "another PC at home already uses this port on the router")
+            }
             UpnpError::Io(e) => write!(f, "{e}"),
         }
     }
@@ -101,9 +103,14 @@ pub fn find_router(wait: Duration) -> Result<Router, UpnpError> {
 pub fn find_router_at(at: SocketAddr, wait: Duration) -> Result<Router, UpnpError> {
     let sock = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).map_err(io)?;
     let _ = sock.set_multicast_ttl_v4(2);
-    let kinds = ["urn:schemas-upnp-org:device:InternetGatewayDevice:1", "urn:schemas-upnp-org:device:InternetGatewayDevice:2"];
+    let kinds = [
+        "urn:schemas-upnp-org:device:InternetGatewayDevice:1",
+        "urn:schemas-upnp-org:device:InternetGatewayDevice:2",
+    ];
     for st in kinds {
-        let ask = format!("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: {st}\r\n\r\n");
+        let ask = format!(
+            "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: {st}\r\n\r\n"
+        );
         let _ = sock.send_to(ask.as_bytes(), at);
     }
     let until = Instant::now() + wait;
@@ -113,13 +120,18 @@ pub fn find_router_at(at: SocketAddr, wait: Duration) -> Result<Router, UpnpErro
         if left.is_zero() {
             break;
         }
-        sock.set_read_timeout(Some(left.min(Duration::from_millis(500)))).map_err(io)?;
+        sock.set_read_timeout(Some(left.min(Duration::from_millis(500))))
+            .map_err(io)?;
         let (n, from) = match sock.recv_from(&mut buf) {
             Ok(x) => x,
             Err(_) => continue,
         };
-        let Some(location) = ssdp_location(&buf[..n]) else { continue };
-        let Some((host, path)) = router_url(&location, from.ip()) else { continue };
+        let Some(location) = ssdp_location(&buf[..n]) else {
+            continue;
+        };
+        let Some((host, path)) = router_url(&location, from.ip()) else {
+            continue;
+        };
         // A busy network can hold several routers or a noisy one; don't
         // spend the whole wait on them.
         tried += 1;
@@ -143,7 +155,9 @@ fn ssdp_location(answer: &[u8]) -> Option<String> {
     }
     lines.find_map(|l| {
         let (k, v) = l.split_once(':')?;
-        k.trim().eq_ignore_ascii_case("location").then(|| v.trim().to_string())
+        k.trim()
+            .eq_ignore_ascii_case("location")
+            .then(|| v.trim().to_string())
     })
 }
 
@@ -160,7 +174,9 @@ fn router_url(url: &str, from: IpAddr) -> Option<(SocketAddr, String)> {
         Ok(a) => a,
         Err(_) => SocketAddr::new(hostport.parse().ok()?, 80),
     };
-    let IpAddr::V4(v4) = host.ip() else { return None };
+    let IpAddr::V4(v4) = host.ip() else {
+        return None;
+    };
     let home = v4.is_private() || v4.is_link_local() || v4.is_loopback();
     if !home || host.ip() != from || host.port() == 0 || !path_ok(path) {
         return None;
@@ -177,20 +193,31 @@ fn path_ok(p: &str) -> bool {
 fn describe(host: SocketAddr, path: &str) -> Result<Router, UpnpError> {
     let (status, body, local) = http(host, "GET", path, &[], "")?;
     if status != 200 {
-        return Err(UpnpError::Io(format!("the router's description answered {status}")));
+        return Err(UpnpError::Io(format!(
+            "the router's description answered {status}"
+        )));
     }
-    let IpAddr::V4(local_ip) = local else { return Err(UpnpError::NoRouter) };
+    let IpAddr::V4(local_ip) = local else {
+        return Err(UpnpError::NoRouter);
+    };
     // Prefer the plain internet connection, then the dial-up kind (PPP).
     for want in ["WANIPConnection", "WANPPPConnection"] {
         for block in blocks(&body, "service") {
-            let Some(service) = tag(block, "serviceType") else { continue };
+            let Some(service) = tag(block, "serviceType") else {
+                continue;
+            };
             if !service.starts_with("urn:schemas-upnp-org:service:") || !service.contains(want) {
                 continue;
             }
-            let Some(control) = tag(block, "controlURL") else { continue };
+            let Some(control) = tag(block, "controlURL") else {
+                continue;
+            };
             let control_path = if control.starts_with('/') {
                 control
-            } else if let Some((h, p)) = control.strip_prefix("http://").and_then(|_| router_url(&control, host.ip())) {
+            } else if let Some((h, p)) = control
+                .strip_prefix("http://")
+                .and_then(|_| router_url(&control, host.ip()))
+            {
                 if h != host {
                     continue;
                 }
@@ -202,10 +229,18 @@ fn describe(host: SocketAddr, path: &str) -> Result<Router, UpnpError> {
             } else {
                 continue;
             };
-            if !path_ok(&control_path) || service.len() > 128 || !service.bytes().all(|b| b.is_ascii_graphic()) {
+            if !path_ok(&control_path)
+                || service.len() > 128
+                || !service.bytes().all(|b| b.is_ascii_graphic())
+            {
                 continue;
             }
-            return Ok(Router { host, control_path, service, local_ip });
+            return Ok(Router {
+                host,
+                control_path,
+                service,
+                local_ip,
+            });
         }
     }
     Err(UpnpError::NoRouter)
@@ -258,7 +293,15 @@ impl Router {
     /// Close the way in again.
     pub fn close(&self, port: u16) -> Result<(), UpnpError> {
         let port_s = port.to_string();
-        self.ask("DeletePortMapping", &[("NewRemoteHost", ""), ("NewExternalPort", &port_s), ("NewProtocol", "UDP")]).map(|_| ())
+        self.ask(
+            "DeletePortMapping",
+            &[
+                ("NewRemoteHost", ""),
+                ("NewExternalPort", &port_s),
+                ("NewProtocol", "UDP"),
+            ],
+        )
+        .map(|_| ())
     }
 
     /// One SOAP question. Values are our own (numbers, addresses, a fixed
@@ -273,29 +316,49 @@ impl Router {
             self.service
         );
         let soap_action = format!("\"{}#{action}\"", self.service);
-        let headers = [("Content-Type", "text/xml; charset=\"utf-8\""), ("SOAPAction", soap_action.as_str())];
+        let headers = [
+            ("Content-Type", "text/xml; charset=\"utf-8\""),
+            ("SOAPAction", soap_action.as_str()),
+        ];
         let (status, answer, _) = http(self.host, "POST", &self.control_path, &headers, &body)?;
         if status == 200 {
             return Ok(answer);
         }
-        let code = tag(&answer, "errorCode").and_then(|c| c.trim().parse().ok()).unwrap_or(0);
-        let what: String = tag(&answer, "errorDescription").unwrap_or_default().chars().filter(|c| !c.is_control()).take(80).collect();
+        let code = tag(&answer, "errorCode")
+            .and_then(|c| c.trim().parse().ok())
+            .unwrap_or(0);
+        let what: String = tag(&answer, "errorDescription")
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(80)
+            .collect();
         Err(UpnpError::Refused { code, what })
     }
 }
 
 fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// One HTTP/1.1 request with `Connection: close`. Returns the status, the
 /// body and this PC's address on the connection.
-fn http(host: SocketAddr, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Result<(u16, String, IpAddr), UpnpError> {
+fn http(
+    host: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Result<(u16, String, IpAddr), UpnpError> {
     let mut s = TcpStream::connect_timeout(&host, ASK_TIME).map_err(io)?;
     s.set_read_timeout(Some(ASK_TIME)).map_err(io)?;
     s.set_write_timeout(Some(ASK_TIME)).map_err(io)?;
     let local = s.local_addr().map_err(io)?.ip();
-    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nUser-Agent: LanternAudio UPnP/1.1\r\n");
+    let mut req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nUser-Agent: LanternAudio UPnP/1.1\r\n"
+    );
     for (k, v) in headers {
         req.push_str(&format!("{k}: {v}\r\n"));
     }
@@ -333,7 +396,8 @@ fn http(host: SocketAddr, method: &str, path: &str, headers: &[(&str, &str)], bo
             Err(_) => break,
         }
     }
-    let (status, body) = parse_response(&raw).ok_or_else(|| UpnpError::Io("the router's answer couldn't be read".into()))?;
+    let (status, body) = parse_response(&raw)
+        .ok_or_else(|| UpnpError::Io("the router's answer couldn't be read".into()))?;
     Ok((status, body, local))
 }
 
@@ -344,7 +408,9 @@ fn complete_len(raw: &[u8]) -> Option<usize> {
     let head = std::str::from_utf8(&raw[..end]).ok()?;
     let len = head.split("\r\n").find_map(|l| {
         let (k, v) = l.split_once(':')?;
-        k.trim().eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<usize>().ok())?
+        k.trim()
+            .eq_ignore_ascii_case("content-length")
+            .then(|| v.trim().parse::<usize>().ok())?
     })?;
     end.checked_add(len)
 }
@@ -360,10 +426,17 @@ fn parse_response(raw: &[u8]) -> Option<(u16, String)> {
     let mut lines = head.split("\r\n");
     let status: u16 = lines.next()?.split(' ').nth(1)?.parse().ok()?;
     let chunked = lines.any(|l| {
-        l.split_once(':').is_some_and(|(k, v)| k.trim().eq_ignore_ascii_case("transfer-encoding") && v.to_ascii_lowercase().contains("chunked"))
+        l.split_once(':').is_some_and(|(k, v)| {
+            k.trim().eq_ignore_ascii_case("transfer-encoding")
+                && v.to_ascii_lowercase().contains("chunked")
+        })
     });
     let rest = &raw[end + 4..];
-    let body = if chunked { dechunk(rest)? } else { rest.to_vec() };
+    let body = if chunked {
+        dechunk(rest)?
+    } else {
+        rest.to_vec()
+    };
     Some((status, String::from_utf8_lossy(&body).into_owned()))
 }
 
@@ -402,7 +475,13 @@ fn tag(xml: &str, name: &str) -> Option<String> {
         let start = close + 1;
         let end = xml[start..].find(&end_tag)? + start;
         let text = xml[start..end].trim();
-        return Some(text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&"));
+        return Some(
+            text.replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&apos;", "'")
+                .replace("&amp;", "&"),
+        );
     }
     None
 }
@@ -415,8 +494,12 @@ fn blocks<'a>(xml: &'a str, name: &str) -> Vec<&'a str> {
     let mut out = vec![];
     let mut from = 0;
     while out.len() < 64 {
-        let Some(s) = xml[from..].find(&open).map(|i| i + from + open.len()) else { break };
-        let Some(e) = xml[s..].find(&close).map(|i| i + s) else { break };
+        let Some(s) = xml[from..].find(&open).map(|i| i + from + open.len()) else {
+            break;
+        };
+        let Some(e) = xml[s..].find(&close).map(|i| i + s) else {
+            break;
+        };
         out.push(&xml[s..e]);
         from = e + close.len();
     }
@@ -447,7 +530,13 @@ pub mod fake {
 
     impl Default for Setup {
         fn default() -> Self {
-            Setup { external_ip: "203.0.113.7".into(), refuse: None, permanent_only: false, chunked: false, ppp: false }
+            Setup {
+                external_ip: "203.0.113.7".into(),
+                refuse: None,
+                permanent_only: false,
+                chunked: false,
+                ppp: false,
+            }
         }
     }
 
@@ -472,7 +561,9 @@ pub mod fake {
         std::thread::spawn(move || {
             let mut buf = [0u8; 2048];
             while let Ok((_, from)) = udp.recv_from(&mut buf) {
-                let answer = format!("HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=120\r\nST: upnp:rootdevice\r\nLOCATION: http://{http_addr}/rootDesc.xml\r\n\r\n");
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=120\r\nST: upnp:rootdevice\r\nLOCATION: http://{http_addr}/rootDesc.xml\r\n\r\n"
+                );
                 let _ = udp.send_to(answer.as_bytes(), from);
             }
         });
@@ -493,7 +584,10 @@ pub mod fake {
                         let head = String::from_utf8_lossy(&raw[..h]).to_string();
                         let len = head
                             .lines()
-                            .find_map(|l| l.strip_prefix("Content-Length: ").and_then(|v| v.trim().parse::<usize>().ok()))
+                            .find_map(|l| {
+                                l.strip_prefix("Content-Length: ")
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                            })
                             .unwrap_or(0);
                         if raw.len() >= h + 4 + len {
                             break;
@@ -501,7 +595,11 @@ pub mod fake {
                     }
                 }
                 let req = String::from_utf8_lossy(&raw).to_string();
-                let (code, body) = answer(&setup, &st, &req);
+                let from = c
+                    .peer_addr()
+                    .map(|a| a.ip().to_string())
+                    .unwrap_or_default();
+                let (code, body) = answer(&setup, &st, &req, &from);
                 let reply = if setup.chunked {
                     let mid = body.len() / 2;
                     format!(
@@ -512,7 +610,10 @@ pub mod fake {
                         &body[mid..]
                     )
                 } else {
-                    format!("HTTP/1.1 {code} X\r\nContent-Length: {}\r\nContent-Type: text/xml\r\n\r\n{body}", body.len())
+                    format!(
+                        "HTTP/1.1 {code} X\r\nContent-Length: {}\r\nContent-Type: text/xml\r\n\r\n{body}",
+                        body.len()
+                    )
                 };
                 let _ = c.write_all(reply.as_bytes());
             }
@@ -520,33 +621,73 @@ pub mod fake {
         FakeRouter { ssdp, state }
     }
 
-    fn answer(setup: &Setup, st: &Arc<Mutex<State>>, req: &str) -> (u16, String) {
-        let service = if setup.ppp { "WANPPPConnection" } else { "WANIPConnection" };
+    /// Like a real router, a PC may only add a way in to itself and only
+    /// remove its own ways in (606, "not allowed", otherwise). `from` is the
+    /// address the question came from.
+    fn answer(setup: &Setup, st: &Arc<Mutex<State>>, req: &str, from: &str) -> (u16, String) {
+        let service = if setup.ppp {
+            "WANPPPConnection"
+        } else {
+            "WANIPConnection"
+        };
         if req.starts_with("GET /rootDesc.xml") {
-            return (200, format!(
-                "<?xml version=\"1.0\"?><root xmlns=\"urn:schemas-upnp-org:device-1-0\"><device><deviceType>urn:schemas-upnp-org:device:InternetGatewayDevice:1</deviceType><deviceList><device><serviceList>\
+            return (
+                200,
+                format!(
+                    "<?xml version=\"1.0\"?><root xmlns=\"urn:schemas-upnp-org:device-1-0\"><device><deviceType>urn:schemas-upnp-org:device:InternetGatewayDevice:1</deviceType><deviceList><device><serviceList>\
                  <service><serviceType>urn:schemas-upnp-org:service:Layer3Forwarding:1</serviceType><controlURL>/l3f</controlURL></service>\
                  <service><serviceType>urn:schemas-upnp-org:service:{service}:1</serviceType><controlURL>ctl/IPConn</controlURL></service>\
                  </serviceList></device></deviceList></device></root>"
-            ));
+                ),
+            );
         }
         if !req.starts_with("POST /ctl/IPConn") {
             return (404, String::new());
         }
-        let action = req.split("SOAPAction: \"").nth(1).and_then(|s| s.split('#').nth(1)).and_then(|s| s.split('"').next()).unwrap_or("").to_string();
+        let action = req
+            .split("SOAPAction: \"")
+            .nth(1)
+            .and_then(|s| s.split('#').nth(1))
+            .and_then(|s| s.split('"').next())
+            .unwrap_or("")
+            .to_string();
         let mut s = st.lock().unwrap();
         s.questions.push(action.clone());
-        let fault = |code: u32| (500, format!("<s:Envelope><s:Body><s:Fault><detail><UPnPError><errorCode>{code}</errorCode><errorDescription>No</errorDescription></UPnPError></detail></s:Fault></s:Body></s:Envelope>"));
-        let ok = |inner: &str| (200, format!("<s:Envelope><s:Body><u:{action}Response>{inner}</u:{action}Response></s:Body></s:Envelope>"));
+        let fault = |code: u32| {
+            (
+                500,
+                format!(
+                    "<s:Envelope><s:Body><s:Fault><detail><UPnPError><errorCode>{code}</errorCode><errorDescription>No</errorDescription></UPnPError></detail></s:Fault></s:Body></s:Envelope>"
+                ),
+            )
+        };
+        let ok = |inner: &str| {
+            (
+                200,
+                format!(
+                    "<s:Envelope><s:Body><u:{action}Response>{inner}</u:{action}Response></s:Body></s:Envelope>"
+                ),
+            )
+        };
         match action.as_str() {
-            "GetExternalIPAddress" => ok(&format!("<NewExternalIPAddress>{}</NewExternalIPAddress>", setup.external_ip)),
+            "GetExternalIPAddress" => ok(&format!(
+                "<NewExternalIPAddress>{}</NewExternalIPAddress>",
+                setup.external_ip
+            )),
             "AddPortMapping" => {
                 if let Some(code) = setup.refuse {
                     return fault(code);
                 }
-                let port: u16 = tag(req, "NewExternalPort").and_then(|p| p.parse().ok()).unwrap_or(0);
+                let port: u16 = tag(req, "NewExternalPort")
+                    .and_then(|p| p.parse().ok())
+                    .unwrap_or(0);
                 let client = tag(req, "NewInternalClient").unwrap_or_default();
-                let lease: u32 = tag(req, "NewLeaseDuration").and_then(|p| p.parse().ok()).unwrap_or(0);
+                let lease: u32 = tag(req, "NewLeaseDuration")
+                    .and_then(|p| p.parse().ok())
+                    .unwrap_or(0);
+                if client != from {
+                    return fault(606);
+                }
                 if setup.permanent_only && lease != 0 {
                     return fault(725);
                 }
@@ -558,10 +699,17 @@ pub mod fake {
                 ok("")
             }
             "DeletePortMapping" => {
-                let port: u16 = tag(req, "NewExternalPort").and_then(|p| p.parse().ok()).unwrap_or(0);
-                let before = s.mappings.len();
-                s.mappings.retain(|m| m.0 != port);
-                if s.mappings.len() == before { fault(714) } else { ok("") }
+                let port: u16 = tag(req, "NewExternalPort")
+                    .and_then(|p| p.parse().ok())
+                    .unwrap_or(0);
+                match s.mappings.iter().position(|m| m.0 == port) {
+                    None => fault(714),
+                    Some(i) if s.mappings[i].1 != from => fault(606),
+                    Some(i) => {
+                        s.mappings.remove(i);
+                        ok("")
+                    }
+                }
             }
             _ => fault(401),
         }
@@ -581,9 +729,15 @@ mod tests {
         let r = fake::start(fake::Setup::default());
         let router = find_router_at(r.ssdp, wait()).unwrap();
         assert_eq!(router.local_ip, Ipv4Addr::LOCALHOST);
-        assert_eq!(router.external_ip().unwrap(), "203.0.113.7".parse::<Ipv4Addr>().unwrap());
+        assert_eq!(
+            router.external_ip().unwrap(),
+            "203.0.113.7".parse::<Ipv4Addr>().unwrap()
+        );
         assert_eq!(router.open(47800, 3600).unwrap(), 3600);
-        assert_eq!(r.state.lock().unwrap().mappings, vec![(47800, "127.0.0.1".into(), 3600)]);
+        assert_eq!(
+            r.state.lock().unwrap().mappings,
+            vec![(47800, "127.0.0.1".into(), 3600)]
+        );
         // Opening again (to renew the time limit) is fine.
         router.open(47800, 3600).unwrap();
         router.close(47800).unwrap();
@@ -592,7 +746,12 @@ mod tests {
 
     #[test]
     fn routers_that_need_no_time_limit_still_work() {
-        let r = fake::start(fake::Setup { permanent_only: true, chunked: true, ppp: true, ..Default::default() });
+        let r = fake::start(fake::Setup {
+            permanent_only: true,
+            chunked: true,
+            ppp: true,
+            ..Default::default()
+        });
         let router = find_router_at(r.ssdp, wait()).unwrap();
         assert_eq!(router.open(47800, 3600).unwrap(), 0);
         assert_eq!(r.state.lock().unwrap().mappings[0].2, 0);
@@ -600,24 +759,75 @@ mod tests {
 
     #[test]
     fn refusals_are_reported() {
-        let r = fake::start(fake::Setup { refuse: Some(606), ..Default::default() });
+        let r = fake::start(fake::Setup {
+            refuse: Some(606),
+            ..Default::default()
+        });
         let router = find_router_at(r.ssdp, wait()).unwrap();
-        assert!(matches!(router.open(47800, 3600), Err(UpnpError::Refused { code: 606, .. })));
+        assert!(matches!(
+            router.open(47800, 3600),
+            Err(UpnpError::Refused { code: 606, .. })
+        ));
         let r = fake::start(fake::Setup::default());
         let router = find_router_at(r.ssdp, wait()).unwrap();
-        r.state.lock().unwrap().mappings.push((47800, "192.168.1.99".into(), 0));
-        assert_eq!(router.open(47800, 3600), Err(UpnpError::PortTaken), "another PC's way in is left alone");
+        r.state
+            .lock()
+            .unwrap()
+            .mappings
+            .push((47800, "192.168.1.99".into(), 0));
+        assert_eq!(
+            router.open(47800, 3600),
+            Err(UpnpError::PortTaken),
+            "another PC's way in is left alone"
+        );
     }
 
     /// A router that only takes ways in without a time limit, where another
     /// PC already uses the port: 725 first, then 718 on the second try.
     #[test]
     fn a_taken_port_is_spotted_on_the_try_without_a_time_limit() {
-        let r = fake::start(fake::Setup { permanent_only: true, ..Default::default() });
+        let r = fake::start(fake::Setup {
+            permanent_only: true,
+            ..Default::default()
+        });
         let router = find_router_at(r.ssdp, wait()).unwrap();
-        r.state.lock().unwrap().mappings.push((47800, "192.168.1.99".into(), 0));
+        r.state
+            .lock()
+            .unwrap()
+            .mappings
+            .push((47800, "192.168.1.99".into(), 0));
         assert_eq!(router.open(47800, 3600), Err(UpnpError::PortTaken));
-        assert_eq!(r.state.lock().unwrap().mappings, vec![(47800, "192.168.1.99".into(), 0)], "left alone");
+        assert_eq!(
+            r.state.lock().unwrap().mappings,
+            vec![(47800, "192.168.1.99".into(), 0)],
+            "left alone"
+        );
+    }
+
+    /// The pretend router keeps ownership like a real one: closing never
+    /// takes away another PC's way in.
+    #[test]
+    fn another_pcs_way_in_is_never_closed() {
+        let r = fake::start(fake::Setup::default());
+        let router = find_router_at(r.ssdp, wait()).unwrap();
+        r.state
+            .lock()
+            .unwrap()
+            .mappings
+            .push((47800, "192.168.1.99".into(), 0));
+        assert!(matches!(
+            router.close(47800),
+            Err(UpnpError::Refused { code: 606, .. })
+        ));
+        assert_eq!(
+            r.state.lock().unwrap().mappings,
+            vec![(47800, "192.168.1.99".into(), 0)],
+            "still there"
+        );
+        // Our own one closes as before.
+        router.open(47801, 3600).unwrap();
+        router.close(47801).unwrap();
+        assert_eq!(r.state.lock().unwrap().mappings.len(), 1);
     }
 
     #[test]
@@ -627,13 +837,25 @@ mod tests {
         let addr = quiet.local_addr().unwrap();
         drop(quiet);
         let started = Instant::now();
-        assert_eq!(find_router_at(addr, Duration::from_millis(600)), Err(UpnpError::NoRouter));
+        assert_eq!(
+            find_router_at(addr, Duration::from_millis(600)),
+            Err(UpnpError::NoRouter)
+        );
         assert!(started.elapsed() < Duration::from_secs(3));
     }
 
     #[test]
     fn shared_addresses_are_spotted() {
-        for shared in ["100.64.0.1", "100.127.1.1", "10.1.2.3", "192.168.0.1", "172.20.0.1", "0.0.0.0", "192.0.0.5", "169.254.3.3"] {
+        for shared in [
+            "100.64.0.1",
+            "100.127.1.1",
+            "10.1.2.3",
+            "192.168.0.1",
+            "172.20.0.1",
+            "0.0.0.0",
+            "192.0.0.5",
+            "169.254.3.3",
+        ] {
             assert!(shared_address(shared.parse().unwrap()), "{shared}");
         }
         for open in ["203.0.114.7", "81.2.69.160", "100.128.0.1", "1.1.1.1"] {
@@ -660,7 +882,10 @@ mod tests {
         ] {
             assert!(router_url(bad, from).is_none(), "{bad}");
         }
-        assert!(router_url("http://8.8.8.8/x", "8.8.8.8".parse().unwrap()).is_none(), "a router on the internet is refused");
+        assert!(
+            router_url("http://8.8.8.8/x", "8.8.8.8".parse().unwrap()).is_none(),
+            "a router on the internet is refused"
+        );
     }
 
     #[test]
@@ -676,11 +901,23 @@ mod tests {
         for s in samples {
             assert!(ssdp_location(s).is_none(), "{s:?}");
         }
-        assert_eq!(ssdp_location(b"HTTP/1.1 200 OK\r\nlocation:  http://192.168.1.1/x \r\n\r\n").as_deref(), Some("http://192.168.1.1/x"));
+        assert_eq!(
+            ssdp_location(b"HTTP/1.1 200 OK\r\nlocation:  http://192.168.1.1/x \r\n\r\n")
+                .as_deref(),
+            Some("http://192.168.1.1/x")
+        );
 
         // Responses
-        assert_eq!(parse_response(b"HTTP/1.1 200 OK\r\n\r\nhi"), Some((200, "hi".into())));
-        assert_eq!(parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n"), Some((200, "hi".into())));
+        assert_eq!(
+            parse_response(b"HTTP/1.1 200 OK\r\n\r\nhi"),
+            Some((200, "hi".into()))
+        );
+        assert_eq!(
+            parse_response(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n"
+            ),
+            Some((200, "hi".into()))
+        );
         for bad in [
             &b"HTTP/1.1 OK\r\n\r\n"[..],
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\nhi\r\n0\r\n\r\n",
@@ -689,17 +926,45 @@ mod tests {
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi",
             b"no headers at all",
         ] {
-            assert!(parse_response(bad).is_none(), "{:?}", String::from_utf8_lossy(bad));
+            assert!(
+                parse_response(bad).is_none(),
+                "{:?}",
+                String::from_utf8_lossy(bad)
+            );
         }
-        assert_eq!(complete_len(b"HTTP/1.1 200 OK\r\nContent-Length: 99999999999999999999999\r\n\r\n"), None);
+        assert_eq!(
+            complete_len(b"HTTP/1.1 200 OK\r\nContent-Length: 99999999999999999999999\r\n\r\n"),
+            None
+        );
 
         // Tags
-        assert_eq!(tag("<a><m:NewExternalIPAddress>1.2.3.4</m:NewExternalIPAddress></a>", "NewExternalIPAddress").as_deref(), Some("1.2.3.4"));
-        assert_eq!(tag("<x>&lt;y&gt; &amp;amp;</x>", "x").as_deref(), Some("<y> &amp;"));
-        for bad in ["<x>", "<x/>", "</x>", "<x>unclosed", "<<<<", "<x attr='>'>1</x>", ""] {
+        assert_eq!(
+            tag(
+                "<a><m:NewExternalIPAddress>1.2.3.4</m:NewExternalIPAddress></a>",
+                "NewExternalIPAddress"
+            )
+            .as_deref(),
+            Some("1.2.3.4")
+        );
+        assert_eq!(
+            tag("<x>&lt;y&gt; &amp;amp;</x>", "x").as_deref(),
+            Some("<y> &amp;")
+        );
+        for bad in [
+            "<x>",
+            "<x/>",
+            "</x>",
+            "<x>unclosed",
+            "<<<<",
+            "<x attr='>'>1</x>",
+            "",
+        ] {
             let _ = tag(bad, "x");
         }
-        assert_eq!(blocks(&"<service>a</service>".repeat(500), "service").len(), 64);
+        assert_eq!(
+            blocks(&"<service>a</service>".repeat(500), "service").len(),
+            64
+        );
 
         // Random junk through every reader.
         let mut seed = 0x1234_5678_u64;
@@ -710,7 +975,8 @@ mod tests {
                     seed ^= seed << 13;
                     seed ^= seed >> 7;
                     seed ^= seed << 17;
-                    b"<>/:\r\n HTTP0123456789abcdefLOCATIONservicecontrolURL&;"[(seed % 54) as usize]
+                    b"<>/:\r\n HTTP0123456789abcdefLOCATIONservicecontrolURL&;"
+                        [(seed % 54) as usize]
                 })
                 .collect();
             let _ = ssdp_location(&junk);
@@ -734,9 +1000,19 @@ mod tests {
                 let mut b = [0u8; 1024];
                 let _ = c.read(&mut b);
                 let body = "<root><service><serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType><controlURL>http://8.8.8.8/ctl</controlURL></service></root>";
-                let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes());
+                let _ = c.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
             }
         });
-        assert_eq!(describe(addr, "/rootDesc.xml"), Err(UpnpError::NoRouter), "a control page somewhere else is refused");
+        assert_eq!(
+            describe(addr, "/rootDesc.xml"),
+            Err(UpnpError::NoRouter),
+            "a control page somewhere else is refused"
+        );
     }
 }

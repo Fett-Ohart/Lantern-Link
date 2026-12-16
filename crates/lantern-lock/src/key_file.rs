@@ -19,9 +19,13 @@ const MAGIC: &[u8] = b"lantern-link key v1\n";
 pub fn load_or_make(path: &Path) -> io::Result<NoiseLock> {
     match fs::read(path) {
         Ok(mut data) => {
-            let damaged = || io::Error::new(io::ErrorKind::InvalidData, "the Link key file is damaged");
+            let damaged =
+                || io::Error::new(io::ErrorKind::InvalidData, "the Link key file is damaged");
             let made = keep_private(path).and_then(|_| {
-                let mut secret = data.strip_prefix(MAGIC).and_then(|k| <[u8; KEY_LEN]>::try_from(k).ok()).ok_or_else(damaged)?;
+                let mut secret = data
+                    .strip_prefix(MAGIC)
+                    .and_then(|k| <[u8; KEY_LEN]>::try_from(k).ok())
+                    .ok_or_else(damaged)?;
                 let lock = NoiseLock::from_secret(&secret).map_err(|_| damaged());
                 wipe(&mut secret);
                 lock
@@ -30,7 +34,8 @@ pub fn load_or_make(path: &Path) -> io::Result<NoiseLock> {
             made
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            let lock = NoiseLock::generate().map_err(|_| io::Error::other("couldn't make a Link key"))?;
+            let lock =
+                NoiseLock::generate().map_err(|_| io::Error::other("couldn't make a Link key"))?;
             save(path, &lock)?;
             Ok(lock)
         }
@@ -38,8 +43,10 @@ pub fn load_or_make(path: &Path) -> io::Result<NoiseLock> {
     }
 }
 
-/// Save the key, readable by the user only. Writes a new file next to it
-/// and swaps it in, so a crash never leaves half a key.
+/// Save the key, readable by the user only. Writes a new private file next
+/// to it and swaps it in, so a crash or a full disk never leaves half a key
+/// where the key belongs. If saving fails, the new file is removed again,
+/// so no copy of the secret is left lying around.
 pub fn save(path: &Path, lock: &NoiseLock) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
@@ -58,9 +65,24 @@ pub fn save(path: &Path, lock: &NoiseLock) -> io::Result<()> {
     data.extend_from_slice(lock.secret());
     let written = f.write_all(&data).and_then(|_| f.sync_all());
     wipe(&mut data);
-    written?;
     drop(f);
-    fs::rename(&tmp, path)
+    let done = written
+        .and_then(|_| keep_private(&tmp))
+        .and_then(|_| fs::rename(&tmp, path));
+    match done {
+        Ok(()) => {
+            // Make the swap itself last through a power cut.
+            #[cfg(unix)]
+            if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+                let _ = fs::File::open(dir).and_then(|d| d.sync_all());
+            }
+            Ok(())
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
 }
 
 /// Make sure only the user can read the key file.
