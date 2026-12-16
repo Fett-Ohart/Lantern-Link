@@ -351,8 +351,27 @@ pub trait LinkTransport: Send {
     /// Unpair a PC. Sound from it is refused from now on.
     fn forget(&mut self, peer: LinkId) -> Result<(), LinkError>;
 
-    /// Send one block to a paired PC.
+    /// Send one block to a paired PC. Nothing goes (and it isn't an
+    /// error) while that PC hasn't said it plays this PC's sound (see
+    /// [`LinkTransport::peer_wants_sound`]).
     fn send(&mut self, peer: LinkId, block: &Block) -> Result<(), LinkError>;
+
+    /// Say whether this copy plays the sound `peer` sends (its way for that
+    /// PC is Receive or Both, or it's a test receiver). The other PC hears
+    /// it in the next ping and sends sound only while it's on, so a PC set
+    /// to Off or Send only gets no sound at all. Privacy first: once this
+    /// has been called (or `UdpLink::only_wanted_sound`), every PC not set
+    /// to on gets told "send nothing". A copy that never calls either takes
+    /// sound from every paired PC. Call it again whenever the choice
+    /// changes, after pairing, and after loading saved PCs; it's cheap, so
+    /// calling it on every tick is fine.
+    fn set_wants_sound(&mut self, _peer: LinkId, _on: bool) {}
+
+    /// True while `peer` is paired and its last ping said it plays this
+    /// copy's sound, so `send` really sends.
+    fn peer_wants_sound(&self, _peer: LinkId) -> bool {
+        true
+    }
 
     /// Read everything that arrived and return what happened.
     fn poll(&mut self) -> Vec<LinkEvent>;
@@ -522,6 +541,9 @@ pub mod contract {
     /// Sound arrives exactly as sent, in order.
     pub fn sound_arrives_exactly(a: &mut dyn LinkTransport, b: &mut dyn LinkTransport, blocks: u32) {
         let (ai, bi) = (a.id(), b.id());
+        // `b` plays `a`'s sound; `a` sends once it has heard so.
+        b.set_wants_sound(ai, true);
+        assert!(settle(a, b, |a, _| a.peer_wants_sound(bi)), "{}: the sender must hear that the other PC wants its sound", a.name());
         let start = b.stats(ai).played as u32;
         let mut got = Vec::new();
         let mut seq = start;
@@ -551,6 +573,21 @@ pub mod contract {
         assert_eq!(b.stats(ai).lost, 0);
     }
 
+    /// A PC that says it doesn't play the sound gets none; once it says it
+    /// does, sound flows.
+    pub fn sound_only_when_wanted(a: &mut dyn LinkTransport, b: &mut dyn LinkTransport) {
+        let (ai, bi) = (a.id(), b.id());
+        b.set_wants_sound(ai, false);
+        assert!(settle(a, b, |a, _| !a.peer_wants_sound(bi)), "{}: the sender must hear that the other PC doesn't want its sound", a.name());
+        let before = b.stats(ai).received;
+        for seq in 0..20 {
+            a.send(bi, &demo_block(seq, now_us())).unwrap();
+        }
+        pump(a, b, 100);
+        assert_eq!(b.stats(ai).received, before, "{}: sound went to a PC that doesn't play it", a.name());
+        sound_arrives_exactly(a, b, 20);
+    }
+
     /// Forgetting stops sound at once, on both sides.
     pub fn forget_stops_sound(a: &mut dyn LinkTransport, b: &mut dyn LinkTransport) {
         let (ai, bi) = (a.id(), b.id());
@@ -567,6 +604,7 @@ pub mod contract {
         unpaired_cannot_send(a, b);
         pair_with_code(a, b);
         sound_arrives_exactly(a, b, 60);
+        sound_only_when_wanted(a, b);
         forget_stops_sound(a, b);
         assert_eq!(a.send(b.id(), &Block { seq: 0, sent_us: 0, samples: vec![0; 3] }), Err(LinkError::NotPaired));
     }

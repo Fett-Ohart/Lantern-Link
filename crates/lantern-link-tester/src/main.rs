@@ -688,6 +688,8 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
         std::thread::sleep(Duration::from_millis(5));
     };
     let from_kind = link.peer_addr(paired).map(|a| net::kind(a.ip())).unwrap_or(net::NetKind::Outside);
+    // This app plays what the paired PC sends: tell it to send.
+    link.set_wants_sound(paired, true);
 
     // Receive and play.
     println!();
@@ -900,7 +902,11 @@ fn locked_link(name: &str, bind: &str) -> Result<UdpLink, String> {
             lantern_lock::ABOUT
         )
     })?;
-    UdpLink::with_lock(name, bind, Box::new(lock)).map_err(|e| format!("Couldn't start the network part: {}", e.plain()))
+    let mut link = UdpLink::with_lock(name, bind, Box::new(lock)).map_err(|e| format!("Couldn't start the network part: {}", e.plain()))?;
+    // Paired PCs send nothing until this app says it plays their sound
+    // (only the receiving side does, once paired).
+    link.only_wanted_sound();
+    Ok(link)
 }
 
 /// How the link is locked, in plain words, for the report. Never holds a

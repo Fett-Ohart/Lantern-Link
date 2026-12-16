@@ -171,6 +171,10 @@ silent.
 - **"The other PC uses a different version of Lantern Link":** the test app
   and Lantern Audio don't speak the same version. Get the newest of both.
   Lantern Audio says the same on its Link page.
+- **Paired, but the test app says it's still waiting for sound:** the test
+  app tells Lantern Audio to send once it's paired, and Lantern Audio sends
+  only then. A test app from before Dec 16 2026 doesn't say so, so it gets
+  nothing: get the newest test app.
 - **Closing early:** pressing Ctrl+C, closing the window (or, on Linux, the
   terminal) still saves the report and tells Lantern Audio the test ended.
 - **The numbers move but there's no sound:** check the volume and that the

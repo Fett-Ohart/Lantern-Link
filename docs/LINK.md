@@ -29,13 +29,13 @@ which receives test sounds (see `LINK-TEST.md`).
 | When the lock fails | Link never falls back to unlocked. It stops with a plain message and offers a bug report that holds versions, the failed step, the kind of error, the lock's library versions and packet counts; never addresses, keys, codes, PC names or ids. |
 | Link interface (`link_api.rs`, `LinkTransport`) | Done. Like the device interface: the window never talks to the network itself. |
 | Shared checks (`link_api::contract`) | Done. Every transport must pass them; the full Link will run the same ones. |
-| `UdpLink` (`link_udp.rs`) | Done: real UDP packets, pairing with a six-digit code through the lock, sealed sessions, 5 ms blocks, reordering, silence for lost blocks, clock matching with pings, a buffer that adapts to the connection, reports from the receiver. Saved pairings come back after a restart without a new code. Unlocked messages are refused, apart from sound at home when both switches are off. A paired PC only counts as connected from packets its key proved, and an older session start (a PC restarted with its clock behind) is taken once until locked traffic proves it, so a recorded start played back can't keep a PC looking connected. A copy of another version gets a short hello back (at most twice a second, never bigger than what came) so both sides can say "different version". |
+| `UdpLink` (`link_udp.rs`) | Done: real UDP packets, pairing with a six-digit code through the lock, sealed sessions, 5 ms blocks, reordering, silence for lost blocks, clock matching with pings, a buffer that adapts to the connection, reports from the receiver. Saved pairings come back after a restart without a new code. Unlocked messages are refused, apart from sound at home when both switches are off (the receiver checks both switches, its own and the sender's, so unlocked sound faked from a PC whose switch is on is refused). Sound only goes to a PC that said it plays it (see "Messages between paired PCs" below). A paired PC only counts as connected from packets its key proved, and an older session start (a PC restarted with its clock behind) is taken once until locked traffic proves it, so a recorded start played back can't keep a PC looking connected. A copy of another version gets a short hello back (at most twice a second, never bigger than what came) so both sides can say "different version". |
 | Which addresses are allowed (`net.rs`) | Done: this PC, home networks and private networks (VPNs) always; ordinary internet addresses only while Link with a PC somewhere else is on. Everything else is dropped and counted. Typing an address works, and PCs at home also find each other by themselves (see "Finding PCs on the network" below). |
 | Router (`upnp.rs`) | Done: asks the home router (UPnP) to let UDP port 47800 through to this PC only while Link with a PC somewhere else is on, with a one-hour time limit renewed every half hour, and closes it when turned off. Some routers only open it with no time limit. Then it stays open until you turn the switch off, so turn it off after the test. Spots providers that share one address between homes. Only the router on the home network is asked; nothing goes to any outside service. |
 | Test sounds (`test_sound.rs`) | Done: test tones, an original music loop, and a left-then-right beep. The receiver checks every block sample for sample. |
 | Lantern Link test app (`crates/lantern-link-tester`) | Done: Windows and Linux builds, with the real lock (a fresh key each run). Receives, plays (Windows sound, or the first of `pacat`/`aplay`/`pw-play` on Linux), shows delay and gaps, saves a report that says how the link was locked. The Linux build is one self-contained file (musl) and opens its own terminal window when double-clicked. Tested locked against Lantern Audio on Linux and under Wine 9 (Dec 16 2026): every block arrived exactly. Expected to work on real Windows; to confirm at the end. See `LINK-TEST.md`. |
 | Lantern Audio side, test (`src/link_net.rs`, Link page) | Done: "Test with a PC somewhere else" (in demo mode) lets the test app connect, pair and receive a test sound. |
-| Lantern Audio side, real (`src/link_live.rs`, "Your PCs at home" on the Link page) | Done and tested between two copies on one PC: PCs running Lantern Audio find each other on the home network, pair once with a code and find each other again by themselves after that. For each paired PC you pick Sends to it, Receives from it, Both or Off, and which mix to send (Stream mix, Your mix or Voice chat mic). Sound you receive plays out of its own device, "Lantern Link: from" and the other PC's name. Addresses stay hidden until Show. Pairings are kept in `~/.config/lantern-audio/link-pcs.json` (0600: each PC's name, public key, last home address and your choices; no secrets). Not yet tried between two real PCs. |
+| Lantern Audio side, real (`src/link_live.rs`, "Your PCs at home" on the Link page) | Done and tested between two copies on one PC: PCs running Lantern Audio find each other on the home network, pair once with a code and find each other again by themselves after that. For each paired PC you pick Sends to it, Receives from it, Both or Off, and which mix to send (Stream mix, Your mix or Voice chat mic). Sound only goes when the other PC is set to receive it there, so a PC set to Off or Sends to it gets nothing, and a new pairing (Sends to it on both sides) sends nothing until one side picks Receive or Both. The Stream mix is read from its mic, after Main Out's Stream fader and mute, so a muted Stream mix sends silence. Sound you receive plays out of its own device, "Lantern Link: from" and the other PC's name. Addresses stay hidden until Show. Pairings are kept in `~/.config/lantern-audio/link-pcs.json` (0600: each PC's name, public key, last home address and your choices; no secrets). Not yet tried between two real PCs. |
 | Demo (`src/link_demo.rs`, Link page) | Done: "This PC", a pretend "Streaming PC" and a pretend stranger on one PC. |
 | Two separate copies (`tests/link_two_copies.rs`) | Done: two processes pair (one wrong code first) and send one second of sound each way at real speed. |
 | Sound in and out (PipeWire, `src/link_audio.rs`) | Done and checked in a test PipeWire: a Lantern mix read in 5 ms blocks, and Link sound played out of its own device. |
@@ -99,6 +99,38 @@ One block is under 1 KB, so it fits in one network packet. A paired PC can
 send several streams (one per mix the user ticks on the Link page); each
 shows up on the other PC as its own sound device. The full Link may add a
 24-bit or a compressed option if testing on real networks shows a need.
+
+## Messages between paired PCs
+
+Paired PCs ping each other every 250 ms (locked). A ping holds the sender's
+clock (8 bytes), one flag byte that says what the sender takes from the
+PC it goes to (bits it doesn't know are ignored), and then the sender's Link
+name (a length byte and the name). A paired PC's name is only taken from
+these locked pings, never from a hello, which anyone on the network could
+fake. The flag bits:
+
+- bit 0, "unlocked is fine": its "Lock the sound" switch is off. Sound goes
+  unlocked only when both PCs said so and they're on the home network; the
+  receiver checks both switches before taking an unlocked block.
+- bit 1, "send me your sound": it plays this PC's sound (its way for this PC
+  is Receives from it or Both, or it's the test app receiving). Without it
+  nothing is sent, locked or not.
+
+Until a PC's first ping in a session says so, it gets no sound and no
+unlocked sound (privacy first). A changed switch or choice is pinged at
+once rather than at the next ping. In the core, `set_wants_sound(peer, on)`
+sets bit 1 for one PC (Lantern Audio calls it for every saved PC, on every
+tick, and the test app once it's paired), `UdpLink::only_wanted_sound()`
+switches a copy to "nothing unless asked" before any PC pairs, and
+`peer_wants_sound(peer)` says whether the other PC asked. A copy that never
+calls either (the demo's pretend PCs) asks every paired PC for its sound,
+as copies did before.
+
+Copies that want to find each other at home all use UDP port 47801
+(`net::HOME_PORT`); port 47800 (`net::LINK_PORT`) is the test app's. A copy
+with home linking turned off calls `set_allow_home(false)`: nothing from the
+home network or private networks is read or answered and nothing is sent
+there, and the pairings are kept for when it's turned on again.
 
 ## Pairing design: only your own PCs
 

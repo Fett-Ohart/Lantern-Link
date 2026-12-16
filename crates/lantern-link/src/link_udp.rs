@@ -24,7 +24,7 @@
 
 use crate::link_api::*;
 use crate::lock::{Handshake, KEY_LEN, Lock, LockError, Pairing, PretendLock, ReplayWindow, Sealer};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{SocketAddr, UdpSocket};
 
 const MAGIC: &[u8; 4] = b"LLNK";
@@ -58,6 +58,14 @@ const PING_US: u64 = 250_000;
 const REPORT_US: u64 = 1_000_000;
 /// Round-trip measurements kept; the quickest is used for the clock difference.
 const PING_KEEP: usize = 24;
+/// Bits of the flag byte at the end of a ping, which says what the PC that
+/// sent it takes from the PC it went to (bits it doesn't know are ignored).
+/// This one: it takes unlocked sound (its "lock the sound" switch is off).
+const PING_PLAIN_OK: u8 = 1;
+/// This one: it plays the sound of the PC the ping went to, so that PC
+/// should send it. Without it nothing is sent, so a PC set to Off or Send
+/// only gets no sound at all.
+const PING_WANTS: u8 = 2;
 /// Wrong codes allowed before pairing stops.
 const MAX_TRIES: u8 = 3;
 /// Most PCs kept in the list at once, so a flood of made-up PCs can't use up
@@ -504,6 +512,9 @@ struct Peer {
     opened: u64,
     /// The other PC said it takes unlocked sound (its own switch is off).
     plain_ok: bool,
+    /// The other PC said it plays this PC's sound (see `PING_WANTS`). No
+    /// sound goes to it until it says so.
+    wants: bool,
     buffer: Buffer,
     /// Recent (round trip, clock difference) measurements, in microseconds.
     pings: Vec<(u64, i64)>,
@@ -544,6 +555,7 @@ impl Peer {
             last_answer: 0,
             opened: 0,
             plain_ok: false,
+            wants: false,
             buffer: Buffer::default(),
             pings: Vec::new(),
             last_ping: 0,
@@ -563,6 +575,15 @@ impl Peer {
     fn reset_sound(&mut self) {
         self.buffer = Buffer::default();
         self.remote = None;
+    }
+
+    /// A new session with the other PC: what it takes is asked again (it
+    /// may have restarted with other choices), so nothing goes to it until
+    /// its first ping, and this PC pings it at once.
+    fn new_session(&mut self) {
+        self.wants = false;
+        self.plain_ok = false;
+        self.last_ping = 0;
     }
 
     /// Paired and talking: a saved key and a session with it.
@@ -593,6 +614,7 @@ impl Peer {
         self.their_stamp = 0;
         self.reply_cache = None;
         self.plain_ok = false;
+        self.wants = false;
         self.pings.clear();
         self.reset_sound();
         self.info.state = PeerState::Found;
@@ -616,9 +638,16 @@ pub struct UdpLink {
     /// Also talk to ordinary internet addresses (a PC in another home).
     /// Off unless the user turned on Link with a PC somewhere else.
     allow_internet: bool,
+    /// Talk to PCs on the home network and private networks (on unless the
+    /// app turns home linking off; see `set_allow_home`).
+    allow_home: bool,
     /// Lock sound on the home network too (on unless the user turned it
     /// off). Sound over the internet is always locked.
     lock_sound: bool,
+    /// The paired PCs whose sound this copy plays, told to them in every
+    /// ping. `None` until the app first says (see `set_wants_sound`): such
+    /// a copy takes sound from every paired PC, as copies did before.
+    wants_sound: Option<HashSet<LinkId>>,
     /// Addresses whose last session start the lock turned down, and when.
     held_starts: HashMap<SocketAddr, u64>,
     /// When a copy of another version was last answered (see `handle`).
@@ -667,7 +696,9 @@ impl UdpLink {
             events: Vec::new(),
             clock_skew_us: 0,
             allow_internet: false,
+            allow_home: true,
             lock_sound: true,
+            wants_sound: None,
             held_starts: HashMap::new(),
             last_version_answer: 0,
         })
@@ -698,7 +729,46 @@ impl UdpLink {
     /// home network; the pairing, saved keys and every other message stay
     /// locked either way.
     pub fn set_lock_sound(&mut self, on: bool) {
-        self.lock_sound = on;
+        if self.lock_sound != on {
+            self.lock_sound = on;
+            // Tell paired PCs at the next poll rather than at the next
+            // ping, so sound goes (un)locked on both sides again quickly.
+            self.ping_soon(None);
+        }
+    }
+
+    /// Ping `peer` (or every PC) at the next poll, so it hears what this
+    /// copy takes without waiting for the next ping.
+    fn ping_soon(&mut self, peer: Option<LinkId>) {
+        for (id, p) in self.peers.iter_mut() {
+            if peer.is_none_or(|x| x == *id) {
+                p.last_ping = 0;
+            }
+        }
+    }
+
+    /// From now on, take sound only from the PCs named with
+    /// `set_wants_sound` (none yet). Paired PCs then send nothing until this
+    /// copy says it plays their sound. Lantern Audio and the test app call
+    /// this when they start, before any PC pairs; `set_wants_sound` does it
+    /// too. A copy that never calls either takes sound from every paired PC.
+    pub fn only_wanted_sound(&mut self) {
+        if self.wants_sound.is_none() {
+            self.wants_sound = Some(HashSet::new());
+            self.ping_soon(None);
+        }
+    }
+
+    /// What this copy tells `peer` in its pings.
+    fn ping_flags(&self, peer: LinkId) -> u8 {
+        let mut f = 0;
+        if !self.lock_sound {
+            f |= PING_PLAIN_OK;
+        }
+        if self.wants_sound.as_ref().is_none_or(|w| w.contains(&peer)) {
+            f |= PING_WANTS;
+        }
+        f
     }
 
     /// True if sound to and from this PC is locked right now.
@@ -745,9 +815,23 @@ impl UdpLink {
         }
     }
 
+    /// Talk to PCs on the home network and private networks, or stop (on
+    /// by default). While off, nothing from those addresses is read and
+    /// nothing is sent to them, so a copy with home linking turned off
+    /// doesn't answer PCs at home. Pairings are kept for when it's on again.
+    pub fn set_allow_home(&mut self, on: bool) {
+        self.allow_home = on;
+        if !on {
+            for p in self.peers.values_mut().filter(|p| crate::net::allowed(p.addr.ip())) {
+                p.session = None;
+                p.handshake = None;
+            }
+        }
+    }
+
     /// True when packets from `ip` are read at all.
     pub fn accepts(&self, ip: std::net::IpAddr) -> bool {
-        crate::net::allowed_with(ip, self.allow_internet)
+        (self.allow_home && crate::net::allowed(ip)) || (self.allow_internet && crate::net::public_v4(ip))
     }
 
     /// The other PC's clock minus this one's, in microseconds, once measured.
@@ -779,6 +863,8 @@ impl UdpLink {
         let me = self.id;
         let mut out: Vec<(SocketAddr, Vec<u8>)> = Vec::new();
         let ids: Vec<LinkId> = self.peers.keys().copied().collect();
+        let flags: HashMap<LinkId, u8> = ids.iter().map(|id| (*id, self.ping_flags(*id))).collect();
+        let hello = self.hello_body();
         for id in ids {
             let p = self.peers.get_mut(&id).unwrap();
             if p.pending() && now.saturating_sub(p.pair_started) >= PAIR_TIMEOUT_US {
@@ -842,7 +928,10 @@ impl UdpLink {
             if now.saturating_sub(p.last_ping) >= PING_US {
                 p.last_ping = now;
                 let mut body = now.to_le_bytes().to_vec();
-                body.push(!self.lock_sound as u8);
+                body.push(flags[&id]);
+                // This copy's name, locked with the rest, so a paired PC
+                // only takes a new name the key proves (see Kind::Hello).
+                body.extend_from_slice(&hello);
                 if let Some(pkt) = seal(me, p, Kind::Ping, &body) {
                     out.push((p.addr, pkt));
                 }
@@ -900,6 +989,9 @@ impl UdpLink {
     }
 
     fn send_to(&mut self, addr: SocketAddr, data: &[u8]) -> Result<(), LinkError> {
+        if !self.accepts(addr.ip()) {
+            return Err(LinkError::Io("Linking with that address is turned off here.".into()));
+        }
         self.sock.send_to(data, addr).map(|_| ()).map_err(os_error)
     }
 
@@ -937,6 +1029,7 @@ impl UdpLink {
         p.their_stamp = 0;
         p.reply_cache = None;
         p.reset_sound();
+        p.wants = false;
         true
     }
 
@@ -1018,8 +1111,10 @@ impl UdpLink {
                     self.totals.refused += 1;
                     return;
                 }
-                p.info.name = name;
+                // A paired PC's name only comes from its locked pings: a
+                // hello can be faked by anyone on the network.
                 if p.key.is_none() {
+                    p.info.name = name;
                     p.heard = now;
                 }
                 // A PC that is pairing or paired keeps its address; a PC
@@ -1326,6 +1421,7 @@ impl UdpLink {
                 // A new session: the other PC counts its blocks from
                 // wherever it likes (from 0 if it restarted).
                 p.buffer.restart();
+                p.new_session();
                 let pkt = packet(me, Kind::SessionReply, &[&ans.stamp.to_le_bytes()[..], &ans.reply].concat());
                 let _ = self.send_to(addr, &pkt);
                 self.session_up(sender);
@@ -1347,6 +1443,7 @@ impl UdpLink {
                         p.opened = now;
                         p.heard = now;
                         p.buffer.restart();
+                        p.new_session();
                         self.session_up(sender);
                     }
                     Err(_) => self.totals.refused += 1,
@@ -1386,9 +1483,12 @@ impl UdpLink {
                 self.inner(sender, inner, &plain[1..]);
             }
             Kind::Audio => {
-                // Unlocked sound: only when this PC's switch is off, from a
-                // paired PC at its address on the home network.
-                let ok = self.peers.get(&sender).is_some_and(|p| p.ready() && !self.lock_sound && crate::net::allowed(from.ip()));
+                // Unlocked sound: only when both PCs' switches are off (the
+                // same rule as for sending), from a paired PC at its address
+                // (checked above) on the home network. A PC whose switch is
+                // on never sends unlocked, so unlocked sound "from" it is
+                // faked and is refused.
+                let ok = self.peers.get(&sender).is_some_and(|p| p.ready() && self.plain_sound(p));
                 if !ok {
                     self.totals.refused += 1;
                     return;
@@ -1416,11 +1516,18 @@ impl UdpLink {
                 self.events.push(LinkEvent::Forgotten(sender));
             }
             Kind::Ping => {
-                if body.len() != 9 {
+                // Time, flags, then (from copies that send it) the name.
+                let name = if body.len() > 9 { parse_name(&body[9..]) } else { None };
+                if body.len() < 9 || (body.len() > 9 && name.as_deref().is_none_or(str::is_empty)) {
                     self.totals.malformed += 1;
                     return;
                 }
-                p.plain_ok = body[8] == 1;
+                if let Some(name) = name {
+                    p.info.name = name;
+                }
+                let flags = body[8];
+                p.plain_ok = flags & PING_PLAIN_OK != 0;
+                p.wants = flags & PING_WANTS != 0;
                 let mut b = body[..8].to_vec();
                 b.extend_from_slice(&now.to_le_bytes());
                 if let Some(pkt) = seal(me, p, Kind::Pong, &b) {
@@ -1592,11 +1699,16 @@ impl LinkTransport for UdpLink {
             if !p.ready() {
                 return Err(LinkError::NotPaired);
             }
+            if block.samples.len() != BLOCK_SAMPLES {
+                return Err(LinkError::BadBlock);
+            }
+            if !p.wants {
+                // The other PC doesn't play this PC's sound (it's set to Off
+                // or Send only there), or hasn't said yet: nothing goes.
+                return Ok(());
+            }
             self.plain_sound(p)
         };
-        if block.samples.len() != BLOCK_SAMPLES {
-            return Err(LinkError::BadBlock);
-        }
         let p = self.peers.get_mut(&peer).unwrap();
         let addr = p.addr;
         let pkt = if plain { audio_packet(me, block) } else { seal(me, p, Kind::Audio, &audio_body(block)).ok_or(LinkError::NotPaired)? };
@@ -1621,6 +1733,28 @@ impl LinkTransport for UdpLink {
             self.send_to(addr, &pkt)?;
         }
         Ok(())
+    }
+
+    fn set_wants_sound(&mut self, peer: LinkId, on: bool) {
+        let first = self.wants_sound.is_none();
+        let w = self.wants_sound.get_or_insert_with(HashSet::new);
+        let changed = if on { w.insert(peer) } else { w.remove(&peer) };
+        // Entries for PCs that went from the list (removed, or pushed out by
+        // a flood of made-up ones) aren't kept forever.
+        if w.len() > 4 * MAX_PEERS {
+            let known: HashSet<LinkId> = self.peers.keys().copied().collect();
+            w.retain(|id| known.contains(id));
+        }
+        if first {
+            // Every paired PC was told "send" until now.
+            self.ping_soon(None);
+        } else if changed {
+            self.ping_soon(Some(peer));
+        }
+    }
+
+    fn peer_wants_sound(&self, peer: LinkId) -> bool {
+        self.peers.get(&peer).is_some_and(|p| p.ready() && p.wants)
     }
 
     fn poll(&mut self) -> Vec<LinkEvent> {
@@ -1790,6 +1924,8 @@ mod tests {
     /// Send `n` blocks from a to b, then play everything that arrived.
     fn send_and_play(a: &mut UdpLink, b: &mut UdpLink, n: u32) -> Vec<Block> {
         let (ai, bi) = (a.id(), b.id());
+        // Sound only goes once b's ping said it plays it.
+        assert!(contract::settle(a, b, |a, _| a.peer_wants_sound(bi)), "b never said it wants a's sound");
         let mut got = Vec::new();
         let mut quiet = 0;
         let mut seq = 0;
@@ -3109,5 +3245,152 @@ mod tests {
         b.set_lock_sound(false);
         assert_eq!(a.sound_locked(bi), Some(true));
         let _ = ai;
+    }
+
+    /// b's switch is off, a's is on, so a never sends unlocked. An unlocked
+    /// packet faked with a's id and address (anyone on the home network can
+    /// fake where a packet comes from) is refused, as b's window says the
+    /// sound is locked.
+    #[test]
+    fn unlocked_sound_is_refused_while_the_sender_wants_it_locked() {
+        let (mut a, mut b) = ready_pair();
+        let (ai, bi) = (a.id(), b.id());
+        b.set_lock_sound(false);
+        contract::pump(&mut a, &mut b, 400);
+        assert_eq!(a.sound_locked(bi), Some(true), "a wants it locked");
+        assert_eq!(b.sound_locked(ai), Some(true), "b's window says Locked");
+        let a_addr = b.peer_addr(ai).unwrap();
+        let refused = b.totals().refused;
+        for seq in 0..50u32 {
+            let mut fake = demo_block(seq, now_us());
+            fake.samples = vec![1234; BLOCK_SAMPLES];
+            b.handle(a_addr, &audio_packet(ai, &fake));
+        }
+        assert_eq!(b.totals().refused, refused + 50, "every faked unlocked block is refused");
+        assert_eq!(b.stats(ai).received, 0);
+        // Once a turns its switch off too, unlocked sound is taken.
+        a.set_lock_sound(false);
+        assert!(settle_udp(&mut a, &mut b, |a, b| a.sound_locked(bi) == Some(false) && b.sound_locked(ai) == Some(false)));
+        assert_eq!(send_and_play(&mut a, &mut b, 20).len(), 20, "unlocked sound plays once both switches are off");
+    }
+
+    /// A copy that says which PCs' sound it plays gets sound only from
+    /// those: a PC set to Off or Send only gets nothing, locked or not.
+    #[test]
+    fn sound_goes_only_to_a_pc_that_wants_it() {
+        let (mut a, mut b) = ready_pair();
+        let (ai, bi) = (a.id(), b.id());
+        b.only_wanted_sound();
+        assert_eq!(b.peers[&ai].last_ping, 0, "a hears it at b's next poll");
+        assert!(settle_udp(&mut a, &mut b, |a, _| !a.peer_wants_sound(bi)), "a hears b doesn't want its sound");
+        for both_off in [false, true] {
+            a.set_lock_sound(!both_off);
+            b.set_lock_sound(!both_off);
+            contract::pump(&mut a, &mut b, 100);
+            assert_eq!(a.sound_locked(bi), Some(!both_off));
+            let sent = a.totals().sent;
+            for seq in 0..20 {
+                a.send(bi, &demo_block(seq, now_us())).unwrap();
+            }
+            contract::pump(&mut a, &mut b, 50);
+            assert_eq!(a.totals().sent, sent, "nothing went out");
+            assert_eq!(b.stats(ai).received, 0, "nothing arrived");
+        }
+        // b plays a's sound now: a hears at once (not at the next ping) and
+        // sends.
+        b.set_wants_sound(ai, true);
+        assert_eq!(b.peers[&ai].last_ping, 0);
+        assert!(settle_udp(&mut a, &mut b, |a, _| a.peer_wants_sound(bi)));
+        assert_eq!(send_and_play(&mut a, &mut b, 20).len(), 20, "sound flows once wanted");
+        // And stops again.
+        b.set_wants_sound(ai, false);
+        assert!(settle_udp(&mut a, &mut b, |a, _| !a.peer_wants_sound(bi)));
+        let received = b.stats(ai).received;
+        for seq in 100..120 {
+            a.send(bi, &demo_block(seq, now_us())).unwrap();
+        }
+        contract::pump(&mut a, &mut b, 50);
+        assert_eq!(b.stats(ai).received, received);
+        // a never said which sound it plays, so it takes all, as before.
+        assert!(b.peer_wants_sound(ai));
+    }
+
+    /// What a PC wants is asked again with every new session (it may have
+    /// restarted with other choices), and a new pairing starts with
+    /// nothing wanted.
+    #[test]
+    fn a_new_session_or_pairing_forgets_what_the_other_pc_wanted() {
+        let (mut a, mut b) = ready_pair();
+        let bi = b.id();
+        assert!(settle_udp(&mut a, &mut b, |a, _| a.peer_wants_sound(bi)));
+        let p = a.peers.get_mut(&bi).unwrap();
+        p.plain_ok = true;
+        p.new_session();
+        assert!(!p.wants && !p.plain_ok && p.last_ping == 0);
+        assert!(!a.peer_wants_sound(bi), "nothing goes until it says again");
+        assert!(settle_udp(&mut a, &mut b, |a, _| a.peer_wants_sound(bi)), "its next ping says it again");
+        let p = a.peers.get_mut(&bi).unwrap();
+        p.unpair();
+        assert!(!p.wants);
+    }
+
+    /// Turning the lock switch on or off tells paired PCs at the next poll,
+    /// not up to a ping later.
+    #[test]
+    fn the_lock_switch_is_told_at_once() {
+        let (mut a, mut b) = ready_pair();
+        let ai = a.id();
+        contract::pump(&mut a, &mut b, 50);
+        assert_ne!(b.peers[&ai].last_ping, 0);
+        b.set_lock_sound(true);
+        assert_ne!(b.peers[&ai].last_ping, 0, "no change, no extra ping");
+        b.set_lock_sound(false);
+        assert_eq!(b.peers[&ai].last_ping, 0);
+        b.poll();
+        assert_ne!(b.peers[&ai].last_ping, 0, "pinged");
+        assert_eq!(b.ping_flags(ai) & PING_PLAIN_OK, PING_PLAIN_OK);
+    }
+
+    /// A paired PC's name only changes through its locked pings: a hello
+    /// faked with its id and address can't rename it.
+    #[test]
+    fn a_paired_pcs_name_only_comes_from_its_locked_pings() {
+        let (mut a, mut b) = ready_pair();
+        let ai = a.id();
+        let a_addr = b.peer_addr(ai).unwrap();
+        let before = b.peers[&ai].info.name.clone();
+        let mut fake = vec![7u8];
+        fake.extend_from_slice(b"Spoofed");
+        b.handle(a_addr, &packet(ai, Kind::Hello, &fake));
+        assert_eq!(b.peers[&ai].info.name, before, "a faked hello renames nothing");
+        a.name = "Desk PC".into();
+        assert!(settle_udp(&mut a, &mut b, |_, b| b.peers[&ai].info.name == "Desk PC"), "the real rename comes through locked");
+    }
+
+    /// With home linking off, nothing from PCs at home is read or answered
+    /// and nothing is sent to them; the pairing is kept for later.
+    #[test]
+    fn home_off_answers_nobody_at_home() {
+        let (mut a, mut b) = ready_pair();
+        let (ai, bi) = (a.id(), b.id());
+        b.set_allow_home(false);
+        assert!(!b.accepts("127.0.0.1".parse().unwrap()));
+        assert!(!b.accepts("192.168.1.20".parse().unwrap()));
+        assert_eq!(b.pairings().len(), 0, "no live session while off");
+        assert!(b.peers.contains_key(&ai), "the saved PC is kept");
+        let outside = b.totals().outside;
+        contract::pump(&mut a, &mut b, 700);
+        assert!(b.totals().outside > outside, "a's packets are dropped unread");
+        assert!(!b.peers[&ai].ready(), "and no session starts");
+        let a_heard = a.quiet_us(bi).unwrap();
+        assert!(a_heard > 100_000, "b sends a nothing at all");
+        assert!(b.send(ai, &demo_block(0, now_us())).is_err() || b.totals().sent == 0);
+        let mut hello = vec![1u8, b'x'];
+        hello.truncate(2);
+        let found = b.peers.len();
+        b.handle("192.168.1.30:47801".parse().unwrap(), &packet(LinkId([77; 16]), Kind::Hello, &hello));
+        assert_eq!(b.peers.len(), found, "a new PC at home isn't even noted");
+        b.set_allow_home(true);
+        assert!(settle_udp(&mut a, &mut b, |a, b| a.peers[&bi].ready() && b.peers[&ai].ready()), "back on, they meet again");
     }
 }

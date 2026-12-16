@@ -11,8 +11,13 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 
-/// The port Lantern Audio listens on for Link (UDP).
+/// The port the Lantern Link test app and its listener use (UDP).
 pub const LINK_PORT: u16 = 47800;
+
+/// The port Link with PCs at home uses (UDP): the "Link with my PCs at
+/// home" hello and the paired PCs there. Copies that want to find each
+/// other at home must all use this one; `LINK_PORT` is for the test app.
+pub const HOME_PORT: u16 = 47801;
 
 /// What kind of network an address is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
