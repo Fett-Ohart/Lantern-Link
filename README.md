@@ -20,11 +20,38 @@ can use it to:
 - listen to one PC through the headphones plugged into another
 - send sound to a friend's or a second home's PC over the internet
 
-> **Early, not released yet.** There is no download yet. The shared Lantern
-> Link code (pairing, the lock and the sound link), its test app and the
-> standalone app now live in this repo, and
+> **Early, not released yet.** There is no download yet, so for now you
+> build it yourself (see [The app](#the-app)). The app runs on the real Link
+> code and works, but it still has [known issues](#known-issues), and help
+> is welcome (see [How to help](#how-to-help)). The shared Lantern Link code
+> (pairing, the lock and the sound link), its test app and the standalone
+> app all live in this repo, and
 > [Lantern Audio](https://github.com/Fett-Ohart/Lantern-Audio) builds on the
 > same code (see [Moving the code here](docs/MOVING-THE-CODE.md)).
+
+## What it can do
+
+- **Pair once with a code:** one PC shows a six-digit code, you type it on
+  the other, and from then on they find each other by themselves.
+- **Send, receive or both:** for each paired PC you choose whether this PC
+  sends sound to it, plays sound from it, or both at once.
+- **Choose what to send:** everything you hear on this PC, one
+  microphone, only the apps you choose, or one of Lantern Audio's mixes
+  (Stream, Personal or Chat) when Lantern Audio is running.
+- **Only the apps you choose:** Lantern Link adds a sound device called
+  "Lantern Link: to" and the other PC's name. Point an app at it and only
+  that app's sound goes to that PC.
+- **Sound that arrives gets its own device:** called "Lantern Link: from"
+  and the other PC's name, like a microphone, so OBS, Discord or a
+  recording app can pick it up on its own.
+- **At home or in another home:** at home there is nothing to set up. For a
+  PC somewhere else, see
+  [Linking with a PC in another home](#linking-with-a-pc-in-another-home).
+- **Locked by default:** the sound is encrypted between your PCs, and
+  always over the internet.
+- **Stays out of the way:** it can start when you log in and wait in the
+  tray, and it has a Report a problem button that copies a report with no
+  addresses, keys, codes or PC names in it.
 
 ## The app
 
@@ -70,16 +97,6 @@ python3 tools/run_window.py
 Add `--style console` (or ember, daylight), `--windows` for the Windows
 version, or `--welcome` for the first start. How the window talks to the
 sound code is written down in [docs/APP-WINDOW.md](docs/APP-WINDOW.md).
-
-## What it looks like
-
-These drawings were made before the app was built, in Lantern's default
-Midnight look. The pictures under [The app](#the-app) are from the real
-window.
-
-| Pair a PC | Your PCs |
-| --- | --- |
-| <img src="assets/screens/pairing.png" alt="Mock-up: one PC shows a six-digit code and the other PC types it in to pair"> | <img src="assets/screens/connected.png" alt="Mock-up: a list of paired PCs, each with what it sends or receives, its delay and a locked sign"> |
 
 ## Linking with a PC in another home
 
@@ -140,15 +157,97 @@ been tested between two real homes yet.
 - **Windows:** the Windows receiver has only been tested under Wine so far,
   where every block arrived exactly with the lock on. It still needs a test
   on a real Windows PC.
+- **Two-way sound:** sending both ways at once has passed tests between two
+  copies on one PC, but not yet between two real PCs.
+- **Two homes:** linking over the internet is built in, but hasn't been
+  tried between two real homes yet.
 - **Automated tests:** every build runs unit tests, shared checks for the
-  network code, tests with hostile packets, and a test where two separate
-  copies pair and send sound both ways.
+  network code, tests with hostile packets, a test where two separate
+  copies pair and send sound both ways, and tests that click through the
+  whole window: 42 tests for the app, 94 for the shared core and 99 for the
+  window.
 
 ## Plans
 
-- Two-way Link: each paired PC can send, receive or both, and you pick
-  which sound goes where. This is being built inside Lantern Audio now.
-- A small Windows app that can send and receive.
+- Fix the [known issues](#known-issues) below.
+- Try two-way sound between two real PCs, and linking two real homes.
+- A download, once it's ready.
+- A small Windows app that can send and receive (today there is only the
+  Windows test app).
+
+## Known issues
+
+The release check on December 16, 2026 found these, and they aren't fixed
+yet. None of them lets anyone hear your sound without pairing. Each one
+says where to look, if you'd like to help.
+
+- **Uses more power than it needs when idle:** while any link is open, the
+  app checks for sound about 1,000 times a second, even when no other PC is
+  online. It should rest longer when nothing moved (`app/src/engine.rs`).
+- **Connecting by address ignores the port:** if two copies of Lantern Link
+  run at the same address on different ports, typing that address can reach
+  the wrong one. You still need the code to pair (`app/src/engine.rs`).
+- **A PC at home can be forgotten after a restart:** if the app ever saw a
+  home PC at an internet address, it saves that address, and then drops
+  the PC the next time it starts (`app/src/engine.rs`,
+  `app/src/settings.rs`).
+- **The report says Link couldn't start** while you're still on the
+  welcome page (`app/src/engine.rs`).
+- **One missed answer from the router closes the way in:** every 10
+  minutes the app asks the router to keep the port open. If the router
+  doesn't answer once, the app closes the port and says the router refused,
+  for a minute (`app/src/router.rs`).
+- **A damaged list of paired PCs can be lost:** if that file can't be read
+  (for example because of broken characters), it isn't kept aside first, so
+  the next save replaces it (`app/src/settings.rs`).
+- **No message if the window can't load:** for example when Qt Quick
+  Controls is missing, the app keeps running with no window and later starts
+  quit quietly (`app/src/lib.rs`).
+- **Two copies started at the very same moment can both run**
+  (`app/src/app_instance.rs`).
+- **Start at login can point at a missing program** after an update, or
+  after the AppImage is moved (`app/src/autostart.rs`).
+- **An empty or relative home folder setting (HOME) isn't caught**
+  (`app/src/autostart.rs`, `app/src/app_instance.rs`).
+- **The pretend PCs used for tests and pictures are still created in the
+  real app,** with a timer that runs all the time and costs a little
+  battery (`app/qml/LanternLink/Main.qml`).
+- **The Report a problem text is worked out on every change,** even while
+  it's closed (`app/qml/LanternLink/SettingsPage.qml`).
+- **The report isn't live:** its numbers can be a little old, and Copy can
+  copy the older text.
+- **A few comments are out of date,** and
+  [docs/APP-WINDOW.md](docs/APP-WINDOW.md) says `poll()` returns only what
+  changed, when it returns everything.
+
+## How to help
+
+Lantern Link is free and open, and help of any size is welcome.
+
+- **Try it and tell us what happened:** open an
+  [issue](https://github.com/Fett-Ohart/Lantern-Link/issues) with what you
+  did, what you expected, and the text from Settings, Report a problem
+  (it has no addresses, keys, codes or PC names in it). Tests on other
+  Linux systems, between two real PCs both ways, and between two homes are
+  especially useful.
+- **Fix something:** pick one of the [known issues](#known-issues), say in
+  an issue that you're working on it, then send a pull request. Please run
+  the tests first:
+
+  ```
+  cargo test --release --workspace
+  cargo clippy --workspace --all-targets
+  QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s tests/ui -v   # needs PySide6 6.5 or newer
+  ```
+
+- **A few ground rules:** your work is shared under the same license
+  (GPL-3.0-or-later). Write your own code, and don't copy anyone's closed
+  code or artwork, Beacn's included. Outside libraries are copied into this
+  repo with their licenses (see `crates/`), not downloaded at build time.
+  Tests and pictures use made-up PC names and example addresses only.
+- **Found a security problem?** Please don't post the details in a public
+  issue. Open an issue that only says you found one, and we'll find a
+  private way for you to share it.
 
 ## What's in this repo
 
@@ -164,7 +263,12 @@ been tested between two real homes yet.
 - `crates/cxx`, `crates/cxx-qt`: the copied libraries that join the app's
   Rust code to its Qt window, with their licenses and `UPSTREAM.md` notes.
 - `crates/lantern-link-tester`: the small test app (Linux and Windows).
-- `docs/LINK.md` and `docs/LINK-TEST.md`: the design notes and test steps.
+- `docs`: the design notes (`LINK.md`), test steps (`LINK-TEST.md`), how
+  the window talks to the sound code (`APP-WINDOW.md`) and how the code
+  moved here from Lantern Audio (`MOVING-THE-CODE.md`).
+- `tests/ui`: tests that click through the window.
+- `tools`: helpers that run the window on made-up PCs and make the pictures.
+- `assets`: the icon, banner and pictures for this page.
 
 The copied libraries and their licenses are listed in
 [crates/THIRD_PARTY_NOTICES.md](crates/THIRD_PARTY_NOTICES.md) and, for the
