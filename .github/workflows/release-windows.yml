@@ -1,0 +1,126 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Builds Lantern Link for Windows on GitHub and makes a DRAFT release.
+#
+# How a release goes:
+#   1. Set the version in crates/lantern-link-windows/Cargo.toml and write
+#      the notes in docs/release-notes/windows-v<version>.md, or
+#      windows-v<version>-early.md and the like (first line "# Title", the
+#      rest is the description). The file's name is the release's tag.
+#      Without a file, the tag is windows-v<version> and GitHub writes plain
+#      notes itself.
+#   2. Push that commit to the branch "windows-release".
+#   3. This workflow runs the tests, builds the .exe (and a .zip of it),
+#      adds SHA256SUMS and makes a draft release with all of it attached.
+#      A dash after the version (windows-v0.2.0-early) makes a pre-release.
+#   4. The project owner opens the draft on the Releases page and presses
+#      Publish. Nothing is public until then, and the tag is made then.
+#
+# The .exe isn't signed yet, so Windows shows a warning before it runs.
+#
+# "Run workflow" on the Actions page only builds and checks; it never
+# makes a release.
+name: Release (Windows)
+
+on:
+  push:
+    branches: ["windows-release"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write   # only the last step uses it, to make the draft
+    steps:
+      - name: Get the code
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Pick the release's tag and notes
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/lantern-link-windows/Cargo.toml | head -n 1)
+          [ -n "$version" ] || { echo "::error::No version in crates/lantern-link-windows/Cargo.toml"; exit 1; }
+          set -- $(ls docs/release-notes/"windows-v$version".md docs/release-notes/"windows-v$version"-*.md 2>/dev/null || true)
+          if [ $# -gt 1 ]; then echo "::error::More than one notes file for $version: $*"; exit 1; fi
+          notes=${1:-}
+          if [ -n "$notes" ]; then tag=$(basename "$notes" .md); else tag=windows-v$version; fi
+          if [ "$GITHUB_REF_NAME" = windows-release ] && gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::A release $tag already exists. Raise the version in crates/lantern-link-windows/Cargo.toml first."; exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "name=${tag#windows-v}" >> "$GITHUB_OUTPUT"
+          echo "notes=$notes" >> "$GITHUB_OUTPUT"
+          echo "::notice::This build is for $tag${notes:+ with notes from $notes}"
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 zip
+          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-gnu
+          rustup default stable
+          rustc --version
+
+      - name: Run the tests
+        run: cargo test --locked -p lantern-link -p lantern-lock -p lantern-link-windows
+
+      - name: Build the .exe
+        env:
+          NAME: ${{ steps.version.outputs.name }}
+        run: |
+          cargo build --locked --release --target x86_64-pc-windows-gnu \
+            -p lantern-link-windows --bin lantern-link-windows
+          out=$RUNNER_TEMP/out
+          mkdir -p "$out"
+          exe=Lantern-Link-for-Windows-$NAME.exe
+          cp target/x86_64-pc-windows-gnu/release/lantern-link-windows.exe "$out/$exe"
+          x86_64-w64-mingw32-strip "$out/$exe" || true
+          # It must be a Windows program with our icon and manifest inside.
+          file "$out/$exe" | grep -q 'PE32+ executable (GUI) x86-64' \
+            || { file "$out/$exe"; echo "::error::Not a Windows GUI program"; exit 1; }
+          x86_64-w64-mingw32-objdump -h "$out/$exe" | grep -q '\.rsrc' \
+            || { echo "::error::The icon and manifest are missing"; exit 1; }
+          cd "$out"
+          zip -q -X "Lantern-Link-for-Windows-$NAME.zip" "$exe"
+          sha256sum "$exe" "Lantern-Link-for-Windows-$NAME.zip" > SHA256SUMS
+          ls -l
+          cat SHA256SUMS
+
+      - name: Make the draft release
+        if: github.ref_name == 'windows-release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          NAME: ${{ steps.version.outputs.name }}
+          NOTES: ${{ steps.version.outputs.notes }}
+        run: |
+          tag=$TAG
+          set -- --draft --target "$GITHUB_SHA" --latest=false
+          case "$NAME" in *-*) set -- "$@" --prerelease ;; esac
+          if [ -n "$NOTES" ]; then
+            title=$(head -n 1 "$NOTES" | sed 's/^# *//')
+            tail -n +2 "$NOTES" > "$RUNNER_TEMP/notes.md"
+            sum=$(grep '\.exe$' "$RUNNER_TEMP/out/SHA256SUMS" | cut -d' ' -f1)
+            printf '\nSHA-256 of the .exe: `%s`\n' "$sum" >> "$RUNNER_TEMP/notes.md"
+            set -- "$@" --title "$title" --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            set -- "$@" --title "Lantern Link for Windows $NAME" --generate-notes
+          fi
+          gh release create "$tag" "$@" --repo "$GITHUB_REPOSITORY" \
+            "$RUNNER_TEMP"/out/Lantern-Link-for-Windows-*.exe \
+            "$RUNNER_TEMP"/out/Lantern-Link-for-Windows-*.zip \
+            "$RUNNER_TEMP"/out/SHA256SUMS
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,assets \
+            --jq '"draft=\(.isDraft) files=\([.assets[].name]|join(","))"'
+          echo "::notice::Draft release $tag is ready. Publish it on the Releases page."
