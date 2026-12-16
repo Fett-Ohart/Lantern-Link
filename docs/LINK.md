@@ -1,11 +1,17 @@
 # Lantern Link
 
-Lantern Link sends sound from the PC with the Beacn gear (running Lantern
-Audio on Linux) to another of the user's PCs on the same home network, for
-example a streaming PC, and can bring sound back the other way too. It is
-built into Lantern Audio, with no separate program to install on Linux. It
-does the same kind of job as Beacn's own Link, but it is our own design: it
-shares no code with Beacn's Link and does not work with Beacn's Link app.
+Lantern Link is its own product: a private, locked way to send sound between
+the user's PCs. Here it sends sound from the PC with the Beacn gear (running
+Lantern Audio on Linux) to another PC on the same home network, for example a
+streaming PC, and can bring sound back the other way too. It is made for
+Lantern Audio and built into it, with no separate program to install on
+Linux. Its core (`crates/lantern-link`) has no ties to Beacn gear, so it can
+also work on its own for other uses; a standalone Lantern Link app is planned
+but not released yet.
+
+For Lantern Audio users it takes the place of Beacn's Link. It is built from
+scratch with our own original code, is unofficial and not affiliated with
+Beacn, and connects Lantern apps to each other.
 
 Lantern Audio itself stays a Linux app. The other PC runs either Lantern
 Audio (Linux) or the small Lantern Link receiver (Windows, later).

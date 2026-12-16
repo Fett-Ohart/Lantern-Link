@@ -5,8 +5,9 @@
 //!
 //! Lantern Link is our own two-PC audio: one PC (with the Beacn gear and
 //! Lantern Audio) sends sound to another PC on the same home network, for
-//! example a streaming PC. It does the same job as Beacn's own Link but is
-//! not compatible with it and shares no code with it.
+//! example a streaming PC. Lantern Link is its own product, made for Lantern
+//! Audio but with no ties to Beacn gear, so it can work on its own too. It is
+//! original code and connects Lantern apps to each other.
 //!
 //! Like the device interface in Lantern Audio, the window never talks
 //! to the network directly. It asks a [`LinkTransport`] which PCs are there,
