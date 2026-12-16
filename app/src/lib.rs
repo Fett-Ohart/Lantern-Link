@@ -6,6 +6,8 @@ pub mod app_instance;
 pub mod autostart;
 pub mod core;
 pub mod engine;
+#[cfg(test)]
+mod packaging_tests;
 pub mod router;
 pub mod settings;
 pub mod sound;

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Lantern Link contributors
-# Draws every picture in assets/: the app icon, the README banner, the GitHub
-# social preview and two mock-up screens. All shapes are our own drawing, in
+# Draws the app icon, the README banner and the GitHub social preview in
+# assets/. (The pictures of the window in assets/app are taken from the real
+# app by tools/app_shots.py.) All shapes are our own drawing, in
 # Lantern's default "Midnight" colours. The text uses Manrope (SIL OFL 1.1),
 # which must be installed for rsvg-convert to find it (for example: copy the
 # Manrope .ttf files to ~/.fonts).
@@ -14,7 +15,7 @@ import glob, math, os, re, subprocess, sys
 from PIL import ImageFont
 
 out = sys.argv[1]
-os.makedirs(os.path.join(out, "screens"), exist_ok=True)
+os.makedirs(out, exist_ok=True)
 
 BG, BG2, TEXT, DIM, FAINT = "#0b1024", "#1a0f3d", "#eef0ff", "#a6acd6", "#8088b8"
 ACCENT, ACCENT2, OK = "#3fe0ff", "#ff5fd2", "#4dffb5"
@@ -152,132 +153,6 @@ def hero(w, h, icon_size, title_size, tag_size, show_pcs):
 '''
 
 
-# ---------------------------------------------------------- mock-up screens
-W, H = 1280, 800
-
-
-def window(title, body):
-    return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}">
-  <defs>
-    <linearGradient id="win" x1="0" y1="0" x2="0.4" y2="1">
-      <stop offset="0" stop-color="{BG}"/>
-      <stop offset="1" stop-color="{BG2}"/>
-    </linearGradient>
-  </defs>
-  <rect width="{W}" height="{H}" fill="url(#win)"/>
-  <rect width="{W}" height="44" fill="#0a0d1e" opacity="0.7"/>
-  {icon(14, 8, 28)}
-  {t(52, 28, "Lantern Link", 15, 600, DIM)}
-  <g stroke="{DIM}" stroke-width="1.6" fill="none" stroke-linecap="round">
-    <path d="M1180 22 h12"/><rect x="1210" y="16" width="12" height="12" rx="1.5"/><path d="M1242 16 l12 12 M1254 16 l-12 12"/>
-  </g>
-  {t(64, 108, title, 34, 700)}
-  {body}
-  <rect x="{W - 150}" y="{H - 46}" width="126" height="28" rx="14" fill="#ffffff" fill-opacity="0.07"/>
-  {t(W - 87, H - 27, "Mock-up", 14, 600, FAINT, "middle")}
-</svg>
-'''
-
-
-def card(x, y, w, h, inner, stroke="#ffffff", stroke_op=0.13):
-    return (f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="18" fill="#ffffff" fill-opacity="0.07" '
-            f'stroke="{stroke}" stroke-opacity="{stroke_op}"/>' + inner)
-
-
-def button(x, y, label, primary=False):
-    w = text_width(label, 16, 600) + 44
-    if primary:
-        return (f'<rect x="{x}" y="{y}" width="{w:.0f}" height="44" rx="22" fill="{ACCENT}"/>'
-                + t(x + w / 2, y + 28, label, 16, 700, BG, "middle"))
-    return (f'<rect x="{x}" y="{y}" width="{w:.0f}" height="44" rx="22" fill="#ffffff" fill-opacity="0.09" '
-            f'stroke="#ffffff" stroke-opacity="0.14"/>' + t(x + w / 2, y + 28, label, 16, 600, TEXT, "middle"))
-
-
-def switch(x, y, on):
-    knob = x + 26 if on else x + 4
-    track = ACCENT if on else "#ffffff"
-    op = 1 if on else 0.15
-    return (f'<rect x="{x}" y="{y}" width="48" height="26" rx="13" fill="{track}" fill-opacity="{op}"/>'
-            f'<circle cx="{knob + 9}" cy="{y + 13}" r="9" fill="{BG if on else TEXT}"/>')
-
-
-def lock_icon(x, y, colour=OK):
-    return (f'<g fill="none" stroke="{colour}" stroke-width="2" stroke-linecap="round">'
-            f'<rect x="{x}" y="{y + 7}" width="14" height="11" rx="2.5" fill="{colour}" fill-opacity="0.2"/>'
-            f'<path d="M{x + 3} {y + 7} v-2.5 a4 4 0 0 1 8 0 v2.5"/></g>')
-
-
-def pairing_screen():
-    sub = t(64, 140, "Pair a PC once and they remember each other. Only PCs you pair can send or receive.", 17, 500, DIM)
-    # Left: this PC shows the code.
-    digits = "482 907"
-    left = card(64, 176, 560, 400,
-                t(96, 222, "On this PC", 22, 700)
-                + t(96, 252, "Type this code on the other PC within 5 minutes.", 16, 500, DIM)
-                + f'<rect x="96" y="286" width="496" height="132" rx="16" fill="#000000" fill-opacity="0.25" stroke="{ACCENT}" stroke-opacity="0.45"/>'
-                + t(344, 375, digits, 64, 700, ACCENT, "middle", ' letter-spacing="10"')
-                + t(96, 462, "The code is never sent over the network. Each PC", 15, 500, FAINT)
-                + t(96, 484, "proves it knows it, then they swap and remember keys.", 15, 500, FAINT)
-                + button(96, 508, "New code"))
-    # Right: the other PC types it.
-    boxes = ""
-    for i, ch in enumerate("482 9  "):
-        if ch == " " and i == 3:
-            continue
-        bx = 694 + (i if i < 3 else i - 1) * 76
-        filled = ch.strip() != ""
-        boxes += (f'<rect x="{bx}" y="300" width="62" height="78" rx="12" fill="#ffffff" fill-opacity="0.06" '
-                  f'stroke="{ACCENT if filled or i == 4 else "#ffffff"}" stroke-opacity="{0.6 if filled or i == 4 else 0.15}"/>')
-        if filled:
-            boxes += t(bx + 31, 352, ch, 34, 700, TEXT, "middle")
-    right = card(656, 176, 560, 400,
-                 t(688, 222, "On the other PC", 22, 700)
-                 + t(688, 252, "Open Lantern Link, choose Pair, and type the code.", 16, 500, DIM)
-                 + boxes
-                 + t(688, 430, "Name for this PC", 15, 600, DIM)
-                 + f'<rect x="688" y="442" width="496" height="44" rx="12" fill="#000000" fill-opacity="0.2" stroke="#ffffff" stroke-opacity="0.14"/>'
-                 + t(704, 470, "Streaming PC", 16, 500, TEXT)
-                 + button(688, 508, "Pair", True))
-    foot = card(64, 604, 1152, 120,
-                lock_icon(96, 630)
-                + t(122, 646, "Locked by default", 18, 700)
-                + t(96, 680, "Sound between paired PCs is encrypted. Over the internet it always is. At home you can turn it off if you", 15, 500, DIM)
-                + t(96, 702, "choose; pairing and keys stay locked either way.", 15, 500, DIM))
-    return window("Pair a PC", sub + left + right + foot)
-
-
-def connected_screen():
-    sub = t(64, 140, "Your paired PCs. Pick what each one sends and receives.", 17, 500, DIM)
-    rows = ""
-    pcs = [("Streaming PC", "Sending: Stream mix", True, "43 ms", ACCENT2),
-           ("Laptop", "Receiving: Music", True, "38 ms", "#8c7bff"),
-           ("Office PC", "Not connected", False, "", FAINT)]
-    for i, (name, what, on, delay, colour) in enumerate(pcs):
-        y = 176 + i * 132
-        meter = ""
-        if on:
-            for j in range(16):
-                lvl = 0.35 + 0.6 * abs(math.sin(j * 0.7 + i))
-                meter += (f'<rect x="{560 + j * 14}" y="{y + 82 - 40 * lvl:.1f}" width="8" height="{40 * lvl:.1f}" '
-                          f'rx="3" fill="{colour}" opacity="{0.45 + 0.4 * (j % 3) / 2:.2f}"/>')
-        inner = (f'<circle cx="122" cy="{y + 58}" r="26" fill="{colour}" fill-opacity="0.18" stroke="{colour}" stroke-opacity="0.7"/>'
-                 + f'<rect x="110" y="{y + 47}" width="24" height="16" rx="3" fill="none" stroke="{colour}" stroke-width="2"/>'
-                 + f'<path d="M116 {y + 69} h12" stroke="{colour}" stroke-width="2" stroke-linecap="round"/>'
-                 + t(166, y + 52, name, 21, 700, TEXT if on else DIM)
-                 + t(166, y + 80, what, 16, 500, DIM if on else FAINT)
-                 + meter)
-        if on:
-            inner += (lock_icon(838, y + 38) + t(862, y + 54, "Locked", 16, 600, OK)
-                      + t(838, y + 82, f"Delay {delay}", 16, 500, DIM)
-                      + switch(1132, y + 45, True))
-        else:
-            inner += button(1056, y + 36, "Connect")
-        rows += card(64, y, 1152, 112, inner)
-    foot = (button(64, 590, "Pair a new PC", True)
-            + t(64, 680, "Mock-up of the planned standalone app. Today Lantern Link lives inside Lantern Audio.", 15, 500, FAINT))
-    return window("Your PCs", sub + rows + foot)
-
-
 def write(name, svg, size=None):
     path = os.path.join(out, name + ".svg")
     with open(path, "w") as f:
@@ -297,5 +172,3 @@ for size in (32, 64, 256, 512):
     write("lantern-link", icon_svg, size)
 write("banner", hero(1280, 400, 180, 72, 28, False))
 write("social-preview", hero(1280, 640, 220, 84, 30, True))
-write("screens/pairing", pairing_screen())
-write("screens/connected", connected_screen())

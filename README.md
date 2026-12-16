@@ -172,7 +172,7 @@ been tested between two real homes yet.
 - **Automated tests:** every build runs unit tests, shared checks for the
   network code, tests with hostile packets, a test where two separate
   copies pair and send sound both ways, and tests that click through the
-  whole window: 75 tests for the app, 104 for the shared core and 129 for the
+  whole window: 80 tests for the app, 104 for the shared core and 129 for the
   window.
 
 ## Plans
@@ -282,6 +282,10 @@ repo with their own licenses kept, and listed in
 Open Font License), Solar icons by 480 Design (CC BY 4.0), and the CXX and
 CXX-Qt libraries (MIT or Apache-2.0).
 
-The pictures in `assets/` are our own drawings, made by
-`tools/make_pictures.py`. The text in them uses the Manrope font (SIL Open
-Font License 1.1).
+The pictures in `assets/` are our own. The icon, banner and social preview
+are drawn by `tools/make_pictures.py`, and the window pictures in
+`assets/app/` are taken from the real app by `tools/app_shots.py`. The text in
+them uses the Manrope font (SIL Open Font License 1.1).
+
+The desktop entry, app info and package scripts are in `packaging/`. See
+[packaging/README.md](packaging/README.md).

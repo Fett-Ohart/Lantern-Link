@@ -45,10 +45,13 @@ void* lantern_link_app_new(const char* name_utf8)
 {
     auto* app = new QApplication(g_argc, g_argv);
     app->setApplicationName(QString::fromUtf8(name_utf8));
-    app->setDesktopFileName(QStringLiteral("lantern-link"));
-    // The icon on the window, the taskbar and Alt-Tab: an installed
-    // "lantern-link" icon if there is one, else the app's own picture.
-    app->setWindowIcon(QIcon::fromTheme(QStringLiteral("lantern-link"),
+    // The installed desktop entry and icon share this name (see
+    // packaging/linux), so the taskbar and Alt-Tab match the window to its
+    // entry in the app menu.
+    app->setDesktopFileName(QStringLiteral("io.github.fett_ohart.LanternLink"));
+    // The icon on the window, the taskbar and Alt-Tab: the installed icon
+    // if there is one, else the app's own picture.
+    app->setWindowIcon(QIcon::fromTheme(QStringLiteral("io.github.fett_ohart.LanternLink"),
         QIcon(QStringLiteral(":/qt/qml/LanternLink/qml/LanternLink/images/lantern-link-256.png"))));
     // The desktop mustn't bring Lantern Link back when it restores a
     // session: its own login entry starts it (in the tray), and a second
