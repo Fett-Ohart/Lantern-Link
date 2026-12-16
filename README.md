@@ -172,7 +172,7 @@ been tested between two real homes yet.
 - **Automated tests:** every build runs unit tests, shared checks for the
   network code, tests with hostile packets, a test where two separate
   copies pair and send sound both ways, and tests that click through the
-  whole window: 80 tests for the app, 104 for the shared core and 129 for the
+  whole window: 80 tests for the app, 106 for the shared core and 129 for the
   window.
 
 ## Plans
