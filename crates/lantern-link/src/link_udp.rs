@@ -102,10 +102,12 @@ const MOVE_QUIET_US: u64 = 4 * PING_US;
 const START_HOLD_US: u64 = 1_000_000;
 /// Most addresses held back at once; the oldest is let go first.
 const MAX_HELD_STARTS: usize = 64;
-/// Most session starts the lock is asked to check in one second, from all
-/// addresses together. A stream of junk starts from ever-changing addresses
-/// then costs at most this many key exchanges a second, so it can't freeze
-/// the app or its sound; the real PC's start is simply read a moment later.
+/// Most session starts the lock is asked to check in one second from new
+/// addresses, all together. A stream of junk starts from ever-changing
+/// addresses then costs at most this many key exchanges a second, so it
+/// can't freeze the app or its sound. Starts from the PC's known address
+/// don't count and are never held back by it (the answer gap already
+/// limits them), so a flood can't lock the real PC out.
 const MAX_STARTS_PER_SEC: u32 = 24;
 /// Least time between two answers to copies of another version (0.5 s).
 const VERSION_ANSWER_GAP_US: u64 = 500_000;
@@ -1371,14 +1373,16 @@ impl UdpLink {
                     self.totals.refused += 1;
                     return;
                 }
-                if now.saturating_sub(self.start_budget.0) >= 1_000_000 {
-                    self.start_budget = (now, 0);
+                if moved {
+                    if now.saturating_sub(self.start_budget.0) >= 1_000_000 {
+                        self.start_budget = (now, 0);
+                    }
+                    if self.start_budget.1 >= MAX_STARTS_PER_SEC {
+                        self.totals.refused += 1;
+                        return;
+                    }
+                    self.start_budget.1 += 1;
                 }
-                if self.start_budget.1 >= MAX_STARTS_PER_SEC {
-                    self.totals.refused += 1;
-                    return;
-                }
-                self.start_budget.1 += 1;
                 let Ok(ans) = self.lock.session_answer(me, sender, body) else {
                     self.totals.refused += 1;
                     self.hold_starts_from(from, now);
@@ -2992,8 +2996,8 @@ mod tests {
     }
 
     /// Junk session starts from ever-changing addresses cost at most a few
-    /// key exchanges a second in all, so they can't freeze the app; the real
-    /// PC's start is read once the second has passed.
+    /// key exchanges a second in all, so they can't freeze the app, and the
+    /// real PC's start from its known address is still read at once.
     #[test]
     fn a_flood_of_starts_from_new_addresses_costs_few_key_exchanges() {
         let (a, mut b) = ready_pair();
@@ -3011,11 +3015,7 @@ mod tests {
         assert!(b.held_starts.len() <= MAX_STARTS_PER_SEC as usize);
         let stamp = b.peers[&ai].their_stamp + 1_000_000;
         b.handle(a_addr, &session_init(&a, &b, stamp));
-        assert!(b.peers[&ai].session.is_none(), "the budget is spent for this second");
-        b.start_budget.0 = b.clock() - 1_000_001;
-        b.peers.get_mut(&ai).unwrap().last_answer = 0;
-        b.handle(a_addr, &session_init(&a, &b, stamp));
-        assert!(b.peers[&ai].session.is_some(), "the real start is read once the second has passed");
+        assert!(b.peers[&ai].session.is_some(), "the real PC's start from its known address is read at once, flood or not");
     }
 
     /// A paired PC that restarts with its clock behind (its session starts
