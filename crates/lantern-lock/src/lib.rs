@@ -181,7 +181,13 @@ impl Pairing for NoisePairing {
                 Ok(Some(answer))
             }
             Step::Noise(mut hs) => {
-                read(&mut hs, msg)?;
+                if read(&mut hs, msg).is_err() {
+                    // A broken or made-up message. The Noise library undoes
+                    // a read that fails, so the handshake is as it was:
+                    // keep waiting for the real message.
+                    self.step = Step::Noise(hs);
+                    return Err(LockError::Bad);
+                }
                 let reply = if hs.is_handshake_finished() { None } else { Some(write(&mut hs, &[])?) };
                 if !hs.is_handshake_finished() {
                     return Err(LockError::Bad);

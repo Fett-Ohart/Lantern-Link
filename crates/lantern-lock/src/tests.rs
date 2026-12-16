@@ -62,6 +62,29 @@ fn junk_and_a_third_pc_get_nowhere() {
     assert_eq!(ans.their_key, c.public_key());
 }
 
+/// A junk answer or junk last message, from anyone on the network, is
+/// refused but doesn't end the real pairing: the real message that comes
+/// after it still finishes it, on both sides.
+#[test]
+fn junk_mid_pairing_doesnt_end_the_real_one() {
+    let (a, b) = (NoiseLock::generate().unwrap(), NoiseLock::generate().unwrap());
+    let (ia, ib) = ids(&a, &b);
+    let (mut pa, first) = a.pair_as_shower("271828", ia, ib).unwrap();
+    let (mut pb, proof) = b.pair_as_typer("271828", ib, ia, &first).unwrap();
+    let answer = pa.read(&proof).unwrap().unwrap();
+    // Junk instead of the answer, then the real answer.
+    assert_eq!(pb.read(&[0u8; 80]).err(), Some(LockError::Bad));
+    assert_eq!(pb.read(&answer[..answer.len() - 1]).err(), Some(LockError::Bad));
+    let last = pb.read(&answer).unwrap().unwrap();
+    // Junk instead of the last message, then the real one.
+    assert_eq!(pa.read(&[0u8; 64]).err(), Some(LockError::Bad));
+    assert_eq!(pa.read(&last).unwrap(), None);
+    assert_eq!(pa.their_key(), Some(b.public_key()));
+    assert_eq!(pb.their_key(), Some(a.public_key()));
+    // Once done, nothing more is taken.
+    assert_eq!(pa.read(&last).err(), Some(LockError::Bad));
+}
+
 #[test]
 fn a_session_meant_for_another_pc_cant_be_read() {
     let (a, b, c) = (NoiseLock::generate().unwrap(), NoiseLock::generate().unwrap(), NoiseLock::generate().unwrap());
@@ -161,4 +184,135 @@ fn a_saved_key_and_pairing_reconnect_with_the_real_lock() {
     assert!(contract::settle(&mut a, &mut b, |a, _| a.peer(bi).unwrap().state == PeerState::Paired));
     contract::sound_arrives_exactly(&mut a, &mut b, 40);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A Link packet as it travels: header, the sender's id, then the body.
+fn raw_packet(id: LinkId, kind: u8, body: &[u8]) -> Vec<u8> {
+    let mut v = b"LLNK".to_vec();
+    v.push(2);
+    v.push(kind);
+    v.extend_from_slice(&id.0);
+    v.extend_from_slice(body);
+    v
+}
+
+/// Kind number of a session start on the wire.
+const SESSION_INIT: u8 = 13;
+
+/// Two copies with the real lock, paired; then `a` starts over with its
+/// saved key and pairing and starts the session itself. Returns both, and
+/// `b`'s secret key (to make old session starts as `b` would have).
+fn paired_then_restarted() -> (UdpLink, UdpLink, [u8; KEY_LEN]) {
+    let la = NoiseLock::generate().unwrap();
+    let lb = NoiseLock::generate().unwrap();
+    let (sa, sb) = (*la.secret(), *lb.secret());
+    let mut a = UdpLink::with_lock("This PC", "127.0.0.1:0", Box::new(la)).unwrap();
+    let mut b = UdpLink::with_lock("Streaming PC", "127.0.0.1:0", Box::new(lb)).unwrap();
+    contract::find_each_other(&mut a, &mut b);
+    contract::pair_with_code(&mut a, &mut b);
+    let saved = a.pairings();
+    drop(a);
+    let mut a = UdpLink::with_lock("This PC", "127.0.0.1:0", Box::new(NoiseLock::from_secret(&sa).unwrap())).unwrap();
+    a.remember(saved[0].0, saved[0].1, &saved[0].2, &b.address()).unwrap();
+    let bi = b.id();
+    assert!(contract::settle(&mut a, &mut b, |a, _| a.peer(bi).unwrap().state == PeerState::Paired), "back in touch");
+    (a, b, sb)
+}
+
+/// An old session start, recorded and played back from another address,
+/// doesn't take over a working session: the address stays and sound
+/// keeps coming.
+#[test]
+fn a_replayed_session_start_doesnt_break_a_working_session() {
+    let (mut a, mut b, sb) = paired_then_restarted();
+    let (ai, bi) = (a.id(), b.id());
+    contract::sound_arrives_exactly(&mut b, &mut a, 40);
+    let b_addr = a.peer_addr(bi).unwrap();
+    let a_key = b.pairings()[0].1;
+    let (_hs, old) = NoiseLock::from_secret(&sb).unwrap().session_start(bi, ai, &a_key, 1).unwrap();
+    let raw = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    raw.send_to(&raw_packet(bi, SESSION_INIT, &old), a.address()).unwrap();
+    contract::pump(&mut a, &mut b, 300);
+    assert_eq!(a.peer_addr(bi), Some(b_addr), "the address didn't move");
+    contract::sound_arrives_exactly(&mut b, &mut a, 40);
+}
+
+/// If an old start does get in (here while `b` was quiet for a moment), the
+/// broken session goes quiet, both PCs start a new one, and the real
+/// address and the sound come back on their own.
+#[test]
+fn a_broken_session_mends_itself() {
+    let (mut a, mut b, sb) = paired_then_restarted();
+    let (ai, bi) = (a.id(), b.id());
+    let b_addr = a.peer_addr(bi).unwrap();
+    let a_key = b.pairings()[0].1;
+    // b says nothing for over a second.
+    let quiet = std::time::Instant::now();
+    while quiet.elapsed() < std::time::Duration::from_millis(1300) {
+        a.poll();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let (_hs, old) = NoiseLock::from_secret(&sb).unwrap().session_start(bi, ai, &a_key, 1).unwrap();
+    let raw = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    raw.send_to(&raw_packet(bi, SESSION_INIT, &old), a.address()).unwrap();
+    contract::pump(&mut a, &mut b, 200);
+    assert_eq!(a.peer_addr(bi), Some(raw.local_addr().unwrap()), "the old start got in");
+    let start = std::time::Instant::now();
+    let mut mended = false;
+    while start.elapsed() < std::time::Duration::from_secs(10) {
+        a.poll();
+        b.poll();
+        if a.peer_addr(bi) == Some(b_addr) && a.pairings().len() == 1 && b.pairings().len() == 1 {
+            mended = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(mended, "back at the real address within 10 s");
+    assert_eq!(a.peer(bi).unwrap().state, PeerState::Paired);
+    contract::sound_arrives_exactly(&mut b, &mut a, 40);
+}
+
+/// A stream of junk session starts claiming to be `a`, from another
+/// address, doesn't keep the real session from starting.
+#[test]
+fn junk_session_starts_dont_block_the_real_one() {
+    let la = NoiseLock::generate().unwrap();
+    let sa = *la.secret();
+    let mut a = UdpLink::with_lock("This PC", "127.0.0.1:0", Box::new(la)).unwrap();
+    let mut b = noise_link("Streaming PC");
+    contract::find_each_other(&mut a, &mut b);
+    contract::pair_with_code(&mut a, &mut b);
+    let saved = a.pairings();
+    let ai = a.id();
+    let bi = b.id();
+    drop(a);
+    let target = b.address();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flooding = stop.clone();
+    let th = std::thread::spawn(move || {
+        let raw = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let junk = raw_packet(ai, SESSION_INIT, &[0u8; 96]);
+        while !flooding.load(std::sync::atomic::Ordering::SeqCst) {
+            let _ = raw.send_to(&junk, &target);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    });
+    let mut a = UdpLink::with_lock("This PC", "127.0.0.1:0", Box::new(NoiseLock::from_secret(&sa).unwrap())).unwrap();
+    a.remember(saved[0].0, saved[0].1, &saved[0].2, &b.address()).unwrap();
+    let start = std::time::Instant::now();
+    let mut paired = false;
+    while start.elapsed() < std::time::Duration::from_secs(6) {
+        a.poll();
+        b.poll();
+        if a.peer(bi).unwrap().state == PeerState::Paired {
+            paired = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    th.join().unwrap();
+    assert!(paired, "the real session started during the junk");
+    assert!(b.totals().refused > 0, "the junk was refused");
 }

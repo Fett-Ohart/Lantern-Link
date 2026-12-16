@@ -453,7 +453,18 @@ pub mod contract {
         assert!(settle(a, b, |a, _| a.peer(bi).is_some_and(|p| p.state == PeerState::WaitingForCode)));
         let wrong = if code == "000000" { "111111" } else { "000000" };
         a.enter_code(bi, wrong).unwrap();
-        assert_eq!(pump(a, b, 150), vec![LinkEvent::WrongCode(bi)], "{}: a wrong code must be reported", a.name());
+        // Wait for the answer (a slow lock in a debug build, with other
+        // tests running, can take a while), then a little longer to see
+        // that nothing else comes.
+        let mut events = Vec::new();
+        for _ in 0..20 {
+            events.extend(pump(a, b, 100));
+            if !events.is_empty() {
+                break;
+            }
+        }
+        events.extend(pump(a, b, 150));
+        assert_eq!(events, vec![LinkEvent::WrongCode(bi)], "{}: a wrong code must be reported", a.name());
         assert_ne!(a.peer(bi).unwrap().state, PeerState::Paired, "a wrong code must not pair");
         assert_ne!(b.peer(ai).unwrap().state, PeerState::Paired, "a wrong code must not pair");
         a.enter_code(bi, &code).unwrap();

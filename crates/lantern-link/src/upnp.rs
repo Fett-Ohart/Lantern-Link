@@ -242,12 +242,16 @@ impl Router {
                 ],
             )
         };
-        match try_lease(lease) {
+        let opened = match try_lease(lease) {
             Ok(_) => Ok(lease),
             // 725: this router only takes ways in without a time limit.
             Err(UpnpError::Refused { code: 725, .. }) if lease != 0 => try_lease(0).map(|_| 0),
-            Err(UpnpError::Refused { code: 718, .. }) => Err(UpnpError::PortTaken),
             Err(e) => Err(e),
+        };
+        match opened {
+            // 718 on either try: another PC already uses this port.
+            Err(UpnpError::Refused { code: 718, .. }) => Err(UpnpError::PortTaken),
+            r => r,
         }
     }
 
@@ -603,6 +607,17 @@ mod tests {
         let router = find_router_at(r.ssdp, wait()).unwrap();
         r.state.lock().unwrap().mappings.push((47800, "192.168.1.99".into(), 0));
         assert_eq!(router.open(47800, 3600), Err(UpnpError::PortTaken), "another PC's way in is left alone");
+    }
+
+    /// A router that only takes ways in without a time limit, where another
+    /// PC already uses the port: 725 first, then 718 on the second try.
+    #[test]
+    fn a_taken_port_is_spotted_on_the_try_without_a_time_limit() {
+        let r = fake::start(fake::Setup { permanent_only: true, ..Default::default() });
+        let router = find_router_at(r.ssdp, wait()).unwrap();
+        r.state.lock().unwrap().mappings.push((47800, "192.168.1.99".into(), 0));
+        assert_eq!(router.open(47800, 3600), Err(UpnpError::PortTaken));
+        assert_eq!(r.state.lock().unwrap().mappings, vec![(47800, "192.168.1.99".into(), 0)], "left alone");
     }
 
     #[test]

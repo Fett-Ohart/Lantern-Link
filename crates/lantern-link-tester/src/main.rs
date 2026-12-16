@@ -21,7 +21,7 @@ use lantern_link::test_sound::{Pacer, Sound, identify};
 use std::io::{BufRead, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -162,6 +162,19 @@ fn typed_lines() -> Receiver<Option<String>> {
         }
     });
     rx
+}
+
+/// A typed line if one is waiting, without waiting. Sets `closed` once no
+/// more lines can ever come.
+fn take_line(rx: &Receiver<Option<String>>, closed: &mut bool) -> Option<String> {
+    match rx.try_recv() {
+        Ok(Some(l)) => Some(l),
+        Ok(None) | Err(TryRecvError::Disconnected) => {
+            *closed = true;
+            None
+        }
+        Err(TryRecvError::Empty) => None,
+    }
 }
 
 /// Wait for the next typed line. `None` if no more will come.
@@ -409,6 +422,12 @@ fn wait_for_file(f: &PathBuf) -> String {
 
 // -------------------------------------------------------------- receiving
 
+/// True if `found` is one of the addresses typed here. A socket bound for
+/// IPv6 sees an IPv4 PC as ::ffff:a.b.c.d, which is the same address.
+fn typed_here(found: SocketAddr, targets: &[SocketAddr]) -> bool {
+    targets.iter().any(|t| t.ip().to_canonical() == found.ip().to_canonical() && t.port() == found.port())
+}
+
 fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
     println!("==============================================");
     println!(" Lantern Link test app {VERSION}");
@@ -463,6 +482,7 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
     let mut code_due: Option<Instant> = None;
     let mut code_shown_at: Option<Instant> = None;
     let mut codes = 0u32;
+    let mut input_closed = false;
     let paired: LinkId = 'pair: loop {
         if closing() {
             CLOSED.store(true, Ordering::SeqCst);
@@ -475,7 +495,19 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
             return 3;
         }
         // An address typed by hand is tried as well.
-        if let Ok(Some(l)) = lines.try_recv()
+        let typed = take_line(lines, &mut input_closed);
+        if input_closed && targets.is_empty() && o.seconds.is_none() {
+            // No address, and nothing can ever be typed (for example the
+            // app was started with no window to type in): waiting would
+            // only leave a hidden copy holding its port forever.
+            println!();
+            println!("Nothing can be typed here, and no address was given, so the test");
+            println!("app stops. Please open it in a terminal window, or give the other");
+            println!("PC's address with --connect.");
+            flush();
+            return 2;
+        }
+        if let Some(l) = typed
             && !l.is_empty()
         {
             let digits: String = l.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
@@ -532,7 +564,7 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
                 LinkEvent::Found(info) => {
                     // Only the PC at an address typed here counts; anything
                     // else that says hello is ignored.
-                    let typed = link.peer_addr(info.id).is_some_and(|a| targets.iter().any(|t| t.ip() == a.ip()));
+                    let typed = link.peer_addr(info.id).is_some_and(|a| typed_here(a, &targets));
                     if !typed {
                         let _ = link.forget(info.id);
                         continue;
@@ -1421,8 +1453,8 @@ mod winbits {
 
 #[cfg(test)]
 mod tests {
-    use super::near_miss;
-    use std::net::{IpAddr, Ipv4Addr};
+    use super::{near_miss, take_line, typed_here};
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
     fn v4(a: u8, b: u8, c: u8, d: u8) -> IpAddr {
         IpAddr::V4(Ipv4Addr::new(a, b, c, d))
@@ -1442,5 +1474,39 @@ mod tests {
             assert_eq!(near_miss(fine), None, "{fine}");
         }
         assert_eq!(near_miss("::1".parse().unwrap()), None);
+    }
+
+    /// Typed lines come through; once the input closes, that is noticed
+    /// (so the pairing wait can end instead of running hidden forever).
+    #[test]
+    fn closed_input_is_noticed() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut closed = false;
+        assert_eq!(take_line(&rx, &mut closed), None);
+        assert!(!closed, "nothing typed yet is not closed");
+        tx.send(Some("192.168.1.5".to_string())).unwrap();
+        tx.send(None).unwrap();
+        assert_eq!(take_line(&rx, &mut closed).as_deref(), Some("192.168.1.5"));
+        assert!(!closed);
+        assert_eq!(take_line(&rx, &mut closed), None);
+        assert!(closed);
+        // The reading thread has ended: still closed.
+        drop(tx);
+        let mut again = false;
+        assert_eq!(take_line(&rx, &mut again), None);
+        assert!(again);
+    }
+
+    /// A PC found through an IPv6 socket (::ffff:a.b.c.d) still matches the
+    /// IPv4 address typed for it; another port or address doesn't.
+    #[test]
+    fn a_mapped_address_matches_the_typed_one() {
+        let typed: Vec<SocketAddr> = vec!["192.168.1.20:47800".parse().unwrap()];
+        assert!(typed_here("192.168.1.20:47800".parse().unwrap(), &typed));
+        assert!(typed_here("[::ffff:192.168.1.20]:47800".parse().unwrap(), &typed));
+        assert!(!typed_here("[::ffff:192.168.1.20]:47801".parse().unwrap(), &typed));
+        assert!(!typed_here("192.168.1.21:47800".parse().unwrap(), &typed));
+        let typed6: Vec<SocketAddr> = vec!["[::ffff:192.168.1.20]:47800".parse().unwrap()];
+        assert!(typed_here("192.168.1.20:47800".parse().unwrap(), &typed6));
     }
 }
