@@ -131,6 +131,16 @@ impl RouterRun {
         }
     }
 
+    /// Start closing, without waiting.
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    /// The thread has ended (the port is closed, or was never opened).
+    pub fn done(&self) -> bool {
+        self.thread.as_ref().is_none_or(|t| t.is_finished())
+    }
+
     /// Stop and wait until the router has closed the port: used when Lantern
     /// Link quits, since the thread can't finish after the app has ended.
     pub fn finish(mut self) {
@@ -268,6 +278,14 @@ fn ask(
                     // Refused: forwarded by hand (asked again in a while).
                     Err(_) if !opened => {
                         set(RouterInfo::new("refused"));
+                        break;
+                    }
+                    // Another PC in this home has the way in now (it got
+                    // there first after the router restarted, say): say so,
+                    // and leave its opening alone. Asked again in a while.
+                    Err(upnp::UpnpError::PortTaken) => {
+                        set(RouterInfo::new("taken"));
+                        opened = false;
                         break;
                     }
                     // No router answers and the old one can't be reached,

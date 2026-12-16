@@ -20,8 +20,10 @@ pub const FILE_NAME: &str = "lantern-link.desktop";
 const MARK: &str = "X-Lantern-Link-Login=true";
 
 pub mod msg {
-    pub const NOT_WRITTEN: &str = "Lantern Link couldn't add itself to your login programs. Check that your home folder has free space.";
-    pub const NOT_REMOVED: &str = "Lantern Link couldn't take itself out of your login programs.";
+    pub const NOT_WRITTEN: &str = "Lantern Link couldn't add itself to your login programs.";
+    pub const NOT_REMOVED: &str = "Lantern Link couldn't take itself out of your login programs, so it may still start when you log in.";
+    pub const NOT_ALLOWED: &str = "Lantern Link isn't allowed to change your login programs (the autostart folder, inside the .config folder in your home folder). This usually happens after a program was run as administrator (with sudo), because the folder then belongs to the administrator.";
+    pub const NOT_WRITTEN_FULL: &str = "Lantern Link couldn't add itself to your login programs because your home folder is full. Free up some space and try again.";
     pub const NO_PROGRAM: &str =
         "Lantern Link couldn't tell where it's installed, so it can't start itself at login.";
 }
@@ -138,11 +140,21 @@ pub fn set_at(path: &Path, on: bool, program: Option<&Path>) -> Result<(), &'sta
         return match std::fs::remove_file(path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(_) => Err(msg::NOT_REMOVED),
+            Err(e) => Err(why(&e).unwrap_or(msg::NOT_REMOVED)),
         };
     }
     let text = entry(program.ok_or(msg::NO_PROGRAM)?).ok_or(msg::NO_PROGRAM)?;
-    write_whole(path, &text).map_err(|_| msg::NOT_WRITTEN)
+    write_whole(path, &text).map_err(|e| why(&e).unwrap_or(msg::NOT_WRITTEN))
+}
+
+/// The plain reason for a failed change, when it's one the person can fix.
+fn why(e: &std::io::Error) -> Option<&'static str> {
+    use std::io::ErrorKind as K;
+    match e.kind() {
+        K::PermissionDenied | K::ReadOnlyFilesystem => Some(msg::NOT_ALLOWED),
+        K::StorageFull | K::QuotaExceeded => Some(msg::NOT_WRITTEN_FULL),
+        _ => None,
+    }
 }
 
 /// If the entry is on but points at an old place (an AppImage that was

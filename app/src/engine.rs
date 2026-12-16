@@ -183,6 +183,9 @@ struct State {
     last_find: u64,
     pair: Pairing,
     router: Option<RouterRun>,
+    /// Router runs that were turned off and are still closing the port.
+    /// Quitting waits for them, as for the one that's on.
+    closing: Vec<RouterRun>,
     ins: HashMap<InKind, Box<dyn SoundIn>>,
     outs: HashMap<LinkId, Box<dyn SoundOut>>,
     /// A paired PC is online and gets or plays sound right now, so the
@@ -449,8 +452,16 @@ impl State {
                 self.router = Some(RouterRun::start(self.router_look, self.router_port));
             }
         } else {
-            self.router = None;
+            self.drop_router();
         }
+    }
+
+    fn drop_router(&mut self) {
+        if let Some(r) = self.router.take() {
+            r.stop();
+            self.closing.push(r);
+        }
+        self.closing.retain(|r| !r.done());
     }
 
     fn router_info(&self) -> RouterInfo {
@@ -541,7 +552,9 @@ impl State {
             return "Another pairing is under way. Finish or stop it first.".into();
         }
         if self.link.is_none() {
-            return if self.trouble.is_empty() {
+            return if self.blocked.any() {
+                self.blocked.text()
+            } else if self.trouble.is_empty() {
                 "Lantern Link is still starting. Try again in a moment.".into()
             } else {
                 self.trouble.clone()
@@ -1073,6 +1086,12 @@ impl State {
         let mut plans = Vec::new();
         for pc in &self.saved {
             let live = self.online(pc) && !pc.paused;
+            // Only opened for a PC that says it plays this PC's sound, so a
+            // microphone isn't kept open (or its meter moving) for nothing.
+            let wanted = self
+                .link
+                .as_ref()
+                .is_some_and(|l| l.peer_wants_sound(pc.id()));
             let kind = if pc.mode.sends() {
                 self.in_kind(pc)
             } else {
@@ -1090,7 +1109,7 @@ impl State {
                 });
             plans.push(Plan {
                 id: pc.id(),
-                sends: kind.filter(|_| live),
+                sends: kind.filter(|_| live && wanted),
                 plays: live && pc.mode.receives(),
                 keep_apps,
                 keep_out,
@@ -1361,7 +1380,7 @@ impl State {
             "triesLeft": self.pair.tries,
             "secondsLeft": seconds,
             "pairError": self.pair.error,
-            "routerState": if self.settings.away_on { router.state } else { "checking" },
+            "routerState": if !self.settings.away_on { "checking" } else if self.link.is_none() && (self.blocked.key || !self.trouble.is_empty()) { "stopped" } else { router.state },
             "publicAddress": if self.settings.away_on && router.state == "open" && !router.outside.is_empty() { format!("{}:{}", router.outside, self.router_port) } else { String::new() },
             "trouble": self.shown_trouble(),
             "loginTrouble": self.login_trouble,
@@ -1505,10 +1524,10 @@ impl Blocked {
     }
 
     fn text(self) -> String {
-        let what = match (self.key, self.settings || self.pcs) {
-            (true, true) => "so it can't connect, and it won't save changes",
-            (true, false) => "so it can't connect",
-            _ => "so your saved choices or paired PCs don't show, and it won't save changes",
+        let what = match (self.key || self.settings, self.settings || self.pcs) {
+            (true, true) => "so it isn't linking and won't save changes",
+            (true, false) => "so it isn't linking",
+            _ => "so your paired PCs don't show and it won't save changes",
         };
         format!(
             "Lantern Link isn't allowed to open some of its saved files (in the lantern-link folder, inside the .config folder in your home folder), {what} until that's fixed. This usually happens after Lantern Link was run as administrator (with sudo), because the files then belong to the administrator. The files haven't been changed."
@@ -1638,6 +1657,12 @@ impl Engine {
         if blocked.any() {
             settings.first_run = false;
         }
+        // Its saved choices can't be read: share less, never more. Linking
+        // stays off until the file can be read (or it's turned on by hand).
+        if blocked.settings {
+            settings.home_on = false;
+            settings.away_on = false;
+        }
         let saved = opts
             .dir
             .as_ref()
@@ -1677,6 +1702,7 @@ impl Engine {
             last_find: 0,
             pair: Pairing::idle(),
             router: None,
+            closing: Vec::new(),
             ins: HashMap::new(),
             outs: HashMap::new(),
             sound_live: false,
@@ -1896,7 +1922,7 @@ impl Engine {
                             s.restart_without_switched_off();
                         }
                         // Off: the router's opening closes (RouterRun's drop).
-                        s.router = None;
+                        s.drop_router();
                         s.save_settings();
                     }
                     json!(true)
@@ -1987,11 +2013,11 @@ impl Drop for Engine {
         }
         // Close the router's opening (if any), waiting for it since the app
         // is about to end, and Link's port.
-        let router = self.with(|s| {
+        let (router, closing) = self.with(|s| {
             s.link = None;
-            s.router.take()
+            (s.router.take(), std::mem::take(&mut s.closing))
         });
-        if let Some(r) = router {
+        for r in router.into_iter().chain(closing) {
             r.finish();
         }
     }

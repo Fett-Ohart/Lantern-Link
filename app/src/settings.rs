@@ -282,8 +282,8 @@ pub fn load_pcs(path: &Path) -> Vec<SavedPc> {
                 pc_address = addr.to_string();
             }
             // An address this copy can't read (a newer version's, say):
-            // keep the pairing, so the next save doesn't drop it. The PC is
-            // found again when it next says hello.
+            // keep the pairing, so the next save doesn't drop it. This copy
+            // can't reach that PC (it shows as not on); a newer one can.
             Err(_) => {
                 away = said_away.unwrap_or(true);
                 pc_address = address;

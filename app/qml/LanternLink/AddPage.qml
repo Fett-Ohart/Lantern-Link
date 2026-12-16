@@ -24,7 +24,12 @@ Page {
         else addr.forceActiveFocus()
     }
     onStepChanged: {
-        if (!visible) return
+        // Finished while another page showed: the new PC is on Your PCs, so
+        // don't leave "Paired with" here for the next time this page opens.
+        if (!visible) {
+            if (step === "done") Qt.callLater(function() { if (!pg.visible && pg.step === "done") pg.link.cancelPair() })
+            return
+        }
         if (step === "done" || step === "failed") Qt.callLater(function() { if (pg.visible) nextBtn.forceActiveFocus() })
         // After Not now or Cancel, focus goes back to the start of the page
         // unless it is already somewhere that can be seen.
@@ -35,6 +40,29 @@ Page {
     }
     // Leaving the page clears what's done: a finished or failed pairing, the
     // address and its error. A code still being typed keeps running.
+    function syncFound() {
+        var want = pg.link && pg.link.homeOn ? pg.link.found : []
+        var keep = want.map(function (f) { return f.id })
+        for (var i = foundIds.count - 1; i >= 0; i--) if (keep.indexOf(foundIds.get(i).fid) < 0) foundIds.remove(i)
+        for (var j = 0; j < want.length; j++) {
+            var at = -1
+            for (var k = 0; k < foundIds.count; k++) if (foundIds.get(k).fid === want[j].id) { at = k; break }
+            if (at < 0) foundIds.insert(j, { fid: String(want[j].id), fname: String(want[j].name) })
+            else {
+                if (at !== j) foundIds.move(at, j, 1)
+                if (foundIds.get(j).fname !== String(want[j].name)) foundIds.setProperty(j, "fname", String(want[j].name))
+            }
+        }
+    }
+    Connections {
+        target: pg.link
+        ignoreUnknownSignals: true
+        function onFoundChanged() { pg.syncFound() }
+        function onRevisionChanged() { pg.syncFound() }
+        function onHomeOnChanged() { pg.syncFound() }
+    }
+    onLinkChanged: syncFound()
+    Component.onCompleted: syncFound()
     onVisibleChanged: if (!visible) {
         if (link && (step === "done" || step === "failed")) link.cancelPair()
         addr.text = ""; addrError.text = ""
@@ -86,12 +114,17 @@ Page {
                 width: parent.width; tone: "warn"
                 text: "Linking with your PCs at home is off, so Lantern Link isn't looking for them. Turn on \"Link with my PCs at home\" in Your PCs."
             }
+            // Kept in step in place, so a PC appearing, leaving or being
+            // renamed doesn't rebuild every row and lose keyboard focus.
+            ListModel { id: foundIds }
             Repeater {
                 id: foundRep
-                model: pg.link && pg.link.homeOn ? (pg.link.revision, pg.link.found) : []
+                model: foundIds
                 Rectangle {
                     id: foundRow
-                    required property var modelData
+                    required property string fid
+                    required property string fname
+                    readonly property var modelData: ({ id: fid, name: fname })
                     property alias pairButton: pairIt
                     width: parent.width; height: 62; radius: 12; color: pg.t.well
                     Row {

@@ -1464,8 +1464,10 @@ fn files_it_may_not_open_are_never_written_over() {
     }
     let e = engine_in(&dir, Arc::new(Heard::default()));
     let t = snap_trouble(&e);
-    assert!(t.contains("saved choices or paired PCs don't show"), "{t}");
-    assert!(!t.contains("can't connect"), "{t}");
+    assert!(t.contains("isn't linking and won't save changes"), "{t}");
+    // Its saved choices can't be read: linking stays off (share less).
+    assert_eq!(e.snapshot()["homeOn"], json!(false));
+    assert_eq!(e.snapshot()["awayOn"], json!(false));
     // The welcome page isn't shown as if everything were new.
     assert_eq!(e.snapshot()["firstRun"], json!(false));
     e.call("set", &[json!("style"), json!("console")]);
@@ -1481,6 +1483,7 @@ fn files_it_may_not_open_are_never_written_over() {
     assert_eq!(e.snapshot()["style"], json!("ember"));
     assert_eq!(e.snapshot()["name"], json!("Media PC"));
     assert_eq!(load_pcs(&dir.join("pcs.json")), saved);
+    assert_eq!(e.snapshot()["homeOn"], json!(true));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1495,4 +1498,74 @@ fn a_failed_save_says_why() {
     assert!(t.contains("couldn't save your changes"), "{t}");
     assert!(!t.contains("free space") && !t.contains("full"), "{t}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_pc_that_plays_nothing_doesnt_get_this_pcs_microphone_opened() {
+    let (a, b) = two("micnotplayed");
+    pair(&a, &b);
+    a.e.call("cancelPair", &[]);
+    b.e.call("cancelPair", &[]);
+    let id_a = snap(&b)["peers"][0]["id"].as_str().unwrap().to_string();
+    let id_b = snap(&a)["peers"][0]["id"].as_str().unwrap().to_string();
+    a.e.call("setSource", &[json!(id_b), json!("mic")]);
+    wait_for("the microphone to open", 10, || {
+        a.e.with(|s| !s.ins.is_empty())
+    });
+    // Stream PC turns Desk PC off: Desk PC's microphone closes.
+    b.e.call("setMode", &[json!(id_a), json!("off")]);
+    wait_for("the microphone to close", 10, || {
+        a.e.with(|s| s.ins.is_empty())
+    });
+    b.e.call("setMode", &[json!(id_a), json!("both")]);
+    wait_for("the microphone to open again", 10, || {
+        a.e.with(|s| !s.ins.is_empty())
+    });
+}
+
+#[test]
+fn a_renewal_that_finds_another_pc_holding_the_way_in_leaves_it_alone() {
+    let (e, router) = away_with("renewtaken", Default::default(), 47916);
+    e.call("setAway", &[json!(true)]);
+    wait_for("open", 10, || e.snapshot()["routerState"] == "open");
+    // The router restarted and another PC in this home got the port first.
+    {
+        let mut s = router.state.lock().unwrap();
+        s.mappings.clear();
+        s.mappings.push((47916, "192.168.0.42".into(), 3600));
+    }
+    wait_for("taken", 10, || e.snapshot()["routerState"] == "taken");
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(
+        router.state.lock().unwrap().mappings,
+        vec![(47916, "192.168.0.42".to_string(), 3600)]
+    );
+}
+
+#[test]
+fn turning_another_home_off_and_quitting_at_once_still_closes_the_way_in() {
+    let (e, router) = away_with("awayoffquit", Default::default(), 47917);
+    e.call("setAway", &[json!(true)]);
+    wait_for("open", 10, || e.snapshot()["routerState"] == "open");
+    e.call("setAway", &[json!(false)]);
+    drop(e);
+    assert!(router.state.lock().unwrap().mappings.is_empty());
+}
+
+#[test]
+fn another_home_says_why_when_link_cant_start() {
+    let router = lantern_link::upnp::fake::start(Default::default());
+    let hold = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let bind = hold.local_addr().unwrap().to_string();
+    let e = engine_at(
+        &folder("awaynolink"),
+        Arc::new(Heard::default()),
+        RouterLook::At(router.ssdp),
+        47918,
+        &bind,
+    );
+    e.call("set", &[json!("firstRun"), json!(false)]);
+    e.call("setAway", &[json!(true)]);
+    wait_for("stopped", 10, || e.snapshot()["routerState"] == "stopped");
+    assert!(snap_trouble(&e).contains("already using"));
 }

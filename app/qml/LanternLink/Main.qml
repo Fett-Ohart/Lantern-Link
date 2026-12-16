@@ -29,6 +29,9 @@ ApplicationWindow {
     readonly property bool windows: plat === "windows"
     // 0 Your PCs, 1 Add a PC, 2 A PC in another home, 3 Settings
     property int page: 0
+    // With our own title bar the window has no frame: thin strips along its
+    // edges resize it (see the end of this file).
+    readonly property bool resizeEdges: ownBar && visibility !== Window.Maximized && visibility !== Window.FullScreen
     // Keyboard focus never stays on something that has just been hidden (a
     // page that was left, the welcome page, a finished pairing step), so
     // typing never changes something you can't see.
@@ -194,6 +197,9 @@ ApplicationWindow {
             id: area
             objectName: "area"
             anchors.left: rail.right; anchors.right: parent.right; anchors.top: titleBar.bottom; anchors.bottom: parent.bottom
+            // Clear of the strip that resizes the window from its right edge,
+            // so a page's scroll bar can be dragged along its whole width.
+            anchors.rightMargin: window.resizeEdges ? 6 : 0
             readonly property bool welcome: window.link ? window.link.firstRun : false
             WelcomePage { objectName: "page:welcome"; anchors.fill: parent; visible: area.welcome; link: window.link; windows: window.windows; trayWorks: window.trayWorks; onDone: { window.page = (window.link && window.link.pairState === "code") ? 1 : 0; Qt.callLater(window.focusRail) } }
             PcsPage { objectName: "page:0"; anchors.fill: parent; visible: !area.welcome && window.page === 0; link: window.link; windows: window.windows; onRename: { window.page = 3; settingsPage.focusName() } onAddPc: window.page = 1 }
@@ -214,7 +220,7 @@ ApplicationWindow {
             Item {
                 required property var modelData
                 objectName: "resize:" + modelData[0]
-                visible: window.ownBar && window.visibility !== Window.Maximized && window.visibility !== Window.FullScreen
+                visible: window.resizeEdges
                 z: 100
                 x: modelData[1] < 0 ? root.width + modelData[1] : 0
                 y: modelData[2] < 0 ? root.height + modelData[2] : 0

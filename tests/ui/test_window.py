@@ -7,7 +7,7 @@
 import os, re, sys, unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools"))
-from PySide6.QtCore import QMetaObject, QPointF  # noqa: E402
+from PySide6.QtCore import QMetaObject, QPointF, Qt  # noqa: E402
 import shiboken6  # noqa: E402
 from qml_harness import Window, plain, wait  # noqa: E402
 
@@ -91,10 +91,10 @@ class Window_(unittest.TestCase):
         w = self.w
         w.page(2)
         w.call(w.link, "setAway", True)
-        for state, card in (("open", "away:open"), ("refused", "away:refused"), ("taken", "away:refused"), ("shared", "away:shared")):
+        for state, card in (("open", "away:open"), ("refused", "away:refused"), ("taken", "away:refused"), ("shared", "away:shared"), ("stopped", "away:stopped")):
             w.link.setProperty("routerState", state)
             wait(40)
-            for other in ("away:open", "away:refused", "away:shared"):
+            for other in ("away:open", "away:refused", "away:shared", "away:stopped"):
                 self.assertEqual(w.find(other).property("visible"), other == card, (state, other))
 
     def test_another_pc_holding_the_way_in_is_explained(self):
@@ -640,6 +640,41 @@ class Window_(unittest.TestCase):
         w.win.requestActivate(); wait(150)
         it = w.win.activeFocusItem()
         self.assertTrue(it is None or it.isVisible(), it and it.objectName())
+
+    def test_a_pc_found_at_home_keeps_focus_when_the_list_changes(self):
+        w, L = self.w, self.w.link
+        L.setProperty("found", [{"id": "f1", "name": "Living room PC"}, {"id": "f2", "name": "Media PC"}])
+        w.page(1); wait(60)
+        w.find("add:pair:f2").forceActiveFocus(); wait(30)
+        L.setProperty("found", [{"id": "f1", "name": "Living room PC"}, {"id": "f2", "name": "Media PC"},
+                                {"id": "f3", "name": "Laptop"}]); wait(150)
+        self.assertEqual(w.win.activeFocusItem().objectName(), "add:pair:f2")
+        L.setProperty("found", [{"id": "f2", "name": "Desk PC"}, {"id": "f3", "name": "Laptop"}]); wait(150)
+        self.assertEqual(w.win.activeFocusItem().objectName(), "add:pair:f2")
+        self.assertIn("Desk PC", w.find("add:foundname:f2").property("text"))
+
+    def test_a_pairing_finished_on_another_page_isnt_shown_later(self):
+        w, L = self.w, self.w.link
+        L.setProperty("awayOn", True); w.page(2)
+        w.type("away:theirs", "198.51.100.7"); w.click("away:connect"); wait(80)
+        w.page(0)
+        w.call(L, "simOtherTyped", True); wait(150)
+        w.page(1); wait(80)
+        self.assertEqual(L.property("pairState"), "idle")
+        self.assertTrue(w.find("add:pair:f1").isVisible())
+
+    def test_the_scroll_bar_isnt_under_the_resize_edge(self):
+        w = Window(width=760, height=520)
+        try:
+            w.link.setProperty("ownTitleBar", True); wait(100)
+            w.page(3); wait(100)
+            edge = w.find("resize:" + str(Qt.RightEdge.value))
+            self.assertTrue(edge.isVisible())
+            area = w.find("area")
+            right = area.mapToScene(QPointF(area.width(), 0)).x()
+            self.assertLessEqual(right, edge.mapToScene(QPointF(0, 0)).x())
+        finally:
+            w.close()
 
     def test_screen_readers_hear_which_pc_and_which_page(self):
         from PySide6.QtGui import QAccessible
