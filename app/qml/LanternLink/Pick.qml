@@ -15,6 +15,10 @@ ComboBox {
     onModelChanged: Qt.callLater(cb.showChosen)
     onChosenChanged: showChosen()
     function showChosen() { if (currentIndex !== chosen) currentIndex = chosen }
+    // What the list is for; the screen reader hears it with the entry
+    // that's picked.
+    property string label: ""
+    Accessible.name: label + ": " + displayText
     implicitWidth: 260; implicitHeight: 38
     font.family: Theme.font; font.pixelSize: 13
     // Device names, exactly as other apps list them: never in capitals.

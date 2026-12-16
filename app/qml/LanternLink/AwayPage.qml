@@ -60,8 +60,8 @@ Page {
                     font.pixelSize: shown ? 26 : 20; font.weight: shown ? Font.ExtraBold : Font.DemiBold
                     color: shown ? pg.t.accent : pg.t.dim; anchors.verticalCenter: parent.verticalCenter
                 }
-                PillButton { objectName: "away:show"; icon: pg.showAddress ? "eye-off" : "eye"; text: pg.showAddress ? "Hide" : "Show"; anchors.verticalCenter: parent.verticalCenter; onClicked: pg.showAddress = !pg.showAddress }
-                CopyButton { objectName: "away:copy"; what: pg.link ? pg.link.publicAddress : ""; anchors.verticalCenter: parent.verticalCenter }
+                PillButton { objectName: "away:show"; about: "Your home's internet address"; icon: pg.showAddress ? "eye-off" : "eye"; text: pg.showAddress ? "Hide" : "Show"; anchors.verticalCenter: parent.verticalCenter; onClicked: pg.showAddress = !pg.showAddress }
+                CopyButton { objectName: "away:copy"; about: "Your home's internet address"; what: pg.link ? pg.link.publicAddress : ""; anchors.verticalCenter: parent.verticalCenter }
             }
             Note { width: parent.width; text: "Send it only to people you trust. They type it into Lantern Link on their PC. Their screen then shows a code, and this PC asks you to type it." }
         }

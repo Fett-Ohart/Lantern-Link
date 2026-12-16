@@ -33,6 +33,12 @@ const LEASE_S: u32 = 3600;
 const RENEW: Duration = Duration::from_secs(600);
 #[cfg(test)]
 const RENEW: Duration = Duration::from_secs(2);
+/// After a renewal failed, ask again this soon (a network that is still
+/// coming back after sleep).
+#[cfg(not(test))]
+const RETRY: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const RETRY: Duration = Duration::from_secs(1);
 /// After the router couldn't be found or said no, ask again this often (a
 /// PC that started before its network was up, or a router that restarted).
 const ASK_AGAIN: Duration = Duration::from_secs(60);
@@ -218,9 +224,10 @@ fn ask(
         let mut last_ask: Option<SystemTime> = None;
         let mut moved = false;
         // Renewals that failed in a row.
-        let mut failed = 0;
+        let mut failed = 0u32;
         while !stop.load(Ordering::Relaxed) {
-            let due = last_ask.is_none_or(|t| t.elapsed().map_or(true, |e| e >= RENEW));
+            let every = if failed > 0 { RETRY } else { RENEW };
+            let due = last_ask.is_none_or(|t| t.elapsed().map_or(true, |e| e >= every));
             if due {
                 let mut no_answer = false;
                 if opened {
@@ -259,15 +266,18 @@ fn ask(
                         set(RouterInfo::new("refused"));
                         break;
                     }
-                    // No router answers and the old one can't be reached:
-                    // this PC is on another network (a hotspot, a café), so
-                    // the old address no longer reaches it. Several failed
-                    // renewals in a row mean the opening ran out too.
-                    Err(_) if no_answer || failed >= 2 => {
+                    // No router answers and the old one can't be reached,
+                    // twice in a row: this PC is on another network (a
+                    // hotspot, a café), so the old address no longer reaches
+                    // it. Once may be Wi-Fi still coming back after sleep.
+                    // Several failed renewals in a row mean the opening ran
+                    // out too.
+                    Err(_) if (no_answer && failed >= 1) || failed >= 3 => {
                         moved = true;
                         break;
                     }
-                    // One failed renewal leaves the old opening (it lasts an hour).
+                    // A failed renewal leaves the old opening (it lasts an
+                    // hour); ask again soon.
                     Err(_) => failed += 1,
                 }
             }
@@ -361,6 +371,32 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    #[test]
+    fn a_short_drop_at_a_renewal_keeps_the_way_in_open() {
+        // Waking from sleep: the renewal is due at once and Wi-Fi isn't back
+        // yet, for one try.
+        let alive = Arc::new(AtomicBool::new(true));
+        let at = router_behind_a_switch(alive.clone());
+        let run = RouterRun::start(RouterLook::At(at), 47978);
+        assert_eq!(wait_until(&run, 10, |i| i.state == "open").state, "open");
+        let t0 = Instant::now();
+        let mut left = None;
+        while t0.elapsed() < Duration::from_secs(10) {
+            let e = t0.elapsed();
+            alive.store(
+                !(Duration::from_millis(1000)..Duration::from_millis(5800)).contains(&e),
+                Ordering::SeqCst,
+            );
+            let i = run.info();
+            if i.state != "open" && left.is_none() {
+                left = Some((i, e));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(left, None);
+        run.finish();
     }
 
     #[test]

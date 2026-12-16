@@ -71,12 +71,12 @@ shows up through the properties. `revision` goes up whenever `peers` or
 | `lanternAudioRunning` | bool | Lantern Audio is running here, so "A Lantern Audio mix" can be offered (Linux only) |
 | `firstRun` | bool | show the Welcome page |
 | `style` | string | the saved look: `midnight`, `ember`, `daylight` or `console` |
-| `metering` | bool | set by the window: false while hidden or minimized, so meters stop |
+| `metering` | bool | set by the window: true only while Your PCs is on screen and a paired PC is online, not paused and not set to Off. False while hidden, minimized or on another page, so meters stop. |
 | `revision`, `levelTick` | int | change counters for redraws |
 | `peers` | list | paired PCs: `{id, name, online, paused, mode, source, mic, mix, output, delayMs, away, locked}`; `away` is true for a PC in another home (its sound is always locked); `locked` (optional) is whether its sound is locked right now, which needs both PCs to turn the lock off before it's false. Without it the card goes by `lockOn`. |
 | `found` | list | unpaired PCs at home running Lantern Link: `{id, name}` |
 | `mics`, `outputs` | list of strings | microphones to send, outputs to play on |
-| `pairState` | string | `idle`, `showing` (this PC started pairing with Pair or Connect: show `shownCode` for the other PC to type), `code` (another PC asked to pair: type the code it shows; the window opens Add a PC and comes up from the tray or a minimized state), `done`, `failed`. This is the way round the Link core pairs: the PC that starts shows the code. Only one pairing runs at a time: a second request is refused while one is `showing` or `code`, and none is taken while the welcome page is up. |
+| `pairState` | string | `idle`, `showing` (this PC started pairing with Pair or Connect: show `shownCode` for the other PC to type), `code` (another PC asked to pair: type the code it shows; the window opens Add a PC and comes up from the tray, a minimized state or behind other windows), `done`, `failed`. This is the way round the Link core pairs: the PC that starts shows the code. Only one pairing runs at a time: a second request is refused while one is `showing` or `code`, and none is taken while the welcome page is up. |
 | `shownCode` | string | the six digits to show while `showing`; "" while the other PC is still being reached, and the window says so |
 | `pairWith` | string | the PC being paired, for the page title |
 | `triesLeft`, `secondsLeft` | int | 3 tries, 300 seconds |

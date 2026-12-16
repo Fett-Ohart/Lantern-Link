@@ -19,7 +19,7 @@ QtObject {
     property bool lanternAudioRunning: true     // shows "A Lantern Audio mix" as a source (Linux)
     property bool firstRun: false
     property string style: "midnight"           // the saved look
-    property bool metering: true                // the window sets this off when hidden, so nothing runs
+    property bool metering: true                // the window sets this off unless Your PCs is showing a PC sound can move with
 
     // ---- Paired PCs ------------------------------------------------------
     // mode: "send" | "receive" | "both" | "off"

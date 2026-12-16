@@ -53,10 +53,14 @@ const REACH_US: u64 = 20_000_000;
 const HELLO_EVERY_US: u64 = 1_000_000;
 /// How often the sound devices are listed again.
 const LIST_EVERY_US: u64 = 3_000_000;
-/// How long to wait before listing again when the sound system didn't answer.
 /// How often a file that couldn't be saved is tried again.
 const SAVE_AGAIN_US: u64 = 5_000_000;
+/// How long to wait before listing again when the sound system didn't
+/// answer several times in a row (not running at all).
 const LIST_AGAIN_AFTER_FAIL_US: u64 = 30_000_000;
+/// Failed lists in a row that are tried again soon: at login, or while the
+/// sound system restarts, it answers a few seconds later.
+const LIST_QUICK_TRIES: u32 = 5;
 /// Wait before opening a sound device again after it failed.
 const RETRY_US: u64 = 3_000_000;
 /// The most 5 ms blocks read from one device per round (half a second).
@@ -90,6 +94,10 @@ enum Step {
         addr: Option<SocketAddr>,
         lookup: Option<Receiver<Result<SocketAddr, String>>>,
         last_hello: u64,
+        /// The PCs Link knew before: a new one that answers may be the PC
+        /// at that address, answering from its other address (Wi-Fi and
+        /// a cable both on).
+        before: Vec<LinkId>,
     },
     /// This PC started: it shows the code for the other PC to type.
     Showing(LinkId),
@@ -190,6 +198,8 @@ struct State {
     /// The sound system answered the last time devices were listed (the
     /// library can be there with no PipeWire running).
     list_answered: bool,
+    /// Device lists that failed in a row.
+    list_fails: u32,
     /// Asks the device-list thread for a list, and its answers.
     list_ask: Option<std::sync::mpsc::Sender<()>>,
     list_answers: Option<Receiver<Option<Devices>>>,
@@ -198,6 +208,8 @@ struct State {
     login_trouble: String,
     /// The last save failed (a full or read-only home folder).
     unsaved_settings: bool,
+    /// The settings folder may not be opened by this account.
+    folder_blocked: bool,
     unsaved_pcs: bool,
     last_save_try: u64,
     /// Test helper: pretend time has moved on by this much.
@@ -347,7 +359,7 @@ impl State {
                     .is_some_and(|b| b.kind() == std::io::ErrorKind::AddrInUse);
                 let _ = e;
                 self.trouble = if taken {
-                    "Link's network port is already in use. Is Lantern Link already open, or is Lantern Audio's Link test on?".into()
+                    "Link's network port is already in use. Is Lantern Link already open, maybe for another person signed in on this PC, or is Lantern Audio's Link test on?".into()
                 } else {
                     "Lantern Link couldn't start its network connection. It will keep trying."
                         .into()
@@ -381,7 +393,10 @@ impl State {
     }
 
     fn ensure_router(&mut self) {
-        if self.settings.away_on && !self.settings.first_run {
+        // Only once Link has its port: a copy that couldn't take it (another
+        // person signed in on this PC runs Lantern Link too) mustn't open the
+        // router for it, or close the other copy's opening when it quits.
+        if self.settings.away_on && !self.settings.first_run && self.link.is_some() {
             if self.router.is_none() {
                 self.router = Some(RouterRun::start(self.router_look, self.router_port));
             }
@@ -523,11 +538,17 @@ impl State {
         {
             return "That's an address at home. Use Add a PC for PCs at home.".into();
         }
+        let before = self
+            .link
+            .as_ref()
+            .map(|l| l.peers().into_iter().map(|p| p.id).collect())
+            .unwrap_or_default();
         self.begin(
             Step::Reaching {
                 addr,
                 lookup,
                 last_hello: 0,
+                before,
             },
             away,
             "",
@@ -621,10 +642,13 @@ impl State {
             }
             _ => {}
         }
-        let (target, last_hello) = match &self.pair.step {
+        let (target, last_hello, before) = match &self.pair.step {
             Step::Reaching {
-                addr, last_hello, ..
-            } => (*addr, *last_hello),
+                addr,
+                last_hello,
+                before,
+                ..
+            } => (*addr, *last_hello, before.clone()),
             _ => return,
         };
         let Some(target) = target else {
@@ -658,7 +682,22 @@ impl State {
                 away.then(|| fresh.iter().position(|(_, a)| same_place(*a, target)))
                     .flatten()
             };
-            exact.or_else(near).map(|i| fresh[i].0.clone())
+            // At home: the one PC that showed up since, answering from
+            // another address of the same PC.
+            let new_one = || {
+                let mut new = fresh
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (p, _))| !before.contains(&p.id) && p.state != PeerState::Paired);
+                match (new.next(), new.next()) {
+                    (Some((i, _)), None) if !away => Some(i),
+                    _ => None,
+                }
+            };
+            exact
+                .or_else(near)
+                .or_else(new_one)
+                .map(|i| fresh[i].0.clone())
         });
         if let Some(p) = hit {
             if p.state == PeerState::Paired || self.saved.iter().any(|s| s.id() == p.id) {
@@ -896,7 +935,9 @@ impl State {
 
     /// The one problem Your PCs shows, most important first.
     fn shown_trouble(&self) -> String {
-        if !self.trouble.is_empty() {
+        if self.folder_blocked {
+            FOLDER_BLOCKED.into()
+        } else if !self.trouble.is_empty() {
             self.trouble.clone()
         } else if self.save_failed() {
             "Lantern Link couldn't save your changes, so they'll be lost when it closes. Check that your home folder has free space.".into()
@@ -917,11 +958,16 @@ impl State {
                 Some(d) => {
                     self.devices = d;
                     self.devices_known = true;
+                    self.list_fails = 0;
                 }
-                // No answer (no PipeWire running, say): ask less often, so
-                // the log doesn't fill up.
+                // No answer (no PipeWire running, say): after a few quick
+                // tries, ask less often, so the log doesn't fill up.
                 None => {
-                    self.last_list = self.now().max(1) + LIST_AGAIN_AFTER_FAIL_US - LIST_EVERY_US
+                    self.list_fails = self.list_fails.saturating_add(1);
+                    if self.list_fails > LIST_QUICK_TRIES {
+                        self.last_list =
+                            self.now().max(1) + LIST_AGAIN_AFTER_FAIL_US - LIST_EVERY_US
+                    }
                 }
             }
         }
@@ -1348,6 +1394,19 @@ fn address_fits(away: bool, address: &str) -> bool {
                 .is_ok_and(|a| lantern_link::net::allowed(a.ip())))
 }
 
+const FOLDER_BLOCKED: &str = "Lantern Link isn't allowed to open its settings folder (lantern-link in the .config folder in your home folder), so it can't connect or save changes. This usually happens after Lantern Link was run as administrator (with sudo), because the folder then belongs to the administrator.";
+
+/// Whether the settings folder, or a file in it, is there but may not be
+/// opened by this account.
+fn folder_blocked(dir: &std::path::Path) -> bool {
+    let denied =
+        |r: std::io::Result<()>| r.is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+    denied(std::fs::read_dir(dir).map(|_| ()))
+        || ["settings.json", "pcs.json", "link-key"]
+            .iter()
+            .any(|f| denied(std::fs::File::open(dir.join(f)).map(|_| ())))
+}
+
 /// The same PC: the same address, or (over the internet, where a router
 /// may change the port) the same IP address.
 fn same_place(a: SocketAddr, b: SocketAddr) -> bool {
@@ -1443,11 +1502,18 @@ fn arg_index(args: &[Value], i: usize) -> Option<usize> {
 
 impl Engine {
     pub fn start(opts: Options) -> Engine {
-        let settings = opts
+        let mut settings = opts
             .dir
             .as_ref()
             .map(|d| Settings::load(&d.join("settings.json")))
             .unwrap_or_default();
+        // A settings folder this account may not open (made by running
+        // Lantern Link with sudo once): say so, and don't show the welcome
+        // page as if everything had been reset.
+        let folder_blocked = opts.dir.as_ref().is_some_and(|d| folder_blocked(d));
+        if folder_blocked {
+            settings.first_run = false;
+        }
         let saved = opts
             .dir
             .as_ref()
@@ -1497,11 +1563,13 @@ impl Engine {
             devices_known: false,
             last_list: 0,
             list_answered: true,
+            list_fails: 0,
             list_ask: Some(ask_tx),
             list_answers: Some(answer_rx),
             list_pending: false,
             login_trouble: String::new(),
             unsaved_settings: false,
+            folder_blocked,
             unsaved_pcs: false,
             last_save_try: 0,
             skew_us: 0,

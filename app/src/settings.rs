@@ -273,15 +273,23 @@ pub fn load_pcs(path: &Path) -> Vec<SavedPc> {
             &addr.to_string(),
             away,
         );
-        pc.mode = it["mode"]
-            .as_str()
-            .and_then(Mode::from_key)
-            .unwrap_or(Mode::Both);
-        pc.source = it["source"]
-            .as_str()
-            .filter(|s| SOURCES.contains(s))
-            .unwrap_or("all")
-            .into();
+        // A choice a newer version saved, which this one doesn't know, falls
+        // back to sharing less, never more: no sound, or no sound sent.
+        pc.mode = match it["mode"].as_str() {
+            None => Mode::Both,
+            Some(k) => Mode::from_key(k).unwrap_or(Mode::Off),
+        };
+        match it["source"].as_str() {
+            Some(s) if SOURCES.contains(&s) => pc.source = s.into(),
+            Some(_) => {
+                pc.mode = match pc.mode {
+                    Mode::Both => Mode::Receive,
+                    Mode::Send => Mode::Off,
+                    m => m,
+                }
+            }
+            None => {}
+        }
         pc.mix = it["mix"]
             .as_str()
             .filter(|s| MIXES.contains(s))
@@ -395,7 +403,7 @@ mod tests {
     fn saved_pcs_round_trip_and_bad_entries_are_skipped() {
         let d = std::env::temp_dir().join(format!("ll-pcs-{}", std::process::id()));
         let p = d.join("pcs.json");
-        let mut a = SavedPc::new([7; KEY_LEN], "Stream PC", "192.168.4.2:47800", false);
+        let mut a = SavedPc::new([7; KEY_LEN], "Stream PC", "192.168.0.42:47800", false);
         a.mode = Mode::Send;
         a.source = "mic".into();
         a.mic = "USB microphone".into();
@@ -424,6 +432,43 @@ mod tests {
         let mut moved = SavedPc::new([1; KEY_LEN], "", "203.0.113.24:47800", true);
         moved.mode = Mode::Both;
         assert_eq!(load_pcs(&p), vec![moved, a]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn choices_a_newer_version_saved_share_less_not_more() {
+        let d = std::env::temp_dir().join(format!("ll-newer-{}", std::process::id()));
+        let p = d.join("pcs.json");
+        std::fs::create_dir_all(&d).unwrap();
+        let entry = |n: u8, extra: &str| {
+            format!(
+                r#"{{"key":"{}","address":"192.168.0.42:47800"{extra}}}"#,
+                hex(&[n; KEY_LEN])
+            )
+        };
+        std::fs::write(
+            &p,
+            format!(
+                "[{},{},{},{},{}]",
+                entry(1, r#","mode":"broadcast""#),
+                entry(2, r#","source":"game""#),
+                entry(3, r#","mode":"send","source":"game""#),
+                entry(4, r#","mode":"receive","source":"game""#),
+                entry(5, "")
+            ),
+        )
+        .unwrap();
+        let modes: Vec<Mode> = load_pcs(&p).iter().map(|p| p.mode).collect();
+        assert_eq!(
+            modes,
+            [
+                Mode::Off,
+                Mode::Receive,
+                Mode::Off,
+                Mode::Receive,
+                Mode::Both
+            ]
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 }

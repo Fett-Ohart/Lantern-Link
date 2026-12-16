@@ -69,7 +69,7 @@ ApplicationWindow {
         // A name half typed in Settings stays there, unsaved, to finish later.
         if (page === 3) settingsPage.holdName = true
         page = 1
-        if (!visible || visibility === Window.Minimized) showFromTray()
+        if (!inFront) showFromTray()
         Qt.callLater(addPage.focusIncoming)
     }
     // The saved look.
@@ -107,17 +107,21 @@ ApplicationWindow {
         else if (v === Window.Windowed) wasMaximized = false
     }
     function showFromTray() { if (wasMaximized) window.showMaximized(); else window.showNormal(); window.raise(); window.requestActivate() }
-    function toggleFromTray() { if (window.visible && window.visibility !== Window.Minimized) hideToTray(); else showFromTray() }
+    // Shown and in front. Wayland never says a window is minimized, so a
+    // window that isn't the active one counts as not shown: the tray brings
+    // it up instead of hiding it.
+    readonly property bool inFront: window.visible && window.visibility !== Window.Minimized && window.active
+    function toggleFromTray() { if (inFront) hideToTray(); else showFromTray() }
     function quitApp() { quitting = true; Qt.quit() }
     function minimizeButton() { if (link.minimizeToTray && trayWorks) hideToTray(); else window.showMinimized() }
     function maximizeButton() { if (visibility === Window.Maximized) window.showNormal(); else window.showMaximized() }
     onClosing: (close) => { if (!quitting && link.closeToTray && trayWorks) { close.accepted = false; hideToTray() } }
     // Meters only move while they can be seen: Your PCs on screen, with a
-    // PC online.
+    // PC online that sound can move with (not paused or set to Off).
     Binding {
         target: window.link; property: "metering"
         value: window.visible && window.visibility !== Window.Minimized && window.page === 0
-               && window.link.peers.some(function (p) { return p.online === true })
+               && window.link.peers.some(function (p) { return p.online === true && p.paused !== true && p.mode !== "off" })
     }
 
     Item {
@@ -159,6 +163,7 @@ ApplicationWindow {
                         border.width: (on && window.t.metal) || activeFocus ? 1 : 0
                         activeFocusOnTab: true
                         Accessible.role: Accessible.PageTab; Accessible.name: modelData[1]
+                        Accessible.selectable: true; Accessible.selected: navItem.on
                         Keys.onPressed: (e) => { if (e.key === Qt.Key_Space || e.key === Qt.Key_Return || e.key === Qt.Key_Enter) { window.page = navItem.modelData[2]; e.accepted = true } }
                         Accessible.onPressAction: window.page = navItem.modelData[2]
                         FocusRing { }

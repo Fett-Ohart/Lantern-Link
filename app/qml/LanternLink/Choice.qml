@@ -3,6 +3,7 @@
 // A row of pill buttons where one is picked, like "Sends to it / Both / Off".
 // options: [[value, label], ...]
 import QtQuick
+import QtQuick.Window
 import LanternLink
 
 Flow {
@@ -10,6 +11,8 @@ Flow {
     property var options: []
     property string value: ""
     property string name: ""
+    // Read out after each pill's name, to say what it's for (which PC).
+    property string about: ""
     // Never wider than this; narrower when the pills fit in less.
     property real maxWidth: 10000
     signal picked(string value)
@@ -23,11 +26,19 @@ Flow {
     width: Math.min(maxWidth, naturalWidth)
     // The pill that had keyboard focus. A new list of options (Lantern Audio
     // starting or stopping) makes new pills: focus goes to the same one.
+    // Kept while another window is in front (the pill keeps its focus
+    // there), cleared when focus moves elsewhere in this window or the pill
+    // is gone for good.
     property string held: ""
     function checkHeld() {
-        for (var i = 0; i < pills.count; i++) { var it = pills.itemAt(i); if (it === null) continue; if (it.activeFocus) return }
+        for (var i = 0; i < pills.count; i++) {
+            var it = pills.itemAt(i)
+            if (it === null) continue
+            if (it.activeFocus || (it.focus && !ch.Window.active)) return
+        }
         held = ""
     }
+    onOptionsChanged: Qt.callLater(ch.checkHeld)
     Repeater {
         id: pills
         model: ch.options
@@ -44,6 +55,7 @@ Flow {
             onActiveFocusChanged: { if (activeFocus) ch.held = modelData[0]; else Qt.callLater(ch.checkHeld) }
             Accessible.role: Accessible.RadioButton
             Accessible.name: modelData[1]
+            Accessible.description: ch.about
             Accessible.checked: on
             Accessible.onPressAction: ch.picked(pillItem.modelData[0])
             FocusRing { }

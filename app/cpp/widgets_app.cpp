@@ -10,12 +10,32 @@
 #include <QtGui/QSessionManager>
 #include <QtCore/QString>
 #include <QtQml/QQmlApplicationEngine>
+#include <QtCore/QSocketNotifier>
+
+#include <csignal>
+#include <fcntl.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 namespace {
 // QApplication keeps a reference to argc and argv for its whole life.
 int g_argc = 1;
 char g_name[] = "lantern-link";
 char* g_argv[] = { g_name, nullptr };
+
+// The system ending the app (log out, shut down, SteamOS switching to Game
+// Mode) sends SIGTERM. The handler only writes a byte; the event loop then
+// ends normally, so Link closes properly and the router's way in is closed.
+int g_signal_fds[2] = { -1, -1 };
+
+void on_signal(int)
+{
+    const char one = 1;
+    if (g_signal_fds[0] >= 0) {
+        ssize_t n = ::write(g_signal_fds[0], &one, 1);
+        (void)n;
+    }
+}
 }
 
 extern "C" {
@@ -34,6 +54,21 @@ void* lantern_link_app_new(const char* name_utf8)
     QObject::connect(app, &QGuiApplication::commitDataRequest, app, [](QSessionManager& m) {
         m.setRestartHint(QSessionManager::RestartNever);
     });
+    if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, g_signal_fds) == 0) {
+        auto* n = new QSocketNotifier(g_signal_fds[1], QSocketNotifier::Read, app);
+        QObject::connect(n, &QSocketNotifier::activated, app, [] {
+            char buf[16];
+            while (::read(g_signal_fds[1], buf, sizeof buf) > 0) { }
+            QCoreApplication::exit(0);
+        });
+        struct sigaction sa {};
+        sa.sa_handler = on_signal;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = SA_RESTART;
+        ::sigaction(SIGTERM, &sa, nullptr);
+        ::sigaction(SIGINT, &sa, nullptr);
+        ::sigaction(SIGHUP, &sa, nullptr);
+    }
     return app;
 }
 

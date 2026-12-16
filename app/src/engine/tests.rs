@@ -719,6 +719,7 @@ fn bad_commands_are_refused() {
 #[test]
 fn a_taken_port_is_explained() {
     let taken = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let router = lantern_link::upnp::fake::start(Default::default());
     let dir = folder("taken");
     let key = dir.join("link-key");
     let e = Engine::start(Options {
@@ -731,14 +732,19 @@ fn a_taken_port_is_explained() {
                 .map_err(|e| e.to_string())
         }),
         sound: pretend_sound(Arc::new(Heard::default())),
-        router: RouterLook::Off,
-        router_port: 0,
+        router: RouterLook::At(router.ssdp),
+        router_port: 47979,
         plat: "linux",
     });
     e.call("set", &[json!("firstRun"), json!(false)]);
+    e.call("setAway", &[json!(true)]);
     wait_for("the trouble to be shown", 5, || {
         snap_trouble(&e).contains("already in use")
     });
+    // The router isn't asked to open anything for a copy without its port.
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(router.state.lock().unwrap().mappings.is_empty());
+    assert!(router.state.lock().unwrap().questions.is_empty());
 }
 
 fn snap_trouble(e: &Engine) -> String {
@@ -899,6 +905,15 @@ fn no_answer_from_the_sound_system_shows_and_is_asked_less() {
             .unwrap()
             .contains("PipeWire found but not answering or not handling sound")
     );
+    // A few quick tries first (the sound system may be starting), then
+    // less often.
+    for _ in 0..5 {
+        std::thread::sleep(Duration::from_millis(100));
+        let n = lists.load(Ordering::Relaxed);
+        e.skip(3_000_000);
+        wait_for("asked again soon", 5, || lists.load(Ordering::Relaxed) > n);
+    }
+    std::thread::sleep(Duration::from_millis(200));
     let first = lists.load(Ordering::Relaxed);
     e.skip(4_000_000);
     std::thread::sleep(Duration::from_millis(200));
@@ -1217,4 +1232,82 @@ fn a_paired_pc_asked_to_pair_again_keeps_its_sound() {
         a.heard.played.load(Ordering::Relaxed) > before,
         "sound keeps playing after Not now"
     );
+}
+
+#[test]
+fn a_typed_address_reaches_a_pc_that_answers_from_its_other_address() {
+    // Media PC listens on every address (like the real app) and is typed by
+    // one of its addresses; it answers from the address the system picks
+    // for the way back (a docked PC with Wi-Fi and a cable).
+    let a = pc("multi-a", "Desk PC");
+    let dir = folder("multi-b");
+    let key = dir.join("link-key");
+    let free = std::net::UdpSocket::bind("0.0.0.0:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let b = Engine::start(Options {
+        bind: format!("0.0.0.0:{free}"),
+        find_at: Vec::new(),
+        dir: Some(dir.clone()),
+        make_lock: Box::new(move || {
+            lantern_lock::key_file::load_or_make(&key)
+                .map(|l| Box::new(l) as Box<dyn Lock>)
+                .map_err(|e| e.to_string())
+        }),
+        sound: pretend_sound(Arc::new(Heard::default())),
+        router: RouterLook::Off,
+        router_port: 0,
+        plat: "linux",
+    });
+    b.call("rename", &[json!("Media PC")]);
+    b.call("set", &[json!("firstRun"), json!(false)]);
+    std::thread::sleep(Duration::from_millis(300));
+    addr(&a);
+    assert_eq!(
+        a.e.call(
+            "connectTo",
+            &[json!(format!("127.0.0.2:{free}")), json!(false)]
+        ),
+        json!("")
+    );
+    wait_for("the code", 10, || snap(&a)["shownCode"] != "");
+    assert_eq!(snap(&a)["pairWith"], "Media PC");
+}
+
+#[test]
+fn a_sound_system_that_answers_a_moment_late_is_found_soon() {
+    // At login PipeWire may not be up for the first list.
+    let dir = folder("late-list");
+    let mut sound = pretend_sound(Arc::new(Heard::default()));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let c2 = calls.clone();
+    let mut real = std::mem::replace(&mut sound.list, Box::new(|| None));
+    sound.list = Box::new(move || {
+        if c2.fetch_add(1, Ordering::SeqCst) == 0 {
+            None
+        } else {
+            real()
+        }
+    });
+    let key = dir.join("link-key");
+    let e = Engine::start(Options {
+        bind: "127.0.0.1:0".into(),
+        find_at: Vec::new(),
+        dir: Some(dir.clone()),
+        make_lock: Box::new(move || {
+            lantern_lock::key_file::load_or_make(&key)
+                .map(|l| Box::new(l) as Box<dyn Lock>)
+                .map_err(|e| e.to_string())
+        }),
+        sound,
+        router: RouterLook::Off,
+        router_port: 0,
+        plat: "linux",
+    });
+    e.call("set", &[json!("firstRun"), json!(false)]);
+    // Asked again within seconds, not half a minute later.
+    wait_for("a second list", 10, || calls.load(Ordering::SeqCst) >= 2);
+    wait_for("the sound system", 3, || e.snapshot()["soundWorks"] == true);
 }

@@ -577,6 +577,43 @@ class Window_(unittest.TestCase):
         w.link.setProperty("lanternAudioRunning", running); wait(150)
         self.assertEqual(w.win.activeFocusItem().objectName(), "choice:source:p1:mic")
 
+    def test_a_pill_that_went_away_doesnt_take_focus_later(self):
+        w = self.w
+        w.link.setProperty("lanternAudioRunning", True); wait(150)
+        w.find("choice:source:p1:lantern").forceActiveFocus(); wait(40)
+        w.link.setProperty("lanternAudioRunning", False); wait(150)
+        w.page(3)
+        w.find("settings:name").forceActiveFocus(); wait(40)
+        w.link.setProperty("lanternAudioRunning", True); wait(150)
+        self.assertEqual(w.win.activeFocusItem().objectName(), "settings:name")
+
+    def test_focus_is_kept_while_another_window_is_in_front(self):
+        from PySide6.QtGui import QWindow
+        w = self.w
+        w.find("choice:source:p1:mic").forceActiveFocus(); wait(40)
+        other = QWindow(); other.show(); other.requestActivate(); wait(150)
+        try:
+            if w.win.isActive():
+                self.skipTest("this platform can't put another window in front")
+            running = w.link.property("lanternAudioRunning")
+            w.link.setProperty("lanternAudioRunning", not running); wait(150)
+        finally:
+            other.close()
+        w.win.requestActivate(); wait(150)
+        self.assertEqual(w.win.activeFocusItem().objectName(), "choice:source:p1:mic")
+
+    def test_screen_readers_hear_which_pc_and_which_page(self):
+        from PySide6.QtGui import QAccessible
+        w = self.w
+        def acc(name):
+            return QAccessible.queryAccessibleInterface(w.find(name))
+        for name in ("peer:p1:pause", "peer:p1:remove", "choice:mode:p1:both"):
+            self.assertIn("Stream PC", acc(name).text(QAccessible.Description), name)
+        w.call(w.link, "setSource", "p1", "mic"); wait(80)
+        mic = acc("mic:p1")
+        self.assertTrue(mic.text(QAccessible.Name).startswith("Microphone: "))
+        self.assertGreater(len(mic.text(QAccessible.Name)), len("Microphone: "))
+
     def test_text_is_measured_in_the_apps_own_font(self):
         # Measured before Manrope loaded, short texts were cut off or
         # wrapped on PCs whose own font is narrower.
@@ -593,6 +630,33 @@ class Window_(unittest.TestCase):
             self.assertFalse(w.link.property("metering"), page)
         w.page(0)
         self.assertTrue(w.link.property("metering"))
+        # Stream PC is the only one online: paused, or set to Off, nothing moves.
+        w.call(w.link, "setPaused", "p1", True); wait(40)
+        self.assertFalse(w.link.property("metering"))
+        w.call(w.link, "setPaused", "p1", False); wait(40)
+        w.call(w.link, "setMode", "p1", "off"); wait(40)
+        self.assertFalse(w.link.property("metering"))
+        w.call(w.link, "setMode", "p1", "both"); wait(40)
+        self.assertTrue(w.link.property("metering"))
+
+    def test_the_tray_brings_up_a_window_behind_others_instead_of_hiding_it(self):
+        from PySide6.QtGui import QWindow
+        w = self.w
+        w.win.setProperty("pretendTray", True)
+        other = QWindow(); other.show(); other.requestActivate(); wait(150)
+        try:
+            if w.win.isActive():
+                self.skipTest("this platform can't put another window in front")
+            w.call(w.win, "toggleFromTray"); wait(150)
+            self.assertTrue(w.win.isVisible())
+        finally:
+            other.close()
+        w.win.requestActivate(); wait(150)
+        self.assertTrue(w.win.isActive())
+        w.call(w.win, "toggleFromTray"); wait(150)
+        self.assertFalse(w.win.isVisible())
+        w.call(w.win, "toggleFromTray"); wait(150)
+        self.assertTrue(w.win.isVisible())
 
     def test_focus_leaves_controls_hidden_from_outside(self):
         w = self.w

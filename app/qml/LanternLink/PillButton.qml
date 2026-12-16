@@ -10,6 +10,8 @@ Rectangle {
     property string text: ""
     property string icon: ""
     property bool primary: false
+    // Read out after the name, to say what the button is for (which PC).
+    property string about: ""
     signal clicked()
     readonly property var t: Theme.c
     width: label.width + 32 + (icon ? 24 : 0); height: 36; radius: Math.min(t.radius, 18)
@@ -19,6 +21,7 @@ Rectangle {
     activeFocusOnTab: true
     Accessible.role: Accessible.Button
     Accessible.name: text
+    Accessible.description: about
     Accessible.onPressAction: if (b.enabled) b.clicked()
     opacity: enabled ? 1 : 0.5
     FocusRing { }

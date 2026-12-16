@@ -34,7 +34,7 @@ Platform.SystemTrayIcon {
     menu: Platform.Menu {
         Platform.MenuItem { text: tray.status.replace(/&/g, "&&"); enabled: false }   // a lone & would vanish from a menu
         Platform.MenuSeparator {}
-        Platform.MenuItem { text: tray.win && tray.win.visible && tray.win.visibility !== Window.Minimized ? "Hide Lantern Link" : "Show Lantern Link"; onTriggered: tray.win.toggleFromTray() }
+        Platform.MenuItem { text: tray.win && tray.win.inFront ? "Hide Lantern Link" : "Show Lantern Link"; onTriggered: tray.win.toggleFromTray() }
         Platform.MenuItem { text: "Pause all sound"; enabled: tray.link ? tray.link.peers.length > 0 : false; checkable: true; checked: tray.win ? tray.win.allPaused : false; onTriggered: tray.win.pauseAll(!tray.win.allPaused) }
         Platform.MenuItem { text: "Settings"; onTriggered: { tray.win.page = 3; tray.win.showFromTray() } }
         Platform.MenuSeparator {}

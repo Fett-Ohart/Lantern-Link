@@ -88,6 +88,7 @@ Card {
             Txt { width: pc.labelW; text: "This PC"; color: pc.t.dim; anchors.verticalCenter: parent.verticalCenter }
             Choice {
                 name: "mode:" + pc.pid
+                about: Theme.pcName(pc.peer.name)
                 maxWidth: pc.width - pc.labelW - 80
                 options: [["send", "Sends to it"], ["receive", "Receives from it"], ["both", "Both"], ["off", "Off"]]
                 value: pc.peer.mode || "off"
@@ -105,6 +106,7 @@ Card {
                 Txt { width: pc.labelW; text: "Send"; color: pc.t.dim; anchors.verticalCenter: parent.verticalCenter }
                 Choice {
                     name: "source:" + pc.pid
+                    about: Theme.pcName(pc.peer.name)
                     maxWidth: pc.width - pc.labelW - 80
                     options: [["all", "Everything you hear"]]
                              .concat(pc.appsOffered ? [["apps", "Apps you choose"]] : [])
@@ -125,7 +127,7 @@ Card {
             }
             Pick {
                 visible: pc.source === "mic"; x: pc.labelW + 8
-                objectName: "mic:" + pc.pid; Accessible.name: "Microphone"
+                objectName: "mic:" + pc.pid; label: "Microphone"; Accessible.description: Theme.pcName(pc.peer.name)
                 model: pc.link ? pc.link.mics : []; chosen: pc.peer.mic || 0
                 onActivated: (i) => pc.link.setMic(pc.pid, i)
             }
@@ -133,6 +135,7 @@ Card {
                 visible: pc.source === "lantern"; x: pc.labelW + 8; spacing: 8
                 Choice {
                     name: "mix:" + pc.pid
+                    about: Theme.pcName(pc.peer.name)
                     options: [["stream", "Stream mix"], ["personal", "Your mix"], ["chat", "Voice chat mix"]]
                     value: pc.peer.mix || "stream"
                     onPicked: (v) => pc.link.setMix(pc.pid, v)
@@ -156,7 +159,7 @@ Card {
                 }
                 Pick {
                     visible: pc.windows
-                    objectName: "output:" + pc.pid; Accessible.name: "Plays on"
+                    objectName: "output:" + pc.pid; label: "Plays on"; Accessible.description: Theme.pcName(pc.peer.name)
                     model: pc.link ? pc.link.outputs : []; chosen: pc.peer.output || 0
                     onActivated: (i) => pc.link.setOutput(pc.pid, i)
                 }
@@ -171,8 +174,8 @@ Card {
         // Buttons
         Row {
             x: pc.labelW + 8; spacing: 8
-            PillButton { visible: pc.peer.online === true; objectName: "peer:" + pc.pid + ":pause"; icon: pc.peer.paused ? "play" : "pause"; text: pc.peer.paused ? "Resume" : "Pause"; onClicked: pc.link.setPaused(pc.pid, !pc.peer.paused) }
-            PillButton { id: removeBtn; objectName: "peer:" + pc.pid + ":remove"; icon: "remove"; text: "Remove"; onClicked: { confirm.visible = true; keepBtn.forceActiveFocus() } }
+            PillButton { visible: pc.peer.online === true; objectName: "peer:" + pc.pid + ":pause"; about: Theme.pcName(pc.peer.name); icon: pc.peer.paused ? "play" : "pause"; text: pc.peer.paused ? "Resume" : "Pause"; onClicked: pc.link.setPaused(pc.pid, !pc.peer.paused) }
+            PillButton { id: removeBtn; objectName: "peer:" + pc.pid + ":remove"; about: Theme.pcName(pc.peer.name); icon: "remove"; text: "Remove"; onClicked: { confirm.visible = true; keepBtn.forceActiveFocus() } }
         }
         Column {
             id: confirm
@@ -180,8 +183,8 @@ Card {
             Txt { width: parent.width; wrapMode: Text.Wrap; text: "Remove " + Theme.pcName(pc.peer.name) + "? You'd need a new code to pair again." }
             Row {
                 spacing: 10
-                PillButton { objectName: "peer:" + pc.pid + ":remove-yes"; text: "Remove"; primary: true; onClicked: { confirm.visible = false; pc.removed(); pc.link.remove(pc.pid) } }
-                PillButton { id: keepBtn; objectName: "peer:" + pc.pid + ":keep"; text: "Keep it"; onClicked: { confirm.visible = false; removeBtn.forceActiveFocus() } }
+                PillButton { objectName: "peer:" + pc.pid + ":remove-yes"; about: Theme.pcName(pc.peer.name); text: "Remove"; primary: true; onClicked: { confirm.visible = false; pc.removed(); pc.link.remove(pc.pid) } }
+                PillButton { id: keepBtn; objectName: "peer:" + pc.pid + ":keep"; about: Theme.pcName(pc.peer.name); text: "Keep it"; onClicked: { confirm.visible = false; removeBtn.forceActiveFocus() } }
             }
         }
     }
