@@ -1902,3 +1902,39 @@ fn the_delay_shows_only_while_sound_moves() {
         "{r}"
     );
 }
+
+#[test]
+fn a_typed_internet_address_doesnt_pair_with_another_pc_in_that_home() {
+    // Two PCs in one home share an internet address. Stream PC was already
+    // talking to this one; the address typed is Desk PC's.
+    let id = |n: u8| LinkId([n; 16]);
+    let typed: SocketAddr = "203.0.113.24:47801".parse().unwrap();
+    let stream_pc: SocketAddr = "203.0.113.24:47802".parse().unwrap();
+    let before = [id(2)];
+    let heard = [(id(2), stream_pc)];
+    for waited in [0, 5_000_000, 19_000_000] {
+        assert_eq!(
+            answer_from(&heard, typed, true, waited, &before),
+            None,
+            "a PC known before is never taken for the one typed"
+        );
+    }
+    // Desk PC answers from the address typed: it's the one.
+    let both = [(id(2), stream_pc), (id(1), typed)];
+    assert_eq!(answer_from(&both, typed, true, 0, &before), Some(1));
+    // Desk PC's router changed the port: after a moment that will do, as
+    // it showed up only since the reaching started.
+    let moved: SocketAddr = "203.0.113.24:50123".parse().unwrap();
+    let late = [(id(2), stream_pc), (id(1), moved)];
+    assert_eq!(
+        answer_from(&late, typed, true, 0, &before),
+        None,
+        "not at once"
+    );
+    assert_eq!(answer_from(&late, typed, true, 2_000_000, &before), Some(1));
+    // At home the port must match: two copies can share one PC.
+    assert_eq!(answer_from(&late, typed, false, 5_000_000, &before), None);
+    // Another internet address never counts.
+    let other = [(id(3), "198.51.100.7:47801".parse().unwrap())];
+    assert_eq!(answer_from(&other, typed, true, 5_000_000, &[]), None);
+}

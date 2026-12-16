@@ -741,11 +741,9 @@ impl State {
                 let _ = l.introduce(&target.to_string());
             }
         }
-        // The PC at that address answered? The exact address comes first: at
-        // home two copies of Link can share an IP address on different ports.
-        // Over the internet a router may change the port, so the same IP
-        // address will do there when nothing matches exactly.
+        // The PC at that address answered? See answer_from.
         let away = self.pair.away;
+        let waited = now.saturating_sub(self.pair.started);
         let hit = self.link.as_ref().and_then(|l| {
             let fresh: Vec<_> = l
                 .peers()
@@ -753,12 +751,8 @@ impl State {
                 .filter(|p| l.quiet_us(p.id).is_some_and(|q| q < 3_000_000))
                 .filter_map(|p| l.peer_addr(p.id).map(|a| (p, a)))
                 .collect();
-            let exact = fresh.iter().position(|(_, a)| *a == target);
-            let near = || {
-                away.then(|| fresh.iter().position(|(_, a)| same_place(*a, target)))
-                    .flatten()
-            };
-            exact.or_else(near).map(|i| fresh[i].0.clone())
+            let heard: Vec<_> = fresh.iter().map(|(p, a)| (p.id, *a)).collect();
+            answer_from(&heard, target, away, waited, &before).map(|i| fresh[i].0.clone())
         });
         if let Some(p) = hit {
             if p.state == PeerState::Paired || self.saved.iter().any(|s| s.id() == p.id) {
@@ -827,9 +821,12 @@ impl State {
                 // The PC this one is already pairing with (both asked at
                 // once, or it was reached by its address): the core picked
                 // this PC to type the code.
+                // Over the internet only a PC new since the reaching started
+                // counts at the same IP address, as in answer_from.
                 let same = self.pair.peer() == Some(id)
-                    || matches!(&self.pair.step, Step::Reaching { addr: Some(t), .. }
-                        if addr.is_some_and(|a| a == *t || (self.pair.away && same_place(a, *t))));
+                    || matches!(&self.pair.step, Step::Reaching { addr: Some(t), before, .. }
+                        if addr.is_some_and(|a| a == *t
+                            || (self.pair.away && a.ip() == t.ip() && !before.contains(&id))));
                 if same {
                     let away = self.pair.away;
                     self.begin(Step::Code(id), away, &name);
@@ -1718,10 +1715,34 @@ impl Blocked {
     }
 }
 
-/// The same PC: the same address, or (over the internet, where a router
-/// may change the port) the same IP address.
-fn same_place(a: SocketAddr, b: SocketAddr) -> bool {
-    a == b || a.ip() == b.ip()
+/// With no answer from the exact address this long after starting, a PC
+/// answering from the same internet address on another port will do.
+const NEAR_AFTER_US: u64 = 2_000_000;
+
+/// Which of the PCs heard from lately (their ids and addresses) is the one
+/// at the typed address. The exact address comes first: at home two copies
+/// of Link can share an IP address on different ports. Over the internet a
+/// router may change the port on the way, so after a moment the same IP
+/// address will do when nothing matches exactly, but only a PC that showed
+/// up since the reaching started. Another PC in that home (they all share
+/// one internet address) that was already talking to this one is never
+/// taken for the one typed.
+fn answer_from(
+    heard: &[(LinkId, SocketAddr)],
+    target: SocketAddr,
+    away: bool,
+    waited_us: u64,
+    before: &[LinkId],
+) -> Option<usize> {
+    heard.iter().position(|(_, a)| *a == target).or_else(|| {
+        (away && waited_us >= NEAR_AFTER_US)
+            .then(|| {
+                heard
+                    .iter()
+                    .position(|(id, a)| a.ip() == target.ip() && !before.contains(id))
+            })
+            .flatten()
+    })
 }
 
 /// The system's name and version, like "Linux Mint 22.1" or "SteamOS".
