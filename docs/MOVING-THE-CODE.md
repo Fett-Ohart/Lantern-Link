@@ -54,4 +54,4 @@ small window built on the same core.
 - We never write our own cryptography.
 - When the lock fails, Link never falls back to unlocked sound.
 - Bug reports never hold addresses, keys, codes, PC names or ids.
-- Lantern Link doesn't work with Beacn's Link app and never claims to.
+- Lantern Link replaces Beacn Link with our own code; it never claims to connect to Beacn's Link app.

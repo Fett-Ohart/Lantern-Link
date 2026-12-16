@@ -17,10 +17,11 @@ they remember each other, and the sound between them is locked
 > gear. The code will move here once two-way Link is finished and tested
 > inside Lantern Audio (see [Moving the code here](docs/MOVING-THE-CODE.md)).
 
-> **Not Beacn Link.** Lantern Link is Lantern's own design. It shares no
-> code with Beacn's Link feature and does not work with Beacn's Link app.
-> Lantern Link and Lantern Audio are independent projects, not made by,
-> approved by or affiliated with Beacn.
+> **A replacement for Beacn Link, in our own code.** Lantern Link does the
+> same job as Beacn's Link feature, written from scratch: it shares no code
+> with Beacn's Link, and you run Lantern Link on both PCs rather than mixing
+> it with Beacn's Link app. Lantern Link and Lantern Audio are independent
+> projects, not made by, approved by or affiliated with Beacn.
 
 ## What it looks like
 
