@@ -2,9 +2,10 @@
 
 Lantern Link sends sound from the PC with the Beacn gear (running Lantern
 Audio on Linux) to another of the user's PCs on the same home network, for
-example a streaming PC. It does the same job as Beacn's own Link, but it is
-our own design: it shares no code with Beacn's Link and does not work with
-Beacn's Link app.
+example a streaming PC, and can bring sound back the other way too. It is
+built into Lantern Audio, with no separate program to install on Linux. It
+does the same kind of job as Beacn's own Link, but it is our own design: it
+shares no code with Beacn's Link and does not work with Beacn's Link app.
 
 Lantern Audio itself stays a Linux app. The other PC runs either Lantern
 Audio (Linux) or the small Lantern Link receiver (Windows, later).
@@ -25,14 +26,16 @@ Audio (Linux) or the small Lantern Link receiver (Windows, later).
 | Router (`upnp.rs`) | Done: asks the home router (UPnP) to let UDP port 47800 through to this PC only while Link with a PC somewhere else is on, with a one-hour time limit renewed every half hour, and closes it when turned off. Spots providers that share one address between homes. Only the router on the home network is asked; nothing goes to any outside service. |
 | Test sounds (`test_sound.rs`) | Done: test tones, an original music loop, and a left-then-right beep. The receiver checks every block sample for sample. |
 | Lantern Link test app (`crates/lantern-link-tester`) | Done: Windows and Linux builds, with the real lock (a fresh key each run). Receives, plays (Windows sound or `aplay`/`pacat`/`pw-play`), shows delay and gaps, saves a report that says how the link was locked. The Linux build is one self-contained file (musl) and opens its own terminal window when double-clicked. Tested locked against Lantern Audio on Linux and under Wine 9 (Dec 16 2026): every block arrived exactly. Expected to work on real Windows; to confirm at the end. See `LINK-TEST.md`. |
-| Lantern Audio side (`src/link_net.rs`, Link page) | Done in demo mode: "Test with a PC somewhere else" lets the test app connect, pair and receive a test sound. |
+| Lantern Audio side, test (`src/link_net.rs`, Link page) | Done: "Test with a PC somewhere else" (in demo mode) lets the test app connect, pair and receive a test sound. |
+| Lantern Audio side, real (`src/link_live.rs`, "Your PCs at home" on the Link page) | Done and tested between two copies on one PC: PCs running Lantern Audio find each other on the home network, pair once with a code and find each other again by themselves after that. For each paired PC you pick Sends to it, Receives from it, Both or Off, and which mix to send (Stream mix, Your mix or Voice chat mix). Sound you receive plays out of its own device, "Lantern Link: from" and the other PC's name. Addresses stay hidden until Show. Pairings are kept in `~/.config/lantern-audio/link-pcs.json` (0600: each PC's name, public key, last home address and your choices; no secrets). Not yet tried between two real PCs. |
 | Demo (`src/link_demo.rs`, Link page) | Done: "This PC", a pretend "Streaming PC" and a pretend stranger on one PC. |
 | Two separate copies (`tests/link_two_copies.rs`) | Done: two processes pair (one wrong code first) and send one second of sound each way at real speed. |
-| Sound in and out (PipeWire, `src/link_audio.rs`) | Done and checked in a test PipeWire: a Lantern mix read in 5 ms blocks, and Link sound played out of a "Lantern: Link" microphone. Wiring it to the Link page for two real PCs comes next. |
-| Finding PCs on the network by themselves | Later. |
+| Sound in and out (PipeWire, `src/link_audio.rs`) | Done and checked in a test PipeWire: a Lantern mix read in 5 ms blocks, and Link sound played out of its own device. |
+| Finding PCs on the network by themselves (`link_live.rs`) | Done: while "Link with my PCs at home" is on, a small hello goes out on the home network every 3 seconds (UDP port 47801). It holds this PC's name and its id; nothing else, and never past the home network. Off by default. |
+| Real home test (Dec 16 2026) | Done: Lantern Audio on a SteamOS desktop sent locked test sound over Wi-Fi to the Linux test app on a Linux Mint laptop for 4.6 minutes: 21312 of 21312 blocks exact, none lost, 43 ms delay on average (98 ms at worst), and it sounded smooth. The sound paused twice; see the buffer notes below. |
 
-For now the app sends test sounds only, and the way in from the internet is
-only open while the test is on.
+The way in from the internet is only open while the test with a PC
+somewhere else is on.
 
 ## Keeping sound steady: the adaptive buffer
 
@@ -40,14 +43,17 @@ The receiver keeps a small store of sound blocks before playing them, so an
 uneven connection doesn't cause gaps.
 
 - It starts with 2 blocks (10 ms).
-- It watches how unevenly blocks arrive (the spread over the last second or
-  two, measured against the quickest block of the last 10 seconds) and keeps
-  enough blocks to cover that spread, up to 40 blocks (200 ms).
+- It watches how unevenly blocks arrive (the spread over the last one to two
+  minutes, measured against the quickest block of the last 10 seconds) and
+  keeps enough blocks to cover that spread, up to 40 blocks (200 ms). Wi-Fi
+  tends to stall for a moment now and then, so a stall is remembered for a
+  while: a little more delay is better than a pause in the sound.
 - A block that arrives too late, or a pause to wait for sound, makes it hold
   back a little more at once; it pauses playback briefly so the extra sound
   really builds up.
 - After 3 seconds with no trouble it holds back one block less, down to what
-  the connection needs.
+  the connection needs. Each time the sound has run dry, it waits four times
+  longer before holding back less, up to a minute.
 - When more sound piles up than needed (for example after a hiccup), it
   skips the extra so the delay comes back down.
 - Clock matching: every 250 ms a ping measures the time difference between
@@ -56,7 +62,13 @@ uneven connection doesn't cause gaps.
 Measured here with a pretend rough network (a relay adding delay, jitter and
 loss): 25 ms ± 2 ms with 0.2% loss gave 47 ms delay and no late blocks; 40 ms
 ± 12 ms with 1% loss gave 138 ms delay and no late blocks. On one PC the
-delay is about 10 ms. Finer tuning for home networks needs a real home test.
+delay is about 10 ms.
+
+The first real home test over Wi-Fi paused twice in 4.6 minutes, because the
+buffer forgot a stall after a second or two and shrank before the next one.
+It now remembers stalls for one to two minutes. A test with a pretend Wi-Fi
+that stalls for 60 ms once a minute for five minutes now pauses once (the
+first stall) instead of on every stall.
 
 Later: very gently speeding up or slowing down playback so the two sound
 cards' small clock differences never build up over hours (the long test run
@@ -150,6 +162,7 @@ sound; Lantern Audio itself does not come to Windows.
    router lets it in while the test is on), with the test
    app (`LINK-TEST.md`).
 2. **Test 2:** two Linux PCs on one home network, with the Linux test app.
+   Done Dec 16 2026 (see above).
 
 Still open after both: Windows and Linux on the same home network, real
 Beacn sound through Link, sound into OBS as its own source, and a run of
@@ -172,6 +185,7 @@ timing, and OBS hearing the sound.
 
 ### Checks that need two real PCs (any OS, kept for later)
 
-- Finding each other on the home network.
-- Real network delay and jitter, wired and Wi-Fi.
+- Finding each other on the home network, and two-way sound between two
+  copies of Lantern Audio.
+- Real network delay and jitter, wired (Wi-Fi done Dec 16 2026).
 - Clock drift over a long session.

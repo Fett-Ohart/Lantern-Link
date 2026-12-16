@@ -44,6 +44,10 @@ pub const MAX_TARGET: usize = 40;
 const MAX_DEPTH: usize = 100;
 /// Blocks played smoothly before the waiting amount shrinks by one (3 s).
 const CALM_BLOCKS: u64 = 600;
+/// After the sound has run dry, it shrinks more slowly: the wait grows four
+/// times after each pause, up to this (60 s). Wi-Fi tends to stall now and
+/// then, so a connection that stalled once will likely stall again.
+const CALM_BLOCKS_MAX: u64 = 12_000;
 /// Blocks above the target before one is dropped at once to catch up.
 const TRIM_SLACK: usize = 12;
 /// How often (in blocks played, 1 s) unneeded extra sound is trimmed.
@@ -152,6 +156,8 @@ pub(crate) struct Buffer {
     target: usize,
     /// Blocks played since the last time the sound ran dry.
     calm: u64,
+    /// Smooth blocks needed before holding back shrinks by one.
+    calm_needed: u64,
     /// When this stretch of playing started, and blocks played since.
     run_start: u64,
     run_played: u64,
@@ -159,13 +165,18 @@ pub(crate) struct Buffer {
     low: usize,
     since_check: u64,
     /// How unevenly sound arrives: the trip time of each block, compared
-    /// with the quickest trip lately. Kept in one-second pieces.
+    /// with the quickest trip lately. Kept in one-minute pieces.
     jitter: Jitter,
     /// Blocks played since holding back was last raised for a late block.
     since_raise: u64,
     /// Turns still to wait (playing nothing) after holding back was raised.
     stall: u64,
 }
+
+/// Blocks per piece of the unevenness memory (60 s), so a stall is still
+/// allowed for one to two minutes later. Wi-Fi tends to stall now and then,
+/// and a pause in the sound is worse than a little more delay.
+const SPREAD_BLOCKS: u64 = 12_000;
 
 /// Measures how unevenly blocks arrive, from their trip times.
 #[derive(Default)]
@@ -190,7 +201,7 @@ impl Jitter {
         let base = self.base.iter().flatten().min().copied().unwrap_or(transit);
         self.spread[0] = self.spread[0].max(transit.saturating_sub(base));
         self.spread_count += 1;
-        if self.spread_count >= 200 {
+        if self.spread_count >= SPREAD_BLOCKS {
             self.spread = [0, self.spread[0]];
             self.spread_count = 0;
         }
@@ -215,6 +226,7 @@ impl Default for Buffer {
             delay_count: 0,
             target: TARGET_DEPTH,
             calm: 0,
+            calm_needed: CALM_BLOCKS,
             run_start: 0,
             run_played: 0,
             low: usize::MAX,
@@ -372,7 +384,7 @@ impl Buffer {
             self.run_played += 1;
             self.calm += 1;
             self.since_raise = self.since_raise.saturating_add(1);
-            if self.calm >= CALM_BLOCKS && self.target > TARGET_DEPTH.max(self.jitter.blocks_needed()) {
+            if self.calm >= self.calm_needed && self.target > TARGET_DEPTH.max(self.jitter.blocks_needed()) {
                 // Smooth for a while: hold back a little less.
                 self.target -= 1;
                 self.calm = 0;
@@ -399,6 +411,7 @@ impl Buffer {
             let real_pace = now.saturating_sub(self.run_start) * 2 >= self.run_played * BLOCK_US;
             if real_pace {
                 self.target = (self.target + 2).min(MAX_TARGET);
+                self.calm_needed = (self.calm_needed * 4).min(CALM_BLOCKS_MAX);
                 self.stats.buffer_ms = self.target_ms();
             }
             return None;
@@ -606,6 +619,20 @@ impl UdpLink {
             allow_internet: false,
             lock_sound: true,
         })
+    }
+
+    /// Say hello to every Lantern Link copy on the home network at once, so
+    /// they show up as found (each answers this PC directly). `to` is the
+    /// network's broadcast address and Link's port, like
+    /// `255.255.255.255:47801`; only home and private networks are allowed,
+    /// so this never reaches the internet.
+    pub fn find_on_network(&mut self, to: SocketAddr) -> Result<(), LinkError> {
+        if !crate::net::allowed(to.ip()) && to.ip() != std::net::IpAddr::V4(std::net::Ipv4Addr::BROADCAST) {
+            return Err(LinkError::Io("Only the home network can be searched.".into()));
+        }
+        self.sock.set_broadcast(true).map_err(|e| LinkError::Io(e.to_string()))?;
+        let pkt = self.packet(Kind::Hello, &self.hello_body());
+        self.send_to(to, &pkt)
     }
 
     /// True when this copy's lock really keeps sound private. Real sound
@@ -1965,7 +1992,7 @@ mod tests {
         assert!(grown <= MAX_TARGET);
         // Then a long smooth stretch: it shrinks again.
         let mut out = 0;
-        for _ in 0..(CALM_BLOCKS as usize * 6) {
+        for _ in 0..(CALM_BLOCKS_MAX as usize * 2) {
             buf.push(demo_block(seq, now));
             seq += 1;
             if buf.play(now, 0).is_some() {
@@ -1975,6 +2002,45 @@ mod tests {
         }
         assert!(buf.target < grown, "still {} blocks", buf.target);
         assert!(out > CALM_BLOCKS as usize * 2);
+    }
+
+    /// Wi-Fi at home: blocks take about 3 ms, but once a minute the
+    /// connection stalls for 60 ms and the held-up blocks then arrive together.
+    /// After the first stall, the next ones shouldn't make the sound pause.
+    fn wifi_run(minutes: u64) -> Buffer {
+        let mut buf = Buffer::default();
+        let mut waiting: Vec<(u64, Block)> = Vec::new();
+        let blocks = minutes * 60 * 200;
+        let mut now = 0u64;
+        for seq in 0..blocks as u32 {
+            let sent = now;
+            let second = (sent / 1_000_000) % 60;
+            let in_stall = second == 30 && (sent % 1_000_000) < 60_000;
+            let arrive = if in_stall {
+                // Held until the stall ends.
+                sent - (sent % 1_000_000) + 60_000 + 3_000
+            } else {
+                sent + 3_000
+            };
+            waiting.push((arrive, demo_block(seq, sent)));
+            waiting.sort_by_key(|(t, _)| *t);
+            while waiting.first().is_some_and(|(t, _)| *t <= now) {
+                let (t, b) = waiting.remove(0);
+                buf.push_at(b, Some((t, 0)));
+            }
+            let _ = buf.play(now, 0);
+            now += BLOCK_US;
+        }
+        buf
+    }
+
+    #[test]
+    fn wifi_stalls_now_and_then_pause_the_sound_once_at_most() {
+        let buf = wifi_run(5);
+        assert!(buf.stats.underruns <= 1, "paused {} times", buf.stats.underruns);
+        assert_eq!(buf.stats.lost, 0);
+        // And the wait stays reasonable.
+        assert!(buf.stats.delay_ms_avg < 120.0, "delay {}", buf.stats.delay_ms_avg);
     }
 
     #[test]
