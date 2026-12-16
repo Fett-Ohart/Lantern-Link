@@ -34,45 +34,62 @@ pub fn run() -> i32 {
     // Only one copy at a time. Started at login while a copy is already
     // running: nothing to do. Opened again from the app menu: the running
     // copy shows its window instead.
-    let path = app_instance::socket_path();
-    if started_at_login() && app_instance::is_running(&path) {
+    let paths = app_instance::socket_paths();
+    let ask_any = || {
+        paths
+            .iter()
+            .any(|p| app_instance::ask_running_copy_to_show(p))
+    };
+    if started_at_login() && paths.iter().any(|p| app_instance::is_running(p)) {
         return 0;
     }
-    if app_instance::ask_running_copy_to_show(&path) {
+    if ask_any() {
         println!("Lantern Link is already running, so its window was brought up.");
         return 0;
     }
 
     // Take the socket now, before Link starts, so two copies started at the
-    // same moment can't both run. The window serves it once it's up.
+    // same moment can't both run. The window serves it once it's up. The
+    // first place that works is used; a place in use means another copy.
     // A copy that is closing doesn't answer: wait a few seconds for it to
-    // finish, then start.
-    let mut tries = 0;
-    loop {
-        match app_instance::claim(&path) {
-            Ok(claimed) => {
-                *CLAIMED.lock().unwrap_or_else(|e| e.into_inner()) = Some(claimed);
-                break;
+    // finish, then start. One that never answers (stuck) isn't waited for
+    // long.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    'claim: loop {
+        let mut busy = false;
+        for path in &paths {
+            match app_instance::claim(path) {
+                Ok(claimed) => {
+                    *CLAIMED.lock().unwrap_or_else(|e| e.into_inner()) = Some(claimed);
+                    break 'claim;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                    busy = true;
+                    break;
+                }
+                // This place can't hold the socket (its folder isn't private
+                // or can't be made): try the next.
+                Err(_) => {}
             }
-            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-                if started_at_login() {
-                    return 0;
-                }
-                if app_instance::ask_running_copy_to_show(&path) {
-                    println!("Lantern Link is already running, so its window was brought up.");
-                    return 0;
-                }
-                tries += 1;
-                if tries >= 40 {
-                    eprintln!("Another Lantern Link is still closing. Try again in a moment.");
-                    return 1;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(250));
-            }
-            // The socket can't be made (its folder isn't private, or the folder
-            // can't be written): run without it.
-            Err(_) => break,
         }
+        // No place could hold it: run without it.
+        if !busy {
+            break;
+        }
+        if started_at_login() {
+            return 0;
+        }
+        if ask_any() {
+            println!("Lantern Link is already running, so its window was brought up.");
+            return 0;
+        }
+        if std::time::Instant::now() >= until {
+            eprintln!(
+                "Another Lantern Link is running but isn't answering, so this one won't start. If it doesn't close by itself in a moment, end it in your system monitor and try again."
+            );
+            return 1;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
     }
 
     // A Qt Widgets app object, because the tray menu needs Widgets on KDE

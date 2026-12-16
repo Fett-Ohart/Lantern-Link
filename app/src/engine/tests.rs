@@ -1718,7 +1718,12 @@ fn blocked_file_tests_also_run_as_an_ordinary_user() {
         .arg(format!("TMPDIR={}", dir.display()))
         .arg("PATH=/usr/bin:/bin")
         .arg(&exe)
-        .args(["may_not_open", "blocked_settings", "blocked_pcs"])
+        .args([
+            "may_not_open",
+            "blocked_settings",
+            "blocked_pcs",
+            "blocked_folder",
+        ])
         .output()
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
@@ -1728,7 +1733,7 @@ fn blocked_file_tests_also_run_as_an_ordinary_user() {
         "{text}{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(text.contains("3 passed"), "{text}");
+    assert!(text.contains("4 passed"), "{text}");
     assert!(!text.contains("ordinary user to check"), "{text}");
 }
 
@@ -1753,4 +1758,147 @@ fn a_way_in_another_pc_took_survives_a_quick_flip_and_off() {
     drop(e);
     let m = router.state.lock().unwrap().mappings.clone();
     assert_eq!(m, vec![(47921, "192.168.0.42".to_string(), 3600)]);
+}
+
+/// The .config folder belongs to the administrator, so the lantern-link
+/// folder can't be made: that's said plainly, and the report lists it.
+#[test]
+fn blocked_folder_is_explained() {
+    use std::os::unix::fs::PermissionsExt;
+    let parent = folder("blockedfolder");
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let dir = parent.join("lantern-link");
+    if std::fs::create_dir(&dir).is_ok() {
+        eprintln!("run as an ordinary user to check this");
+        let _ = std::fs::remove_dir_all(&parent);
+        return;
+    }
+    let e = engine_in(&dir, Arc::new(Heard::default()));
+    let t = snap_trouble(&e);
+    assert!(
+        t.contains("isn't allowed to make its settings folder"),
+        "{t}"
+    );
+    assert!(t.contains("with sudo"), "{t}");
+    let r = e.call("reportText", &[]);
+    let r = r.as_str().unwrap();
+    assert!(
+        r.contains("Not allowed to read or save: the settings folder"),
+        "{r}"
+    );
+    assert!(r.contains("Settings: couldn't be read"), "{r}");
+    drop(e);
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _ = std::fs::remove_dir_all(&parent);
+}
+
+/// Link can't start and the changes can't be saved: both are said.
+#[test]
+fn a_failed_save_shows_beside_another_problem() {
+    let taken = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let dir = folder("save-and-trouble");
+    let key = dir.join("link-key");
+    let e = Engine::start(Options {
+        bind: taken.local_addr().unwrap().to_string(),
+        find_at: Vec::new(),
+        dir: Some(dir.clone()),
+        make_lock: Box::new(move || {
+            lantern_lock::key_file::load_or_make(&key)
+                .map(|l| Box::new(l) as Box<dyn Lock>)
+                .map_err(|e| e.to_string())
+        }),
+        sound: pretend_sound(Arc::new(Heard::default())),
+        router: RouterLook::Off,
+        router_port: 0,
+        plat: "linux",
+    });
+    e.call("set", &[json!("firstRun"), json!(false)]);
+    wait_for("the trouble to be shown", 5, || {
+        snap_trouble(&e).contains("already using")
+    });
+    std::fs::remove_file(dir.join("settings.json")).ok();
+    std::fs::create_dir_all(dir.join("settings.json").join("x")).unwrap();
+    e.call("set", &[json!("style"), json!("console")]);
+    let t = snap_trouble(&e);
+    assert!(t.contains("already using"), "{t}");
+    assert!(t.contains("couldn't save your changes"), "{t}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Paired again under a new name: received sound gets a device with the
+/// new name.
+#[test]
+fn a_pc_paired_again_under_a_new_name_gets_its_device_renamed() {
+    let (a, b) = two("repair-rename");
+    pair(&a, &b);
+    wait_for("sound", 15, || {
+        a.heard.played.load(Ordering::Relaxed) > 48_000
+    });
+    let opened = |p: &Pc| {
+        p.heard
+            .opened_out
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, l)| l == "Lantern Link: from Stream PC")
+            .count()
+    };
+    let before = opened(&a);
+    assert!(before >= 1);
+    // As if Stream PC had been saved here as Media PC and was now paired
+    // again (from this side) under its real name.
+    a.e.with(|s| {
+        let id = s.saved[0].id();
+        s.saved[0].name = "Media PC".into();
+        s.pair.step = Step::Showing(id);
+        s.on_event(LinkEvent::Paired(id));
+    });
+    assert_eq!(snap(&a)["peers"][0]["name"], "Stream PC");
+    wait_for("the device to be opened again", 10, || opened(&a) > before);
+}
+
+/// The delay shows only while sound moves, "theyPlay" says whether the
+/// other PC plays this PC's sound, and the report lists each PC without
+/// its name.
+#[test]
+fn the_delay_shows_only_while_sound_moves() {
+    let (a, b) = two("flowing");
+    pair(&a, &b);
+    wait_for("sound both ways", 15, || {
+        a.heard.played.load(Ordering::Relaxed) > 48_000
+            && b.heard.played.load(Ordering::Relaxed) > 48_000
+    });
+    wait_for("flowing with a delay", 10, || {
+        let p = &snap(&a)["peers"][0];
+        p["flowing"] == true && p["theyPlay"] == true && p["delayMs"].as_i64().unwrap_or(0) > 0
+    });
+    let r = a.e.call("reportText", &[]);
+    assert!(
+        r.as_str()
+            .unwrap()
+            .contains("PC 1: both ways, sends everything you hear, at home, connected"),
+        "{r}"
+    );
+    let id_a = snap(&b)["peers"][0]["id"].as_str().unwrap().to_string();
+    // Stream PC only sends now: Desk PC is told it isn't played there, and
+    // sound still comes in.
+    b.e.call("setMode", &[json!(id_a), json!("send")]);
+    wait_for("not played there", 10, || {
+        snap(&a)["peers"][0]["theyPlay"] == false
+    });
+    assert_eq!(snap(&a)["peers"][0]["flowing"], true);
+    // Stream PC pauses Desk PC: nothing moves, so no delay is shown.
+    b.e.call("setPaused", &[json!(id_a), json!(true)]);
+    wait_for("nothing moving", 10, || {
+        let p = &snap(&a)["peers"][0];
+        p["flowing"] == false && p["delayMs"] == 0
+    });
+    assert_eq!(snap(&a)["peers"][0]["online"], true);
+    let r = b.e.call("reportText", &[]);
+    assert!(
+        r.as_str()
+            .unwrap()
+            .contains("PC 1: sends to it, sends everything you hear, at home, paused, connected"),
+        "{r}"
+    );
 }

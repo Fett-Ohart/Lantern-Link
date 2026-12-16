@@ -1176,6 +1176,116 @@ class Window_(unittest.TestCase):
             other.close()
 
 
+    # ---- release check, pass 6 ---------------------------------------------
+    def test_tints_take_the_style_colour_not_black(self):
+        w = self.w
+        for style in STYLES:
+            w.style(style); wait(20)
+            c = w.call(w.theme, "tint", plain(w.theme.property("c"))["accent"], 0.5)
+            self.assertGreater(max(c.red(), c.green(), c.blue()), 40, style)
+            self.assertAlmostEqual(c.alphaF(), 0.5, places=2)
+
+    def test_the_window_follows_the_saved_style(self):
+        w = self.w
+        w.link.setProperty("style", "ember"); wait(40)
+        self.assertEqual(w.theme.property("name"), "ember")
+        w.link.setProperty("style", "daylight"); wait(40)
+        self.assertEqual(w.theme.property("name"), "daylight")
+
+    def _pin(self, name):
+        info = w_info = self.w.find(name)
+        mid = info.mapToScene(QPointF(12, 12)).toPoint()
+        QTest.mouseClick(self.w.win, Qt.LeftButton, Qt.NoModifier, mid); wait(60)
+        self.assertTrue(w_info.property("bubbleOpen"))
+        return info
+
+    def test_escape_closes_a_clicked_bubble(self):
+        info = self._pin("info:lock")
+        QTest.keyClick(self.w.win, Qt.Key_Escape); wait(60)
+        self.assertFalse(info.property("bubbleOpen"))
+
+    def test_a_clicked_bubble_closes_when_scrolled_out_of_sight(self):
+        w = self.w
+        w.win.setHeight(420); wait(80)
+        page = w.find("page:0")
+        page.setProperty("contentY", max(0, page.property("contentHeight") - page.property("height"))); wait(80)
+        self.assertGreater(page.property("contentY"), 0)
+        # The lowest (?) on the page, clicked while in sight.
+        infos = [it for it in self._all(page) if it.objectName().startswith("info:") and it.isVisible()]
+        low = max(infos, key=lambda it: it.mapToItem(page, QPointF(0, 0)).y())
+        y = low.mapToItem(page, QPointF(0, 0)).y()
+        self.assertTrue(0 <= y < page.height() - 20, y)
+        mid = low.mapToScene(QPointF(9, 9)).toPoint()
+        QTest.mouseClick(w.win, Qt.LeftButton, Qt.NoModifier, mid); wait(60)
+        self.assertTrue(low.property("bubbleOpen"))
+        info = low
+        page.setProperty("contentY", 0); wait(80)
+        y = info.mapToItem(page, QPointF(0, 0)).y()
+        self.assertTrue(y < 0 or y + info.height() > page.height(), "still in sight: %s" % y)
+        self.assertFalse(info.property("bubbleOpen"))
+
+    def test_focus_stays_on_the_page_when_a_card_goes_away_from_outside(self):
+        w = self.w
+        w.find("peer:p1:remove").forceActiveFocus(); wait(20)
+        peers = [p for p in plain(w.link.property("peers")) if p["id"] != "p1"]
+        w.link.setProperty("peers", peers)
+        w.link.setProperty("revision", w.link.property("revision") + 1); wait(120)
+        f = w.win.activeFocusItem()
+        self.assertIsNotNone(f)
+        self.assertFalse(shiboken_same(f, w.win.contentItem()))
+        self.assertTrue(f.isVisible())
+
+    def test_each_found_pc_pair_button_says_which_pc(self):
+        w = self.w
+        w.page(1)
+        self.assertIn("PC", w.find("add:pair:f1").property("about"))
+
+    def test_page_down_and_ctrl_end_scroll_the_page(self):
+        w = self.w
+        w.win.setHeight(420); wait(80)
+        page = w.find("page:0")
+        w.find("peer:p1:remove").forceActiveFocus(); wait(20)
+        page.setProperty("contentY", 0); wait(20)
+        QTest.keyClick(w.win, Qt.Key_PageDown); wait(60)
+        self.assertGreater(page.property("contentY"), 0)
+        QTest.keyClick(w.win, Qt.Key_Home, Qt.ControlModifier); wait(60)
+        self.assertEqual(page.property("contentY"), 0)
+        QTest.keyClick(w.win, Qt.Key_End, Qt.ControlModifier); wait(60)
+        self.assertAlmostEqual(page.property("contentY"), max(0, page.property("contentHeight") - page.property("height")), delta=2)
+
+    def test_the_report_isnt_remade_while_the_window_is_hidden(self):
+        w = self.w
+        w.page(3)
+        w.click("settings:report")
+        pg = w.find("page:3")
+        self.assertTrue(pg.property("reportSeen"))
+        w.win.hide(); wait(60)
+        self.assertFalse(pg.property("reportSeen"))
+        w.win.show(); wait(60)
+        self.assertTrue(pg.property("reportSeen"))
+
+    def test_a_pc_that_doesnt_play_this_pcs_sound_is_explained(self):
+        w = self.w
+        note = w.find("peer:p1:notplayed")
+        self.assertFalse(note.isVisible())
+        peers = plain(w.link.property("peers"))
+        peers[0]["theyPlay"] = False
+        w.link.setProperty("peers", peers); wait(60)
+        self.assertTrue(note.isVisible())
+        self.assertIn("Receives from it or Both", note.property("text"))
+        peers[0]["mode"] = "receive"
+        w.link.setProperty("peers", peers); wait(60)
+        self.assertFalse(note.isVisible(), "nothing is sent there, so nothing to say")
+
+    def test_the_delay_shows_only_while_sound_moves(self):
+        w = self.w
+        self.assertIn("delay 41 ms", w.find("peer:p1:lock").property("text"))
+        peers = plain(w.link.property("peers"))
+        peers[0]["flowing"] = False
+        w.link.setProperty("peers", peers); wait(60)
+        self.assertNotIn("delay", w.find("peer:p1:lock").property("text"))
+
+
 class NoTray(unittest.TestCase):
     def test_settings_say_when_there_is_no_tray(self):
         w = Window(tray=False)

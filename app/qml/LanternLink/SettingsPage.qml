@@ -11,7 +11,11 @@ Page {
     property bool showReport: false
     property string reportNow: ""
     function refreshReport() { reportNow = link ? link.reportText() : ""; return reportNow }
-    Connections { target: pg.link; enabled: pg.showReport; function onRevisionChanged() { pg.refreshReport() } }
+    // The report is remade only while it can be seen: open, on this page, in
+    // a window that isn't hidden in the tray or minimized.
+    readonly property bool reportSeen: showReport && visible && pg.Window.visibility !== Window.Hidden && pg.Window.visibility !== Window.Minimized
+    onReportSeenChanged: if (reportSeen) refreshReport()
+    Connections { target: pg.link; enabled: pg.reportSeen; function onRevisionChanged() { pg.refreshReport() } }
     property bool trayWorks: true
     property bool ownBar: true
     title: "Settings"
@@ -122,7 +126,7 @@ Page {
             // engine), and kept up to date every second, since packet counts
             // change without anything else changing. Not while the window is
             // hidden in the tray or minimized.
-            Timer { interval: 1000; repeat: true; triggeredOnStart: true; running: pg.showReport && pg.visible && pg.Window.visibility !== Window.Hidden && pg.Window.visibility !== Window.Minimized; onTriggered: pg.refreshReport() }
+            Timer { interval: 1000; repeat: true; triggeredOnStart: true; running: pg.reportSeen; onTriggered: pg.refreshReport() }
         }
     }
 

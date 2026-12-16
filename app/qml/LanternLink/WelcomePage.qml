@@ -12,7 +12,8 @@ Flickable {
     property bool windows: false
     property bool trayWorks: true
     signal done()
-    KeepFocusVisible { flick: pg }
+    KeepFocusVisible { id: keep; flick: pg }
+    Keys.onPressed: (e) => keep.scrollKey(e)
     readonly property var t: Theme.c
     contentWidth: width; contentHeight: col.implicitHeight + 60
     clip: true; boundsBehavior: Flickable.StopAtBounds

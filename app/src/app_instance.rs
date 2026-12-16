@@ -8,7 +8,8 @@
 //! running one to show its window, then exits.
 //!
 //! The two copies talk over a small socket file in the user's runtime
-//! folder (`$XDG_RUNTIME_DIR/lantern-link.sock`), readable only by them.
+//! folder (`$XDG_RUNTIME_DIR/lantern-link.sock`, or the next place that
+//! works, see socket_paths), readable only by them.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -20,31 +21,51 @@ use std::time::Duration;
 /// "ok", so it waits for this one to finish instead of giving up.
 pub static QUITTING: AtomicBool = AtomicBool::new(false);
 
-/// Where the socket lives. LANTERN_LINK_INSTANCE_SOCKET overrides it (the tests
-/// and the self-test use their own so they never touch a real running copy).
-pub fn socket_path() -> PathBuf {
+/// Where the socket can live, best first. LANTERN_LINK_INSTANCE_SOCKET
+/// overrides it (the tests and the self-test use their own so they never
+/// touch a real running copy).
+///
+/// A path too long for a socket is left out, and a place whose folder
+/// can't be made is skipped when claiming (see lib.rs), so the next copy
+/// finds the running one at the next place instead of starting beside it.
+pub fn socket_paths() -> Vec<PathBuf> {
     if let Some(p) = std::env::var_os("LANTERN_LINK_INSTANCE_SOCKET") {
-        return PathBuf::from(p);
+        return vec![PathBuf::from(p)];
     }
+    paths_in(
+        std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
+        std::env::var_os("HOME").map(PathBuf::from),
+        std::env::temp_dir(),
+    )
+}
+
+/// socket_paths for a given runtime folder, home folder and temp folder.
+fn paths_in(runtime: Option<PathBuf>, home: Option<PathBuf>, temp: PathBuf) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
     // A runtime folder that isn't private (XDG_RUNTIME_DIR=/tmp on some
     // small setups) can't hold the socket safely: use the next place.
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute() && private_or_missing(p))
-        .unwrap_or_else(|| {
-            // No runtime folder (rare): a folder of the person's own, not /tmp,
-            // where someone else could make the folder first.
-            // With no usable home folder either, a folder of this user's
-            // own in the temp folder, made private (see claim).
-            match std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|h| h.is_absolute())
-            {
-                Some(home) => home.join(".cache").join("lantern-link"),
-                None => std::env::temp_dir().join(format!("lantern-link-{}", uid())),
-            }
-        });
-    dir.join("lantern-link.sock")
+    if let Some(d) = runtime.filter(|p| p.is_absolute() && private_or_missing(p)) {
+        dirs.push(d);
+    }
+    // A folder of the person's own, not /tmp, where someone else could make
+    // the folder first.
+    if let Some(home) = home.filter(|h| h.is_absolute()) {
+        dirs.push(home.join(".cache").join("lantern-link"));
+    }
+    // Last, a folder of this user's own in the temp folder, made private
+    // (see claim).
+    dirs.push(temp.join(format!("lantern-link-{}", uid())));
+    let all: Vec<PathBuf> = dirs
+        .into_iter()
+        .map(|d| d.join("lantern-link.sock"))
+        .collect();
+    let fit: Vec<PathBuf> = all.iter().filter(|p| fits(p)).cloned().collect();
+    if fit.is_empty() { all } else { fit }
+}
+
+/// The socket's whole path fits in the 108 bytes a socket address holds.
+fn fits(p: &Path) -> bool {
+    p.as_os_str().len() < 108
 }
 
 /// The folder is this user's own and only they can open it, or it isn't
@@ -245,6 +266,43 @@ mod tests {
             std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
             0o600
         );
+    }
+
+    #[test]
+    fn a_shared_runtime_folder_or_a_long_path_is_skipped() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = std::env::temp_dir();
+        // A private runtime folder comes first.
+        let own = sock("rt-own");
+        let own = own.parent().unwrap();
+        std::fs::create_dir_all(own).unwrap();
+        std::fs::set_permissions(own, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let p = paths_in(Some(own.into()), Some("/home/x".into()), tmp.clone());
+        assert_eq!(p[0], own.join("lantern-link.sock"));
+        assert_eq!(
+            p[1],
+            PathBuf::from("/home/x/.cache/lantern-link/lantern-link.sock")
+        );
+        assert_eq!(p.len(), 3);
+        // A shared one (like /tmp) is left out.
+        let shared = sock("rt-shared");
+        let shared = shared.parent().unwrap();
+        std::fs::create_dir_all(shared).unwrap();
+        std::fs::set_permissions(shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let p = paths_in(Some(shared.into()), Some("/home/x".into()), tmp.clone());
+        assert_eq!(
+            p[0],
+            PathBuf::from("/home/x/.cache/lantern-link/lantern-link.sock")
+        );
+        // A home folder too deep for a socket path is left out too.
+        let deep = format!("/home/{}", "d".repeat(120));
+        let p = paths_in(None, Some(deep.into()), tmp.clone());
+        assert_eq!(p.len(), 1);
+        assert!(p[0].starts_with(&tmp));
+        // With no place that fits, all are kept (one may still work).
+        let deep_tmp = PathBuf::from(format!("/{}", "t".repeat(120)));
+        let p = paths_in(None, Some(format!("/{}", "h".repeat(120)).into()), deep_tmp);
+        assert_eq!(p.len(), 2);
     }
 
     #[test]

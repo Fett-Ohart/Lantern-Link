@@ -73,7 +73,7 @@ shows up through the properties. `revision` goes up whenever `peers` or
 | `style` | string | the saved look: `midnight`, `ember`, `daylight` or `console` |
 | `metering` | bool | set by the window: true only while Your PCs is on screen and a paired PC is online, not paused and not set to Off. False while hidden, minimized or on another page, so meters stop. |
 | `revision`, `levelTick` | int | change counters for redraws |
-| `peers` | list | paired PCs: `{id, name, online, paused, mode, source, mic, mix, output, delayMs, away, locked}`; `away` is true for a PC in another home (its sound is always locked); `locked` (optional) is whether its sound is locked right now, which needs both PCs to turn the lock off before it's false. Without it the card goes by `lockOn`. |
+| `peers` | list | paired PCs: `{id, name, online, paused, mode, source, mic, mix, output, delayMs, away, locked, flowing, theyPlay}`; `away` is true for a PC in another home (its sound is always locked); `locked` (optional) is whether its sound is locked right now, which needs both PCs to turn the lock off before it's false. Without it the card goes by `lockOn`. `flowing` (optional) is false when no sound moves between the two PCs right now: the card then shows no delay, since the figure would be an old one. `theyPlay` (optional) is false when the other PC isn't set to play this PC's sound (or has paused it): a PC set to Sends to it or Both then shows a short note saying where to change that. |
 | `found` | list | unpaired PCs at home running Lantern Link: `{id, name}` |
 | `mics`, `outputs` | list of strings | microphones to send, outputs to play on |
 | `pairState` | string | `idle`, `showing` (this PC started pairing with Pair or Connect: show `shownCode` for the other PC to type), `code` (another PC asked to pair: type the code it shows; the window opens Add a PC and comes up from the tray, a minimized state or behind other windows), `done`, `failed`. This is the way round the Link core pairs: the PC that starts shows the code. Only one pairing runs at a time: a second request is refused while one is `showing` or `code`, and none is taken while the welcome page is up. |
@@ -111,7 +111,7 @@ Lantern Audio mix) is `stream`, `personal` or `chat`.
 | `submitCode(code)` | bool | while `code`: the six digits the other PC shows; three wrong tries or 5 minutes end it |
 | `cancelPair()` | | Cancel while `showing`, Not now while `code` |
 | `setLock(on)`, `setHome(on)`, `setAway(on)` | | |
-| `reportText()` | string | what Report a problem copies: versions and states only, **never** addresses, keys, codes, PC names or ids. While it shows, the window asks for it again every second (not while the window is hidden or minimized), so packet counts stay current. |
+| `reportText()` | string | what Report a problem copies: versions and states only, **never** addresses, keys, codes, PC names or ids. Paired PCs are listed by number ("PC 1"), with their direction, what they send, home or another home, paused and connected; the report also says which of Lantern Link's files it isn't allowed to read or save, and the start-at-login and tray choices. While it shows, the window asks for it again every second (not while the window is hidden or minimized), so packet counts stay current. |
 
 ## Privacy rules the window keeps
 

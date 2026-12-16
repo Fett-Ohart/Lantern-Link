@@ -188,6 +188,9 @@ struct State {
     closing: Vec<RouterRun>,
     ins: HashMap<InKind, Box<dyn SoundIn>>,
     outs: HashMap<LinkId, Box<dyn SoundOut>>,
+    /// Per paired PC: how many sound packets had come in, and when that
+    /// number last went up, to tell whether its sound is coming in now.
+    heard: HashMap<LinkId, (u64, u64)>,
     /// A paired PC is online and gets or plays sound right now, so the
     /// engine looks every millisecond (otherwise less often, to save power).
     sound_live: bool,
@@ -900,6 +903,10 @@ impl State {
                         .find(|p| p.id() == id)
                         .is_some_and(|p| p.away)
                 };
+                // Paired again under a new name: its sound device is opened
+                // again under that name (sync_names won't, as the saved name
+                // already matches).
+                let mut renamed = false;
                 if let Some(s) = self.saved_mut(id) {
                     let before = (s.key, s.address.clone(), s.name.clone(), s.away);
                     s.key = key;
@@ -912,6 +919,7 @@ impl State {
                     }
                     // Only write the file when something changed, not on
                     // every reconnect.
+                    renamed = before.2 != s.name;
                     if before != (s.key, s.address.clone(), s.name.clone(), s.away) {
                         self.save_pcs();
                     }
@@ -924,6 +932,9 @@ impl State {
                     }
                     self.saved.push(SavedPc::new(key, &name, &address, away));
                     self.save_pcs();
+                }
+                if renamed {
+                    self.outs.remove(&id);
                 }
                 if ours {
                     self.pair.step = Step::Done;
@@ -1024,14 +1035,20 @@ impl State {
             } else {
                 format!("{} {b}", self.trouble)
             }
-        } else if !self.trouble.is_empty() {
-            self.trouble.clone()
         } else if self.save_failed() {
-            match self.save_error {
+            let lost: String = match self.save_error {
                 Some(K::PermissionDenied | K::ReadOnlyFilesystem) => "Lantern Link isn't allowed to save in its settings folder (lantern-link, inside the .config folder in your home folder), so your changes will be lost when it closes.".into(),
                 Some(K::StorageFull | K::QuotaExceeded) => "Lantern Link couldn't save your changes because your home folder is full, so they'll be lost when it closes. Free up some space and it will save them.".into(),
                 _ => "Lantern Link couldn't save your changes, so they'll be lost when it closes. It will keep trying.".into(),
+            };
+            // Another problem (the key, say) doesn't hide that changes are lost.
+            if self.trouble.is_empty() {
+                lost
+            } else {
+                format!("{} {lost}", self.trouble)
             }
+        } else if !self.trouble.is_empty() {
+            self.trouble.clone()
         } else {
             self.login_trouble.clone()
         }
@@ -1286,7 +1303,33 @@ impl State {
         self.save_pcs();
     }
 
+    /// Note which PCs' sound came in since the last look.
+    fn note_heard(&mut self) {
+        let now = self.now();
+        let Some(l) = self.link.as_ref() else {
+            self.heard.clear();
+            return;
+        };
+        let ids: Vec<LinkId> = self.saved.iter().map(|p| p.id()).collect();
+        self.heard.retain(|id, _| ids.contains(id));
+        for id in ids {
+            let got = l.stats(id).received;
+            let e = self.heard.entry(id).or_insert((got, 0));
+            if got != e.0 {
+                *e = (got, now.max(1));
+            }
+        }
+    }
+
+    /// Sound from `pc` came in during the last two seconds.
+    fn hearing(&self, pc: &SavedPc) -> bool {
+        self.heard
+            .get(&pc.id())
+            .is_some_and(|&(_, at)| at > 0 && self.now().saturating_sub(at) < 2_000_000)
+    }
+
     fn tick(&mut self) {
+        self.note_heard();
         self.save_again();
         self.sync_names();
         self.ensure_link();
@@ -1347,17 +1390,25 @@ impl State {
             .map(|p| {
                 let id = p.id();
                 let online = self.online(p);
-                let delay = if online {
+                // Whether the other PC plays this PC's sound, and whether
+                // any sound moves between them now: the delay is only shown
+                // then (the figures behind it are kept from earlier).
+                let they_play = self.link.as_ref().is_some_and(|l| l.peer_wants_sound(id));
+                let coming_in = self.wants_sound(p) && self.hearing(p);
+                let going_out = p.mode.sends() && !p.paused && they_play;
+                let flowing = online && (coming_in || going_out);
+                let delay = if flowing {
                     let l = self.link.as_ref();
                     let here = l.map(|l| l.stats(id).delay_ms_avg).unwrap_or(0.0);
                     let there = l.and_then(|l| l.remote_stats(id)).map(|s| s.delay_ms_avg).unwrap_or(0.0);
-                    (if p.mode.receives() && here > 0.0 { here } else { there.max(here) }).round() as i64
+                    (if coming_in && here > 0.0 { here } else if going_out { there } else { here }).round() as i64
                 } else {
                     0
                 };
                 let locked = self.link.as_ref().and_then(|l| l.sound_locked(id)).unwrap_or(true);
                 json!({ "id": hex(&id.0), "name": p.name, "online": online, "locked": locked, "paused": p.paused, "mode": p.mode.key(), "source": p.source,
-                        "mic": mic_index(&p.mic), "mix": p.mix, "output": 0, "delayMs": delay, "away": p.away })
+                        "mic": mic_index(&p.mic), "mix": p.mix, "output": 0, "delayMs": delay, "away": p.away,
+                        "flowing": flowing, "theyPlay": they_play })
             })
             .collect();
         let found: Vec<Value> = self
@@ -1436,6 +1487,8 @@ impl State {
                 "yes"
             } else if self.settings.first_run {
                 "not yet, the welcome page isn't finished"
+            } else if self.blocked.settings || self.blocked.folder {
+                "no, its settings couldn't be read"
             } else if !self.settings.home_on && !self.settings.away_on {
                 "no, both switches are off"
             } else if self.trouble.is_empty() {
@@ -1444,6 +1497,25 @@ impl State {
                 "no, it couldn't start"
             }
         );
+        if self.blocked.any() || self.blocked.folder {
+            let mut what = Vec::new();
+            if self.blocked.folder {
+                what.push("the settings folder");
+            }
+            if self.blocked.settings {
+                what.push("settings");
+            }
+            if self.blocked.pcs {
+                what.push("paired PCs");
+            }
+            if self.blocked.key {
+                what.push("this PC's key");
+            }
+            s += &format!("Not allowed to read or save: {}\n", what.join(", "));
+        }
+        if self.blocked.settings || self.blocked.folder {
+            s += "Settings: couldn't be read, so the switches below are what Lantern Link is using now, not what was saved\n";
+        }
         let sound = match (self.sound.works, self.list_answered) {
             (false, _) => "PipeWire not found",
             (true, false) => "PipeWire found but not answering or not handling sound",
@@ -1451,6 +1523,41 @@ impl State {
         };
         s += &format!("Sound: {sound}\n");
         s += &format!("Paired PCs: {}, connected: {online}\n", self.saved.len());
+        // One line per PC, numbered rather than named, so the report holds
+        // no PC names.
+        for (n, p) in self.saved.iter().enumerate() {
+            let mode = match p.mode {
+                Mode::Send => "sends to it",
+                Mode::Receive => "receives from it",
+                Mode::Both => "both ways",
+                Mode::Off => "off",
+            };
+            let sends = if p.mode.sends() {
+                match p.source.as_str() {
+                    "mic" => ", sends a microphone",
+                    "apps" => ", sends chosen apps",
+                    "lantern" => ", sends a Lantern Audio mix",
+                    _ => ", sends everything you hear",
+                }
+            } else {
+                ""
+            };
+            s += &format!(
+                "PC {}: {mode}{sends}{}{}{}\n",
+                n + 1,
+                if p.away {
+                    ", in another home"
+                } else {
+                    ", at home"
+                },
+                if p.paused { ", paused" } else { "" },
+                if self.online(p) {
+                    ", connected"
+                } else {
+                    ", not connected"
+                }
+            );
+        }
         s += &format!(
             "Lock the sound: {}\n",
             if self.settings.lock_on { "on" } else { "off" }
@@ -1461,10 +1568,36 @@ impl State {
         );
         s += &format!(
             "PC in another home: {}\n",
-            if self.settings.away_on {
+            if self.settings.away_on && self.link.is_none() {
+                "on, stopped because Link isn't running".into()
+            } else if self.settings.away_on {
                 format!("on, router {}", self.router_info().state)
             } else {
                 "off".into()
+            }
+        );
+        s += &format!(
+            "Start at login: {}\n",
+            if self.settings.start_at_login {
+                "on"
+            } else {
+                "off"
+            }
+        );
+        if !self.login_trouble.is_empty() {
+            s += "Start at login problem: the login entry couldn't be saved or removed\n";
+        }
+        s += &format!(
+            "Closing the window: {}; minimizing: {}\n",
+            if self.settings.close_to_tray {
+                "keeps running in the tray"
+            } else {
+                "quits"
+            },
+            if self.settings.minimize_to_tray {
+                "goes to the tray"
+            } else {
+                "stays on the taskbar"
             }
         );
         s += &format!("Pairing: {}\n", self.pair.key());
@@ -1516,6 +1649,18 @@ struct Blocked {
     settings: bool,
     pcs: bool,
     key: bool,
+    /// The lantern-link folder itself can't be made (the .config folder
+    /// belongs to the administrator), so nothing can be saved at all.
+    folder: bool,
+}
+
+/// "so a", "so a and b", "so a, b and c".
+fn join_parts(parts: &[&str]) -> String {
+    match parts {
+        [] => "so some of it won't work".to_string(),
+        [one] => format!("so {one}"),
+        [rest @ .., last] => format!("so {} and {last}", rest.join(", ")),
+    }
 }
 
 impl Blocked {
@@ -1523,12 +1668,22 @@ impl Blocked {
         let denied = |r: std::io::Result<()>| {
             r.is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
         };
-        let all = denied(std::fs::read_dir(dir).map(|_| ()));
+        // A missing folder is made now (it would be at the first save): if
+        // that isn't allowed, nothing can be saved.
+        let folder = !dir.exists()
+            && std::fs::create_dir_all(dir).is_err_and(|e| {
+                matches!(
+                    e.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+                )
+            });
+        let all = folder || denied(std::fs::read_dir(dir).map(|_| ()));
         let file = |f: &str| all || denied(std::fs::File::open(dir.join(f)).map(|_| ()));
         Blocked {
             settings: file("settings.json"),
             pcs: file("pcs.json"),
             key: file("link-key"),
+            folder,
         }
     }
 
@@ -1543,17 +1698,20 @@ impl Blocked {
         if (self.key || self.settings) && !linking {
             parts.push("it isn't linking");
         }
+        if self.folder {
+            parts.push("it can't save anything");
+            let what = join_parts(&parts);
+            return format!(
+                "Lantern Link isn't allowed to make its settings folder (lantern-link, inside the .config folder in your home folder), {what} until that's fixed. This usually happens after an app was run as administrator (with sudo), because the .config folder then belongs to the administrator."
+            );
+        }
         if self.pcs {
             parts.push("your paired PCs don't show");
         }
         if self.settings || self.pcs {
             parts.push("it won't save changes");
         }
-        let what = match parts.as_slice() {
-            [] => "so some of it won't work".to_string(),
-            [one] => format!("so {one}"),
-            [rest @ .., last] => format!("so {} and {last}", rest.join(", ")),
-        };
+        let what = join_parts(&parts);
         format!(
             "Lantern Link isn't allowed to open some of its saved files (in the lantern-link folder, inside the .config folder in your home folder), {what} until that's fixed. This usually happens after Lantern Link was run as administrator (with sudo), because the files then belong to the administrator. The files haven't been changed."
         )
@@ -1730,6 +1888,7 @@ impl Engine {
             closing: Vec::new(),
             ins: HashMap::new(),
             outs: HashMap::new(),
+            heard: HashMap::new(),
             sound_live: false,
             retry: HashMap::new(),
             seq: HashMap::new(),

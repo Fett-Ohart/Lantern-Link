@@ -42,6 +42,16 @@ ApplicationWindow {
         if (it === null) return
         if (!it.visible) root.forceActiveFocus()
     }
+    // The same, for something that changed outside the window (the other PC
+    // went offline, the router or Lantern Audio stopped): focus goes to the
+    // top of the page, not to nothing, so the next Tab carries on there.
+    function dropHiddenFocusHere() {
+        var it = window.activeFocusItem
+        if (it === null) return
+        if (it.visible) return
+        root.forceActiveFocus()
+        if (!area.welcome) focusPageStart()
+    }
     // Focus left on nothing after a page change goes to that page's rail button,
     // so the next Tab carries on from there.
     function focusRail() {
@@ -74,8 +84,11 @@ ApplicationWindow {
         if (lastFocus !== null) return
         if (!hadFocus) return
         if (area.welcome) return
+        focusPageStart()
+    }
+    function focusPageStart() {
         if (page === 0) pcsPage.focusAfterRemove()
-        else if (page === 1) addPage.focusStart()
+        else if (page === 1 && addPage.step === "idle") addPage.focusStart()
         else focusRail()
     }
     // Something may have been hidden while another window was in front.
@@ -84,12 +97,12 @@ ApplicationWindow {
         target: window.link
         ignoreUnknownSignals: true
         function onFirstRunChanged() { Qt.callLater(window.dropHiddenFocus) }
-        function onRevisionChanged() { Qt.callLater(window.dropHiddenFocus) }
-        function onHomeOnChanged() { Qt.callLater(window.dropHiddenFocus) }
-        function onAwayOnChanged() { Qt.callLater(window.dropHiddenFocus) }
-        function onRouterStateChanged() { Qt.callLater(window.dropHiddenFocus) }
+        function onRevisionChanged() { Qt.callLater(window.dropHiddenFocusHere) }
+        function onHomeOnChanged() { Qt.callLater(window.dropHiddenFocusHere) }
+        function onAwayOnChanged() { Qt.callLater(window.dropHiddenFocusHere) }
+        function onRouterStateChanged() { Qt.callLater(window.dropHiddenFocusHere) }
         function onOwnTitleBarChanged() { Qt.callLater(window.dropHiddenFocus) }
-        function onLanternAudioRunningChanged() { Qt.callLater(window.dropHiddenFocus) }
+        function onLanternAudioRunningChanged() { Qt.callLater(window.dropHiddenFocusHere) }
         // Only when the step changes, so a backend that refreshes the name or
         // the code never clears what's being typed.
         function onPairStateChanged() { Qt.callLater(window.dropHiddenFocus); window.showIncoming() }
@@ -103,8 +116,11 @@ ApplicationWindow {
         if (!inFront) showFromTray()
         Qt.callLater(addPage.focusIncoming)
     }
-    // The saved look.
-    Component.onCompleted: if (link && link.style && Theme.styles[link.style]) Theme.name = link.style
+    // The saved look, at start and whenever the saved settings change it
+    // (for example once a settings file that couldn't be read is fixed).
+    function followStyle() { if (link && link.style && Theme.styles[link.style]) Theme.name = link.style }
+    Component.onCompleted: followStyle()
+    Connections { target: window.link; function onStyleChanged() { window.followStyle() } }
     property bool trayWanted: true
     readonly property var t: Theme.c
     readonly property bool ownBar: link ? link.ownTitleBar : true
@@ -188,8 +204,8 @@ ApplicationWindow {
                         objectName: "nav:" + modelData[2]
                         width: 56; height: 56
                         radius: window.t.metal ? 6 : (window.t.glow ? 18 : Math.min(window.t.radius + 6, 28))
-                        color: on ? (window.t.metal ? "#2d3a2b" : Qt.rgba(window.t.accent.r, window.t.accent.g, window.t.accent.b, 0.14))
-                                  : (navArea.containsMouse ? Qt.rgba(window.t.text.r, window.t.text.g, window.t.text.b, 0.06) : "transparent")
+                        color: on ? (window.t.metal ? "#2d3a2b" : Theme.tint(window.t.accent, 0.14))
+                                  : (navArea.containsMouse ? Theme.tint(window.t.text, 0.06) : "transparent")
                         border.color: on && window.t.metal ? window.t.accent : (activeFocus ? window.t.accent : "transparent")
                         border.width: (on && window.t.metal) || activeFocus ? 1 : 0
                         activeFocusOnTab: true
