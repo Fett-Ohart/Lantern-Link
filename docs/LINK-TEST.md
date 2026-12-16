@@ -32,7 +32,9 @@ How test 1 reaches the owner's PC: while **Let the test app connect** is
 on, Lantern Audio asks the home router (with its automatic setting, called
 UPnP) to let the test app in on one port, UDP 47800, to this one PC. The
 way in closes when the switch is turned off, and by itself within an hour
-if Lantern Audio stops suddenly. Nothing else on the PC is opened, and
+if Lantern Audio stops suddenly. Some routers only open it with no time
+limit. Then it stays open until you turn the switch off, so turn it off
+after the test. Nothing else on the PC is opened, and
 nothing goes through anyone else's service. If the router can't do this,
 the Link page shows how to set it up by hand in the router's settings
 (forward UDP port 47800 to the PC), and how to undo it afterwards.
@@ -51,9 +53,9 @@ A note on safety and privacy:
   PCs it keeps track of, and only sends sound to a PC that was paired with
   the code typed by the owner. The Link page always shows where a pairing
   request came from: only type the code if it's the friend's.
-- The pairing code in this test build is a stand-in, not a real lock yet
-  (real keys come later, see `LINK.md`). That's why the test only ever sends
-  test sounds, and why the switch should only be on during the test.
+- Pairing and sound are locked with keys (SPAKE2 for the code, then Noise),
+  and the pairing code itself never goes over the network. The test still
+  only sends test sounds, and the switch should only be on during the test.
 
 ## Test 1: a Windows PC somewhere else
 
@@ -101,7 +103,8 @@ text" mode is turned off in it).
    came from. If that's the friend's PC (the friend can check their own
    address by searching "what is my IP" in a web browser), type the code and
    press **Pair**.
-2. Pick a sound and turn on **Send the test sound**. A good order:
+2. The test sound starts by itself once paired (**Send the test sound**
+   turns on). Pick which sound plays. A good order:
    - **Test tones** for a minute.
    - **Left, then right**: a beep in the left speaker, then a lower beep in
      the right one, every two seconds. The friend checks they come from the
@@ -144,12 +147,12 @@ that setting too. The friend can delete the test app.
 3. In that folder, right-click an empty spot and choose **Open Terminal
    Here**. Type `./lantern-link-tester` and press Enter.
 4. Type PC 1's home network address and press Enter. Then do the same steps as test 1: read
-   the code, type it on PC 1, pick a sound, send, end with Enter.
+   the code, type it on PC 1, pick a sound, end with Enter.
 5. The report is saved on PC 2's Desktop (or next to the test app if there's
    no Desktop folder).
 
-PC 2 plays the sound with whichever of `aplay`, `pacat` or `pw-play` it has.
-If it has none, the test still checks every bit of sound, it just stays
+PC 2 plays the sound with the first of `pacat`, `aplay` or `pw-play` that it
+has (in that order). If it has none, the test still checks every bit of sound, it just stays
 silent.
 
 ## If something goes wrong
@@ -179,5 +182,6 @@ silent.
   (the test only checks OBS hears the speakers).
 - **Several hours** in a row, for slow clock drift (the long run gives a
   first measurement).
-- Delay tuning for home networks and **finding PCs at home by themselves**
-  (typing the address works now; auto-finding comes later).
+- Delay tuning for home networks. (Finding PCs at home by themselves is
+  done in Lantern Audio's "Your PCs at home"; the test app finds Lantern
+  Audio by the address you type.)

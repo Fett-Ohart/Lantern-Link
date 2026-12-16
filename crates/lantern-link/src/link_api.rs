@@ -11,17 +11,18 @@
 //!
 //! Like the device interface in Lantern Audio, the window never talks
 //! to the network directly. It asks a [`LinkTransport`] which PCs are there,
-//! pairs with one, sends sound blocks and reads what arrived. Today one
-//! transport exists:
+//! pairs with one, sends sound blocks and reads what arrived. One transport
+//! exists:
 //!
-//! - `UdpLink` ([`crate::link_udp`]): real network packets, used between
-//!   copies on the same PC for the demo and the tests. Its pairing checks
-//!   the flow only and is NOT protection yet; see `docs/LINK.md` for the
-//!   real design (a short code, then keys that only the user's own PCs hold,
-//!   with every packet locked to those keys).
+//! - `UdpLink` ([`crate::link_udp`]): real network packets, between PCs on
+//!   the home network (and copies on one PC for the demo and the tests).
+//!   Pairing and sound are locked by a [`crate::lock::Lock`]: with the real
+//!   one (SPAKE2 for the six-digit code, then Noise keys that only the
+//!   user's own PCs hold), the code never goes over the network and every
+//!   packet is locked to those keys. See `docs/LINK.md`.
 //!
-//! The full Link keeps this same interface, so the window and the shared
-//! checks in [`contract`] don't change when it arrives.
+//! Another transport would keep this same interface, so the window and the
+//! shared checks in [`contract`] wouldn't change.
 //!
 //! Sound travels in small blocks: 48,000 samples a second, two channels
 //! (left and right), 240 frames (5 ms) per block, as 16-bit numbers.
@@ -184,25 +185,65 @@ pub enum LinkError {
 impl fmt::Display for LinkError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            LinkError::UnknownPeer => write!(f, "that PC isn't around any more"),
-            LinkError::NotPaired => write!(f, "that PC isn't paired yet"),
-            LinkError::WrongCode => write!(f, "that code doesn't match the one on the other PC"),
-            LinkError::NoPairingStarted => write!(f, "the other PC hasn't asked to pair yet"),
-            LinkError::BadBlock => write!(f, "a sound block has the wrong size"),
-            LinkError::Io(why) => write!(f, "network problem: {why}"),
+            LinkError::UnknownPeer => write!(f, "That PC isn't around any more."),
+            LinkError::NotPaired => write!(f, "That PC isn't paired yet."),
+            LinkError::WrongCode => write!(f, "That code doesn't match the one on the other PC."),
+            LinkError::NoPairingStarted => write!(f, "The other PC hasn't asked to pair yet."),
+            LinkError::BadBlock => write!(f, "A sound block has the wrong size."),
+            LinkError::Io(why) => write!(f, "Network problem: {}", sentence(why)),
         }
     }
 }
 
 impl LinkError {
     /// The reason in plain words, without the "network problem:" lead-in,
-    /// for showing to people.
+    /// for showing to people: one whole sentence, starting with a capital
+    /// and ending with a full stop.
     pub fn plain(&self) -> String {
         match self {
-            LinkError::Io(why) => why.clone(),
-            other => other.to_string(),
+            LinkError::Io(why) => sentence(why),
+            other => sentence(&other.to_string()),
         }
     }
+}
+
+/// Longest PC name kept, in characters.
+pub const NAME_CHARS: usize = 60;
+
+/// A PC name as it's shown: control characters and invisible format
+/// characters (zero-width marks, right-to-left and other direction
+/// overrides, byte order marks) taken out, spaces trimmed, at most
+/// [`NAME_CHARS`] long. Names come from other PCs, so this keeps one from
+/// showing reversed, hidden or spilling into the text around it.
+pub fn clean_name(name: &str) -> String {
+    fn invisible(c: char) -> bool {
+        c.is_control()
+            || matches!(c,
+                '\u{00AD}' | '\u{061C}' | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{FEFF}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{E0000}'..='\u{E007F}')
+    }
+    let kept: String = name.chars().filter(|c| !invisible(*c)).collect();
+    kept.trim().chars().take(NAME_CHARS).collect::<String>().trim_end().to_string()
+}
+
+/// `text` as a sentence for the window: a capital first letter and one
+/// full stop at the end (none added after `.`, `?`, `!` or `…`).
+pub fn sentence(text: &str) -> String {
+    let t = text.trim();
+    let mut chars = t.chars();
+    let Some(first) = chars.next() else {
+        return "Something went wrong on the network.".into();
+    };
+    let mut out: String = first.to_uppercase().chain(chars).collect();
+    if !out.ends_with(['.', '?', '!', '…']) {
+        out.push('.');
+    }
+    out
 }
 
 impl std::error::Error for LinkError {}
@@ -263,6 +304,9 @@ pub struct LinkTotals {
     /// Packets from addresses Link doesn't talk to (the open internet,
     /// unless Link with a PC somewhere else is on), dropped unread.
     pub outside: u64,
+    /// Lantern Link packets from a copy that speaks another version of
+    /// Link (an older or newer app), dropped unread.
+    pub other_version: u64,
 }
 
 /// The interface every Link transport implements.
@@ -525,5 +569,37 @@ pub mod contract {
         sound_arrives_exactly(a, b, 60);
         forget_stops_sound(a, b);
         assert_eq!(a.send(b.id(), &Block { seq: 0, sent_us: 0, samples: vec![0; 3] }), Err(LinkError::NotPaired));
+    }
+}
+
+#[cfg(test)]
+mod plain_tests {
+    use super::*;
+
+    /// Every text for the window is one whole sentence: a capital first
+    /// letter and a single full stop at the end.
+    #[test]
+    fn plain_texts_are_whole_sentences() {
+        assert_eq!(LinkError::Io("the router said no".into()).plain(), "The router said no.");
+        assert_eq!(LinkError::Io("Type all 6 digits of the code.".into()).plain(), "Type all 6 digits of the code.");
+        assert_eq!(LinkError::Io("Is another copy open?".into()).plain(), "Is another copy open?");
+        assert_eq!(LinkError::Io(String::new()).plain(), "Something went wrong on the network.");
+        for e in [LinkError::UnknownPeer, LinkError::NotPaired, LinkError::WrongCode, LinkError::NoPairingStarted, LinkError::BadBlock] {
+            let t = e.plain();
+            assert!(t.starts_with(char::is_uppercase) && t.ends_with('.') && !t.ends_with(".."), "{t}");
+        }
+        assert_eq!(LinkError::Io("no route".into()).to_string(), "Network problem: No route.");
+    }
+
+    /// Names can't hide or reverse themselves with invisible characters,
+    /// and stay short.
+    #[test]
+    fn names_lose_invisible_characters() {
+        assert_eq!(clean_name("Stream\u{202E}CP gnimaerts"), "StreamCP gnimaerts");
+        assert_eq!(clean_name("\u{200B}\u{2066}Studio\u{2069}\u{FEFF} PC\u{200F}\u{7}\n"), "Studio PC");
+        assert_eq!(clean_name("  Living room  "), "Living room");
+        assert_eq!(clean_name("Büro-PC 日本"), "Büro-PC 日本");
+        assert_eq!(clean_name(&"é".repeat(200)).chars().count(), NAME_CHARS);
+        assert_eq!(clean_name("\u{202E}\u{200B}"), "");
     }
 }

@@ -91,8 +91,9 @@ PCs has to be reachable from outside on UDP port 47800:
   Lantern Link says so. The other PC can often be the reachable one instead.
 
 Only one of the two PCs needs to be reachable. Over the internet the sound
-is always locked. Linking two homes is built but hasn't been tested between
-two real homes yet.
+is always locked. Linking two homes is built into the Link test app today
+and comes to the apps next. It hasn't been tested between two real homes
+yet.
 
 ## How it works
 
@@ -105,10 +106,12 @@ two real homes yet.
   (ChaCha20-Poly1305) and checked against replays. Over the internet the
   sound is always locked. At home you can choose to turn the lock off for
   the sound only; pairing, keys and every other message stay locked.
-- **No outside services:** the PCs talk straight to each other over UDP
-  port 47800. Nothing goes through a server of ours or anyone else's. For a
-  PC somewhere else, Lantern Link can ask your home router (UPnP) to open
-  that one port, only while it is in use, and closes it again afterwards.
+- **No outside services:** the PCs talk straight to each other over UDP:
+  port 47801 between PCs at home, and port 47800 for a PC in another home
+  (in the Link test app today). Nothing goes through a server of ours or
+  anyone else's. For a PC somewhere else, Lantern Link can ask your home
+  router (UPnP) to open that one port while it is in use, and closes it
+  again afterwards.
 - **Steady sound:** sound goes in 5 ms blocks. The receiving PC keeps a
   small buffer that grows when the connection is uneven and shrinks again
   when it settles, so the delay stays as low as the connection allows.
@@ -168,9 +171,8 @@ cargo build --release -p lantern-link-tester
 
 Lantern Link started inside Lantern Audio, a native Linux app for Beacn
 audio gear, and it stays built into that app. There it can also take the
-place of Beacn's Link feature, with our own code: it shares no code with
-Beacn's Link, and you run Lantern Link on both PCs rather than mixing it with
-Beacn's Link app. You don't need Lantern Audio or any Beacn gear to use
+place of Beacn's Link feature, with our own original code that shares
+nothing with Beacn's Link. You don't need Lantern Audio or any Beacn gear to use
 Lantern Link on its own. Lantern Link and Lantern Audio are independent
 projects, not made by, approved by or affiliated with Beacn.
 

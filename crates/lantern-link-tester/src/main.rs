@@ -553,9 +553,15 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
             && last_hint.elapsed() >= Duration::from_secs(20)
         {
             last_hint = Instant::now();
-            println!("No answer from Lantern Audio yet. Please check the address you typed.");
-            println!("For a PC at home, it's the big address on Lantern Audio's Lantern Link");
-            println!("page. Also check that \"Let the test app connect\" is on there.");
+            if link.totals().other_version > 0 {
+                // Lantern Audio answered, but speaks another version of Link.
+                println!("The other PC uses a different version of Lantern Link. Please get the");
+                println!("newest test app on both PCs.");
+            } else {
+                println!("No answer from Lantern Audio yet. Please check the address you typed.");
+                println!("For a PC at home, it's the big address on Lantern Audio's Lantern Link");
+                println!("page. Also check that \"Let the test app connect\" is on there.");
+            }
             println!("Still trying. (You can type the address again if it was wrong.)");
             flush();
         }
@@ -755,7 +761,7 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
     }
     let seconds = start.elapsed().as_secs_f64();
     let output_text = match output_stopped {
-        Some(t) => format!("{first_output}, until the speakers stopped taking sound after {t:.0} seconds (after that the app only checked the sound)"),
+        Some(t) => format!("{first_output}, until the speakers stopped taking sound after {} (after that the app only checked the sound)", seconds_text(t)),
         None => out.describe(),
     };
     let how = ended.unwrap_or("Enter was pressed on the test app");
@@ -781,7 +787,7 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
     while lines.try_recv().is_ok() {}
     report.smooth = ask(lines, "Did the sound play smoothly? Type y or n, then Enter (or just Enter to skip): ");
     if report.smooth.is_some() {
-        report.obs = ask(lines, "Only if you had OBS open: did its Desktop Audio meter move with the sound? Type y or n. If not, just press Enter: ");
+        report.obs = ask(lines, "Only if you had OBS open: did its Desktop Audio meter move with the sound? Type y or n. Then press Enter. If you didn't have OBS open, just press Enter: ");
     }
     let saved = saver.now(&report) || saved;
     println!();
@@ -804,6 +810,12 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
         let _ = next_line(lines);
     }
     if report.verdict().starts_with("WORKED") { 0 } else { 1 }
+}
+
+/// A number of seconds in words: "1 second", "12 seconds".
+fn seconds_text(t: f64) -> String {
+    let n = t.round() as u64;
+    if n == 1 { "1 second".into() } else { format!("{n} seconds") }
 }
 
 fn drift(first: Option<(Instant, i64)>, last: Option<(Instant, i64)>) -> Option<f64> {
@@ -1453,7 +1465,14 @@ mod winbits {
 
 #[cfg(test)]
 mod tests {
-    use super::{near_miss, take_line, typed_here};
+    #[test]
+    fn seconds_read_plainly() {
+        assert_eq!(seconds_text(1.2), "1 second");
+        assert_eq!(seconds_text(0.4), "0 seconds");
+        assert_eq!(seconds_text(42.0), "42 seconds");
+    }
+
+    use super::{near_miss, seconds_text, take_line, typed_here};
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
     fn v4(a: u8, b: u8, c: u8, d: u8) -> IpAddr {

@@ -10,9 +10,10 @@
 //!   SPAKE2 for the six-digit code and Noise for keys and sealing, from
 //!   copied, well-known libraries;
 //! - [`PretendLock`] here follows exactly the same steps with plain
-//!   checksums, for this crate's own tests and the Link test app. It keeps
-//!   nothing secret, so [`Lock::real`] is false and Lantern Audio never
-//!   sends real sound through it.
+//!   checksums, for this crate's own tests only (the Link test app and
+//!   Lantern Audio use the real one). It keeps nothing secret, so
+//!   [`Lock::real`] is false and Lantern Audio never sends real sound
+//!   through it.
 //!
 //! Pairing (the PC showing the code is A, the PC where it's typed is B):
 //! 1. A: [`Lock::pair_as_shower`] gives a first message, sent with the ask.
@@ -157,9 +158,9 @@ impl ReplayWindow {
 // ---- The pretend lock -------------------------------------------------
 
 /// A lock with the same steps as the real one but no secrets at all: plain
-/// checksums instead of cryptography. For tests and the Link test app,
-/// which only ever send test sounds. Anyone on the network could read or
-/// fake what it protects.
+/// checksums instead of cryptography. For this crate's own tests only; the
+/// Link test app and Lantern Audio use the real lock. Anyone on the network
+/// could read or fake what it protects.
 pub struct PretendLock {
     key: [u8; KEY_LEN],
 }

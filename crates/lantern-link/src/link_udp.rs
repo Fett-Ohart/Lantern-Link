@@ -2,18 +2,15 @@
 // Copyright (C) 2026 Lantern Audio contributors
 //! `UdpLink`: Lantern Link over plain network packets (UDP).
 //!
-//! This is the foundation version. It really sends packets, so two copies on
-//! one PC exercise the same path as two PCs will: finding each other,
-//! pairing with a six-digit code, sending 5 ms sound blocks, putting them
-//! back in order, filling gaps with silence and counting everything.
+//! It finds other PCs (by address, or by a hello to the whole home
+//! network), pairs with a six-digit code, sends 5 ms sound blocks, puts
+//! them back in order, fills gaps with silence and counts everything.
 //!
-//! What it does NOT do yet (see docs/LINK.md for the design):
-//! - lock packets with keys. Pairing here checks the steps and the code,
-//!   but anyone on the network could read the sound or copy an id. That is
-//!   why the window only uses it between copies on the same PC for now;
-//! - find PCs on the home network by itself (copies are introduced by
-//!   address);
-//! - keep pairings after the app closes.
+//! The cryptography lives in a [`Lock`] (see `lock.rs`): with the real one
+//! (`lantern_lock::NoiseLock`, SPAKE2 for the code and Noise for keys and
+//! sessions) the code never goes over the network and every packet after
+//! pairing is locked. Saved pairings come back through [`UdpLink::remember`],
+//! so they last after the app closes. See docs/LINK.md for the design.
 //!
 //! It does measure the round trip and the difference between the two PCs'
 //! clocks (small Ping and Pong messages), so the delay it reports is right
@@ -615,26 +612,39 @@ pub struct UdpLink {
     held_starts: HashMap<SocketAddr, u64>,
 }
 
+/// A network error from the system in plain words for the window. The
+/// system's own text can be in any language and ends in "(os error N)", so
+/// the usual ones get fixed English sentences.
+fn os_error(e: std::io::Error) -> LinkError {
+    use std::io::ErrorKind as K;
+    LinkError::Io(match e.kind() {
+        K::AddrInUse => "That address is already in use.".into(),
+        K::NetworkUnreachable | K::HostUnreachable => "This PC isn't connected to a network that can reach that address.".into(),
+        K::NetworkDown => "This PC's network is down. Please check it's connected.".into(),
+        K::AddrNotAvailable => "This PC doesn't have that address.".into(),
+        K::PermissionDenied => "The system didn't let Link use the network. A firewall may be blocking it.".into(),
+        _ => format!("Link couldn't use the network ({e})."),
+    })
+}
+
 impl UdpLink {
     /// A copy named `name`, listening at `bind` (for example `127.0.0.1:0`
     /// for any free port on this PC only), with the pretend lock. For tests
-    /// and the Link test app only: the pretend lock keeps nothing secret.
+    /// only: the pretend lock keeps nothing secret.
     pub fn new(name: &str, bind: &str) -> Result<UdpLink, LinkError> {
         Self::with_lock(name, bind, Box::new(PretendLock::new()))
     }
 
     /// A copy with the given lock. Its id comes from the lock's key.
     pub fn with_lock(name: &str, bind: &str, lock: Box<dyn Lock>) -> Result<UdpLink, LinkError> {
-        let sock = UdpSocket::bind(bind).map_err(|e| {
-            // Fixed English text for a port in use: once the app sets its
-            // language, the system's own text comes translated, and callers
-            // look for "in use".
-            LinkError::Io(if e.kind() == std::io::ErrorKind::AddrInUse { "address already in use".into() } else { e.to_string() })
-        })?;
-        sock.set_nonblocking(true).map_err(|e| LinkError::Io(e.to_string()))?;
+        // Fixed English text for a port in use: once the app sets its
+        // language, the system's own text comes translated, and callers look
+        // for "in use".
+        let sock = UdpSocket::bind(bind).map_err(os_error)?;
+        sock.set_nonblocking(true).map_err(os_error)?;
         Ok(UdpLink {
             id: LinkId::from_key(&lock.public_key()),
-            name: name.chars().filter(|c| !c.is_control()).take(60).collect(),
+            name: clean_name(name),
             sock,
             lock,
             peers: HashMap::new(),
@@ -658,7 +668,7 @@ impl UdpLink {
         if !crate::net::allowed(to.ip()) && to.ip() != std::net::IpAddr::V4(std::net::Ipv4Addr::BROADCAST) {
             return Err(LinkError::Io("Only the home network can be searched.".into()));
         }
-        self.sock.set_broadcast(true).map_err(|e| LinkError::Io(e.to_string()))?;
+        self.sock.set_broadcast(true).map_err(os_error)?;
         let pkt = self.packet(Kind::Hello, &self.hello_body());
         self.send_to(to, &pkt)
     }
@@ -694,7 +704,7 @@ impl UdpLink {
             return Err(LinkError::UnknownPeer);
         }
         let addr = crate::net::parse_address_any(address).map_err(LinkError::Io)?;
-        let name: String = name.chars().filter(|c| !c.is_control()).take(60).collect();
+        let name = clean_name(name);
         let p = self.peers.entry(id).or_insert_with(|| Peer::new(PeerInfo { id, name: name.clone(), address: addr.to_string(), state: PeerState::Found }, addr));
         p.key = Some(key);
         Ok(())
@@ -790,10 +800,12 @@ impl UdpLink {
                 // other PC went away, or the session is broken. Start a new
                 // one (just below) with the saved key. The other PC may
                 // have restarted with its clock behind, so its next start
-                // can carry an older stamp than the last one taken.
+                // can carry an older stamp than the last one taken: that's
+                // allowed once, from its known address (see SessionInit).
+                // The last stamp taken is kept, so an old start recorded
+                // and played back from anywhere else is still refused.
                 p.session = None;
                 p.hs_sent = 0;
-                p.their_stamp = 0;
                 p.reply_cache = None;
             }
             // A session with a saved key, started (again) when there isn't
@@ -874,7 +886,7 @@ impl UdpLink {
     }
 
     fn send_to(&mut self, addr: SocketAddr, data: &[u8]) -> Result<(), LinkError> {
-        self.sock.send_to(data, addr).map(|_| ()).map_err(|e| LinkError::Io(e.to_string()))
+        self.sock.send_to(data, addr).map(|_| ()).map_err(os_error)
     }
 
     fn hello_body(&self) -> Vec<u8> {
@@ -920,7 +932,13 @@ impl UdpLink {
             return;
         }
         let Some((sender, kind, body)) = parse(data) else {
-            self.totals.malformed += 1;
+            if data.len() > 4 && &data[..4] == MAGIC && data[4] != VERSION {
+                // A Lantern Link copy of another version: the person needs
+                // to know, rather than blame the address.
+                self.totals.other_version += 1;
+            } else {
+                self.totals.malformed += 1;
+            }
             return;
         };
         if sender == self.id {
@@ -1227,7 +1245,12 @@ impl UdpLink {
                     self.hold_starts_from(from, now);
                     return;
                 }
-                if ans.stamp <= p.their_stamp {
+                // A PC that restarted with its clock behind sends older
+                // stamps. Once the session here has gone quiet (and nothing
+                // was taken since), such a start is taken from the PC's
+                // known address only; it can't move the address.
+                let came_back = p.session.is_none() && p.reply_cache.is_none() && from == p.addr;
+                if ans.stamp <= p.their_stamp && !came_back {
                     let addr = p.addr;
                     // An old start played back, or a repeat whose reply
                     // went missing.
@@ -1449,7 +1472,7 @@ impl LinkTransport for UdpLink {
         }
         let n = u32::from_le_bytes(random_bytes());
         let code = format!("{:06}", n % 1_000_000);
-        let (pairing, first) = self.lock.pair_as_shower(&code, me, peer).map_err(|_| LinkError::Io("the lock couldn't start".into()))?;
+        let (pairing, first) = self.lock.pair_as_shower(&code, me, peer).map_err(|_| LinkError::Io("Link's lock couldn't start the pairing.".into()))?;
         let ask: [u8; 8] = random_bytes();
         let now = self.clock();
         let p = self.peers.get_mut(&peer).unwrap();
@@ -1474,7 +1497,7 @@ impl LinkTransport for UdpLink {
         if code.len() != 6 {
             return Err(LinkError::WrongCode);
         }
-        let (pairing, proof) = self.lock.pair_as_typer(&code, me, peer, &a.first).map_err(|_| LinkError::Io("the other PC's pairing message was damaged".into()))?;
+        let (pairing, proof) = self.lock.pair_as_typer(&code, me, peer, &a.first).map_err(|_| LinkError::Io("The other PC's pairing message was damaged. Please try pairing again.".into()))?;
         let p = self.peers.get_mut(&peer).unwrap();
         let a = p.asked.as_mut().unwrap();
         let pkt = packet(me, Kind::PairProof, &[&a.ask[..], &[a.round], &proof].concat());
@@ -1673,8 +1696,7 @@ fn parse(data: &[u8]) -> Option<(LinkId, Kind, &[u8])> {
 fn parse_name(body: &[u8]) -> Option<String> {
     let n = *body.first()? as usize;
     let raw = body.get(1..1 + n)?;
-    let s = String::from_utf8_lossy(raw);
-    Some(s.chars().filter(|c| !c.is_control()).take(60).collect())
+    Some(clean_name(&String::from_utf8_lossy(raw)))
 }
 
 fn parse_audio(body: &[u8]) -> Option<Block> {
@@ -1944,6 +1966,24 @@ mod tests {
         b.handle(elsewhere, &packet(ai, Kind::HelloBack, &[5, b'E', b'v', b'i', b'l', b'!']));
         assert_eq!(b.peers[&ai].info.name, before);
         assert_eq!(b.peer_addr(ai), a.address().parse().ok().or(b.peer_addr(ai)));
+    }
+
+    /// A Link packet from a copy of another version is counted on its own,
+    /// not as junk, so the test app can say what's wrong.
+    #[test]
+    fn packets_from_another_version_are_counted_apart() {
+        let mut a = UdpLink::new("This PC", "127.0.0.1:0").unwrap();
+        let from: SocketAddr = "127.0.0.1:9".parse().unwrap();
+        let mut old = packet(a.id(), Kind::Hello, &[0]);
+        old[4] = VERSION - 1;
+        old[6] ^= 0xff;
+        a.handle(from, &old);
+        assert_eq!(a.totals().other_version, 1);
+        assert_eq!(a.totals().malformed, 0);
+        a.handle(from, b"LLNK");
+        a.handle(from, b"not a link packet at all");
+        assert_eq!(a.totals().other_version, 1);
+        assert_eq!(a.totals().malformed, 2);
     }
 
     #[test]
@@ -2300,6 +2340,18 @@ mod tests {
         contract::find_each_other(&mut a, &mut b);
         assert_eq!(b.peer(a.id()).unwrap().name, "Badnamewith control characters");
         assert_eq!(a.peer(b.id()).unwrap().name.len(), 60);
+    }
+
+    /// A name sent by another PC loses direction overrides and other
+    /// invisible characters, so it can't show reversed or hidden.
+    #[test]
+    fn names_from_other_pcs_lose_invisible_characters() {
+        let mut a = UdpLink::new("This PC", "127.0.0.1:0").unwrap();
+        let them = LinkId([9; 16]);
+        let raw = "\u{202E}CP gnimaertS\u{200B}\u{2066}";
+        let body = [&[raw.len() as u8][..], raw.as_bytes()].concat();
+        a.handle("127.0.0.1:9".parse().unwrap(), &packet(them, Kind::Hello, &body));
+        assert_eq!(a.peer(them).unwrap().name, "CP gnimaertS");
     }
 
     /// Throw away whatever has arrived for `l`, as if it went missing.
@@ -2709,17 +2761,30 @@ mod tests {
         let saved = b.pairings();
         // Which side's start made the session depends on the ids; make it
         // as if a took a start from b just now.
-        a.peers.get_mut(&bi).unwrap().their_stamp = a.clock();
+        let taken = a.clock();
+        a.peers.get_mut(&bi).unwrap().their_stamp = taken;
+        // The app uses a fixed port, so the restarted PC comes back from
+        // the same address.
+        let b_addr = b.address();
         drop(b);
-        let mut b = UdpLink::with_lock("Streaming PC", "127.0.0.1:0", Box::new(PretendLock::with_key(key))).unwrap();
+        let mut b = UdpLink::with_lock("Streaming PC", &b_addr, Box::new(PretendLock::with_key(key))).unwrap();
+        let b_addr: SocketAddr = b_addr.parse().unwrap();
+        assert_eq!(a.peer_addr(bi), Some(b_addr));
         b.clock_skew_us = -60_000_000;
         b.remember(ai, saved[0].1, &saved[0].2, &a.address()).unwrap();
-        let b_addr: SocketAddr = b.address().parse().unwrap();
         // The old session has gone quiet here: it's dropped and a new one
-        // can start, even with the older stamp.
+        // can start from the known address, even with the older stamp.
         a.peers.get_mut(&bi).unwrap().opened = a.clock() - SESSION_QUIET_US;
         a.keep_in_touch();
-        assert_eq!(a.peers[&bi].their_stamp, 0);
+        assert_eq!(a.peers[&bi].their_stamp, taken, "the last stamp taken is kept");
+        // b's own start, older than the one taken, is taken from b's known
+        // address.
+        let older = b.clock();
+        assert!(older < taken);
+        a.peers.get_mut(&bi).unwrap().last_answer = 0;
+        a.handle(b_addr, &session_init(&b, &a, older));
+        assert!(a.peers[&bi].ready(), "the start from the known address is taken");
+        assert_eq!(a.peers[&bi].their_stamp, older);
         let mut back = false;
         for _ in 0..800 {
             a.poll();
@@ -2733,6 +2798,35 @@ mod tests {
         assert!(back, "back in touch after the restart");
         a.peers.get_mut(&bi).unwrap().reset_sound();
         assert_eq!(send_and_play(&mut b, &mut a, 20).len(), 20, "sound flows again");
+    }
+
+    /// An old session start recorded earlier and played back from another
+    /// address, after the session has gone quiet, is refused: it doesn't
+    /// move the PC's address or mark it ready.
+    #[test]
+    fn an_old_start_played_back_from_elsewhere_after_a_quiet_spell_is_refused() {
+        let key = [7u8; KEY_LEN];
+        let mut a = UdpLink::new("This PC", "127.0.0.1:0").unwrap();
+        let mut b = UdpLink::with_lock("Streaming PC", "127.0.0.1:0", Box::new(PretendLock::with_key(key))).unwrap();
+        contract::find_each_other(&mut a, &mut b);
+        contract::pair_with_code(&mut a, &mut b);
+        let bi = b.id();
+        assert!(settle_udp(&mut a, &mut b, |a, b| a.pairings().len() == 1 && b.pairings().len() == 1));
+        let known = a.peer_addr(bi).unwrap();
+        let taken = a.clock();
+        a.peers.get_mut(&bi).unwrap().their_stamp = taken;
+        // A start recorded earlier, older than the last one taken.
+        let old = session_init(&b, &a, taken - 5_000_000);
+        drop(b);
+        a.peers.get_mut(&bi).unwrap().opened = a.clock() - SESSION_QUIET_US;
+        a.keep_in_touch();
+        assert!(a.peers[&bi].session.is_none());
+        a.peers.get_mut(&bi).unwrap().last_answer = 0;
+        let elsewhere: SocketAddr = "127.0.0.1:9".parse().unwrap();
+        a.handle(elsewhere, &old);
+        assert_eq!(a.peer_addr(bi), Some(known), "the address didn't move");
+        assert!(!a.peers[&bi].ready(), "not marked ready");
+        assert_eq!(a.peers[&bi].their_stamp, taken);
     }
 
     /// An IPv6 address can't be reached from this copy's IPv4 socket: a
@@ -2759,9 +2853,24 @@ mod tests {
         let taken = UdpSocket::bind("127.0.0.1:0").unwrap();
         let addr = taken.local_addr().unwrap().to_string();
         match UdpLink::new("This PC", &addr) {
-            Err(e) => assert_eq!(e, LinkError::Io("address already in use".into())),
+            Err(e) => assert_eq!(e, LinkError::Io("That address is already in use.".into())),
             Ok(_) => panic!("the port was free"),
         }
+    }
+
+    /// The system's network errors reach the window as plain sentences,
+    /// never as raw "(os error N)" text.
+    #[test]
+    fn network_errors_from_the_system_are_plain_sentences() {
+        use std::io::{Error, ErrorKind};
+        let unreachable = "This PC isn't connected to a network that can reach that address.";
+        for k in [ErrorKind::NetworkUnreachable, ErrorKind::HostUnreachable] {
+            assert_eq!(os_error(Error::from(k)).plain(), unreachable);
+        }
+        assert!(os_error(Error::from(ErrorKind::AddrInUse)).plain().contains("in use"));
+        assert!(os_error(Error::from(ErrorKind::PermissionDenied)).plain().contains("firewall"));
+        let other = os_error(Error::other("no buffer space")).plain();
+        assert_eq!(other, "Link couldn't use the network (no buffer space).");
     }
 
     /// The switch for unlocked sound at home: sound only goes unlocked

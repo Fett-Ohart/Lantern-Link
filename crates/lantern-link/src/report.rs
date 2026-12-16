@@ -107,10 +107,10 @@ impl TestReport {
             self.sound.map(|x| format!(" (mostly {})", x.label())).unwrap_or_default()
         ));
         t.push_str(&format!(
-            "{} never arrived ({:.2}%) and {} came too late or were dropped. The sound paused {} to wait for more.\n",
+            "{} never arrived ({:.2}%) and {}. The sound paused {} to wait for more.\n",
             count(s.lost, "block", "blocks"),
             pct(s.lost, s.received + s.lost),
-            s.late,
+            count(s.late, "came too late or was dropped", "came too late or were dropped"),
             count(s.underruns, "time", "times")
         ));
         t.push_str(&format!(
@@ -133,7 +133,7 @@ impl TestReport {
                 "The two PCs' clocks drift apart by about {:.1} parts per million ({:.1} ms per minute). {} skipped on purpose to keep the delay short.\n",
                 d.abs(),
                 d.abs() * 60.0 / 1000.0,
-                if s.trimmed == 1 { "1 block was".to_string() } else { format!("{} blocks were", s.trimmed) }
+                count(s.trimmed, "block was", "blocks were")
             ));
         }
         if !self.lock.is_empty() {
@@ -172,6 +172,7 @@ impl TestReport {
             ("refused_packets", self.totals.refused.to_string()),
             ("outside_packets", self.totals.outside.to_string()),
             ("junk_packets", self.totals.malformed.to_string()),
+            ("other_version_packets", self.totals.other_version.to_string()),
         ];
         for (k, v) in rows {
             t.push_str(&format!("{k}: {v}\n"));
@@ -224,6 +225,10 @@ mod tests {
         assert!(t.contains("paused 0 times"), "{t}");
         r.stats.underruns = 1;
         assert!(r.text().contains("paused 1 time to"), "{}", r.text());
+        assert!(r.text().contains("and 0 came too late or were dropped."), "{}", r.text());
+        r.stats.late = 1;
+        assert!(r.text().contains("and 1 came too late or was dropped."), "{}", r.text());
+        r.stats.late = 0;
         r.smooth = Some(false);
         assert!(r.verdict().contains("didn't sound smooth"));
         r.smooth = None;
