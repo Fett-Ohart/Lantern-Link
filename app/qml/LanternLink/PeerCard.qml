@@ -126,7 +126,7 @@ Card {
             Pick {
                 visible: pc.source === "mic"; x: pc.labelW + 8
                 objectName: "mic:" + pc.pid; Accessible.name: "Microphone"
-                model: pc.link ? pc.link.mics : []; currentIndex: pc.peer.mic || 0
+                model: pc.link ? pc.link.mics : []; chosen: pc.peer.mic || 0
                 onActivated: (i) => pc.link.setMic(pc.pid, i)
             }
             Row {
@@ -157,7 +157,7 @@ Card {
                 Pick {
                     visible: pc.windows
                     objectName: "output:" + pc.pid; Accessible.name: "Plays on"
-                    model: pc.link ? pc.link.outputs : []; currentIndex: pc.peer.output || 0
+                    model: pc.link ? pc.link.outputs : []; chosen: pc.peer.output || 0
                     onActivated: (i) => pc.link.setOutput(pc.pid, i)
                 }
             }

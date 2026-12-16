@@ -21,9 +21,17 @@ Flow {
         return w
     }
     width: Math.min(maxWidth, naturalWidth)
+    // The pill that had keyboard focus. A new list of options (Lantern Audio
+    // starting or stopping) makes new pills: focus goes to the same one.
+    property string held: ""
+    function checkHeld() {
+        for (var i = 0; i < pills.count; i++) { var it = pills.itemAt(i); if (it === null) continue; if (it.activeFocus) return }
+        held = ""
+    }
     Repeater {
         id: pills
         model: ch.options
+        onItemAdded: (i, it) => { if (ch.held !== "" && it.modelData[0] === ch.held) it.forceActiveFocus() }
         Rectangle {
             id: pillItem
             required property var modelData
@@ -33,6 +41,7 @@ Flow {
             color: on ? ch.t.accent : (area.containsMouse ? ch.t.panel2 : ch.t.well)
             border.color: on ? ch.t.accent : (activeFocus ? ch.t.accent : ch.t.border)
             activeFocusOnTab: true
+            onActiveFocusChanged: { if (activeFocus) ch.held = modelData[0]; else Qt.callLater(ch.checkHeld) }
             Accessible.role: Accessible.RadioButton
             Accessible.name: modelData[1]
             Accessible.checked: on

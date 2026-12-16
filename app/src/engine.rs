@@ -271,7 +271,13 @@ impl State {
         self.link
             .as_ref()
             .and_then(|l| l.peer(id))
-            .is_some_and(|p| p.state == PeerState::Paired)
+            .is_some_and(|p| {
+                // A saved PC that asks to pair again stays paired: the core
+                // keeps the old pairing until a new code is typed, so a
+                // faked ask can't cut the sound off.
+                p.state == PeerState::Paired
+                    || (p.state != PeerState::Found && self.saved.iter().any(|s| s.id() == id))
+            })
     }
 
     /// Paired, heard from lately, and its kind of linking is on.
@@ -701,7 +707,8 @@ impl State {
                 // once, or it was reached by its address): the core picked
                 // this PC to type the code.
                 let same = self.pair.peer() == Some(id)
-                    || matches!(&self.pair.step, Step::Reaching { addr: Some(t), .. } if addr.is_some_and(|a| same_place(a, *t)));
+                    || matches!(&self.pair.step, Step::Reaching { addr: Some(t), .. }
+                        if addr.is_some_and(|a| a == *t || (self.pair.away && same_place(a, *t))));
                 if same {
                     let away = self.pair.away;
                     self.begin(Step::Code(id), away, &name);
@@ -1385,6 +1392,10 @@ pub fn check_address(text: &str) -> String {
     if parts.len() == 4 && parts.iter().all(|p| all_digits(p) && p.len() <= 3) {
         if parts.iter().any(|p| p.parse::<u32>().unwrap_or(999) > 255) {
             return "That address has a number bigger than 255. Check it for a typo.".into();
+        }
+        if parts.iter().any(|p| p.len() > 1 && p.starts_with('0')) {
+            return "Leave out zeros at the front of a number. For example, type 0 instead of 000."
+                .into();
         }
         return String::new();
     }

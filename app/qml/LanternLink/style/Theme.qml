@@ -41,6 +41,14 @@ QtObject {
     // The app's font: Manrope (shipped in app/qml/LanternLink/fonts, SIL Open Font
     // License), in every style. The project owner picked it on Dec 15 2026.
     readonly property string font: c.font
+    // Loaded here, when the first text asks for its font, so every text is
+    // measured in Manrope from the start (not in the system's font first).
+    readonly property list<QtObject> fontFiles: [
+        FontLoader { source: "../fonts/Manrope-Bold.ttf" },
+        FontLoader { source: "../fonts/Manrope-Medium.ttf" },
+        FontLoader { source: "../fonts/Manrope-Regular.ttf" },
+        FontLoader { source: "../fonts/Manrope-SemiBold.ttf" }
+    ]
 
     // A PC name set apart from the words around it, so a right-to-left name
     // (Hebrew, Arabic) doesn't turn the whole line around. Missing names read

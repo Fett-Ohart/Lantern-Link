@@ -360,7 +360,7 @@ fn only_one_pairing_at_a_time_and_cancel_tells_nobody_a_code() {
         "already pairing"
     );
     assert_eq!(
-        a.e.call("connectTo", &[json!("192.168.1.20"), json!(false)]),
+        a.e.call("connectTo", &[json!("192.168.0.42"), json!(false)]),
         json!("Another pairing is under way. Finish or stop it first.")
     );
     wait_for("the code page", 10, || state(&b) == "code");
@@ -434,26 +434,30 @@ fn typed_addresses_are_checked() {
     addr(&a);
     assert_eq!(check_address(""), "Type the other PC's address first.");
     assert_eq!(
-        check_address("192.168.1.300"),
+        check_address("192.168.0.300"),
         "That address has a number bigger than 255. Check it for a typo."
     );
     assert_eq!(
-        check_address("192.168.1"),
+        check_address("192.168.0"),
         "That address needs four numbers with dots between them."
     );
     assert_eq!(
         check_address("not an address!"),
         "That doesn't look like an address. Check it for a typo."
     );
-    assert_eq!(check_address(" 192.168.1.20 "), "");
+    assert_eq!(check_address(" 192.168.0.42 "), "");
     assert_eq!(check_address("media-pc.local"), "");
-    assert_eq!(check_address("81.2.69.160:47800"), "");
     assert_eq!(
-        check_address("81.2.69.160:0"),
+        check_address("192.168.000.042"),
+        "Leave out zeros at the front of a number. For example, type 0 instead of 000."
+    );
+    assert_eq!(check_address("203.0.113.24:47800"), "");
+    assert_eq!(
+        check_address("203.0.113.24:0"),
         "The number after the colon has to be between 1 and 65535."
     );
     assert_eq!(
-        check_address("81.2.69.160:99999"),
+        check_address("203.0.113.24:99999"),
         "The number after the colon has to be between 1 and 65535."
     );
     assert_eq!(
@@ -462,17 +466,17 @@ fn typed_addresses_are_checked() {
     );
     // A PC in another home needs that switch on, and an internet address.
     assert_eq!(
-        a.e.call("connectTo", &[json!("81.2.69.160"), json!(true)]),
+        a.e.call("connectTo", &[json!("203.0.113.24"), json!(true)]),
         json!("Turn on \"Link with a PC in another home\" first.")
     );
     a.e.call("setAway", &[json!(true)]);
     assert_eq!(
-        a.e.call("connectTo", &[json!("192.168.1.20"), json!(true)]),
+        a.e.call("connectTo", &[json!("192.168.0.42"), json!(true)]),
         json!("That's an address at home. Use Add a PC for PCs at home.")
     );
     a.e.call("setHome", &[json!(false)]);
     assert_eq!(
-        a.e.call("connectTo", &[json!("192.168.1.20"), json!(false)]),
+        a.e.call("connectTo", &[json!("192.168.0.42"), json!(false)]),
         json!("Linking with your PCs at home is off.")
     );
 }
@@ -634,7 +638,7 @@ fn nothing_goes_on_the_network_during_the_welcome_page() {
     assert!(e.my_addr().is_none());
     assert_eq!(e.call("startPair", &[json!("00")]), json!(false));
     assert_eq!(
-        e.call("connectTo", &[json!("192.168.1.20"), json!(false)]),
+        e.call("connectTo", &[json!("192.168.0.42"), json!(false)]),
         json!("Finish the welcome page first.")
     );
     e.call("set", &[json!("firstRun"), json!(false)]);
@@ -1148,5 +1152,69 @@ fn the_report_during_the_welcome_page_says_link_waits_for_it() {
             .unwrap()
             .contains("Link running: not yet, the welcome page isn't finished"),
         "{r}"
+    );
+}
+
+#[test]
+fn a_pairing_ask_from_another_copy_on_the_same_pc_doesnt_take_over_a_typed_address() {
+    // Laptop reaches a typed address at home where nobody answers yet;
+    // Desk PC (the same IP, another port) presses Pair on Laptop meanwhile.
+    let a = pc("ask-same-ip-a", "Desk PC");
+    let c = pc("ask-same-ip-c", "Laptop");
+    let ca = addr(&c);
+    a.e.set_find_at(vec![ca]);
+    let id = found_id(&a, "Laptop");
+    let free = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    assert_eq!(
+        c.e.call("connectTo", &[json!(free.to_string()), json!(false)]),
+        json!("")
+    );
+    assert_eq!(state(&c), "showing");
+    assert_eq!(a.e.call("startPair", &[json!(id)]), json!(true));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(
+        state(&c),
+        "showing",
+        "Laptop still reaches the address it was given"
+    );
+}
+
+#[test]
+fn a_paired_pc_asked_to_pair_again_keeps_its_sound() {
+    let (a, b) = two("repair-ask");
+    pair(&a, &b);
+    a.e.call("cancelPair", &[]);
+    b.e.call("cancelPair", &[]);
+    wait_for("online", 10, || snap(&a)["peers"][0]["online"] == true);
+    let aid = a.e.with(|s| s.link.as_ref().unwrap().id());
+    // Stream PC's core asks Desk PC to pair again, from its real address.
+    assert!(b.e.with(|s| s.link.as_mut().unwrap().start_pairing(aid).is_ok()));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        snap(&a)["peers"][0]["online"],
+        true,
+        "still online while asked"
+    );
+    let before = a.heard.played.load(Ordering::Relaxed);
+    std::thread::sleep(Duration::from_millis(1000));
+    assert!(
+        a.heard.played.load(Ordering::Relaxed) > before,
+        "sound keeps playing while asked"
+    );
+    a.e.call("cancelPair", &[]);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        snap(&a)["peers"][0]["online"],
+        true,
+        "Not now leaves it online"
+    );
+    let before = a.heard.played.load(Ordering::Relaxed);
+    std::thread::sleep(Duration::from_millis(1000));
+    assert!(
+        a.heard.played.load(Ordering::Relaxed) > before,
+        "sound keeps playing after Not now"
     );
 }

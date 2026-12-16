@@ -8,6 +8,13 @@ import LanternLink
 ComboBox {
     id: cb
     readonly property var t: Theme.c
+    // The entry to show. A new list (a device plugged in) makes ComboBox go
+    // back to the first entry by itself, so it's put back each time.
+    property int chosen: 0
+    currentIndex: chosen
+    onModelChanged: Qt.callLater(cb.showChosen)
+    onChosenChanged: showChosen()
+    function showChosen() { if (currentIndex !== chosen) currentIndex = chosen }
     implicitWidth: 260; implicitHeight: 38
     font.family: Theme.font; font.pixelSize: 13
     // Device names, exactly as other apps list them: never in capitals.

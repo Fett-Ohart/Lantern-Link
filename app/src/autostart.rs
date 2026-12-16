@@ -57,9 +57,21 @@ pub fn program() -> Option<PathBuf> {
             .map(PathBuf::from)
             .filter(|p| p.is_absolute() && p.is_file());
     }
-    // A program replaced by an update while running shows as
-    // "... (deleted)" and is no longer there: no program then either.
-    exe.filter(|p| p.is_absolute() && p.is_file())
+    exe.and_then(still_there)
+}
+
+/// The running program's file, if it's still there. One replaced by an
+/// update while running shows as "... (deleted)": the new one is at the
+/// same place.
+fn still_there(exe: PathBuf) -> Option<PathBuf> {
+    if !exe.is_absolute() {
+        return None;
+    }
+    if exe.is_file() {
+        return Some(exe);
+    }
+    let path = PathBuf::from(exe.to_str()?.strip_suffix(" (deleted)")?);
+    path.is_file().then_some(path)
 }
 
 /// Quote a path for a desktop entry's `Exec=` line. The quoting rules
@@ -183,6 +195,21 @@ pub fn refresh() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_program_replaced_by_an_update_is_found_at_its_place() {
+        let d = std::env::temp_dir().join(format!("ll-exe-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let prog = d.join("lantern-link");
+        std::fs::write(&prog, "new").unwrap();
+        let shown = d.join("lantern-link (deleted)");
+        assert_eq!(super::still_there(shown), Some(prog.clone()));
+        assert_eq!(super::still_there(prog.clone()), Some(prog.clone()));
+        std::fs::remove_file(&prog).unwrap();
+        assert_eq!(super::still_there(d.join("lantern-link (deleted)")), None);
+        assert_eq!(super::still_there(PathBuf::from("lantern-link")), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {

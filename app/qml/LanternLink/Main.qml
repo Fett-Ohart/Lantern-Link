@@ -78,14 +78,6 @@ ApplicationWindow {
     readonly property var t: Theme.c
     readonly property bool ownBar: link ? link.ownTitleBar : true
 
-    Item {
-        visible: false
-        Repeater {
-            model: ["Manrope-Bold.ttf", "Manrope-Medium.ttf", "Manrope-Regular.ttf", "Manrope-SemiBold.ttf"]
-            Item { id: fontItem; required property string modelData; FontLoader { source: "fonts/" + fontItem.modelData } }
-        }
-    }
-
     // ---- Tray -------------------------------------------------------------
     Loader {
         id: trayLoader
@@ -120,8 +112,13 @@ ApplicationWindow {
     function minimizeButton() { if (link.minimizeToTray && trayWorks) hideToTray(); else window.showMinimized() }
     function maximizeButton() { if (visibility === Window.Maximized) window.showNormal(); else window.showMaximized() }
     onClosing: (close) => { if (!quitting && link.closeToTray && trayWorks) { close.accepted = false; hideToTray() } }
-    // Meters only move while the window can be seen.
-    Binding { target: window.link; property: "metering"; value: window.visible && window.visibility !== Window.Minimized }
+    // Meters only move while they can be seen: Your PCs on screen, with a
+    // PC online.
+    Binding {
+        target: window.link; property: "metering"
+        value: window.visible && window.visibility !== Window.Minimized && window.page === 0
+               && window.link.peers.some(function (p) { return p.online === true })
+    }
 
     Item {
         id: root

@@ -568,6 +568,32 @@ class Window_(unittest.TestCase):
         self.assertFalse(w.call(w.link, "simIncoming", "Laptop"))
         self.assertIn("Another pairing", w.call(w.link, "connectTo", "192.168.0.42", False))
 
+    def test_focus_stays_on_its_pill_when_lantern_audio_starts_or_stops(self):
+        w = self.w
+        w.find("choice:source:p1:mic").forceActiveFocus(); wait(40)
+        running = w.link.property("lanternAudioRunning")
+        w.link.setProperty("lanternAudioRunning", not running); wait(150)
+        self.assertEqual(w.win.activeFocusItem().objectName(), "choice:source:p1:mic")
+        w.link.setProperty("lanternAudioRunning", running); wait(150)
+        self.assertEqual(w.win.activeFocusItem().objectName(), "choice:source:p1:mic")
+
+    def test_text_is_measured_in_the_apps_own_font(self):
+        # Measured before Manrope loaded, short texts were cut off or
+        # wrapped on PCs whose own font is narrower.
+        t = self.w.find("peer:p1:state")
+        self.assertAlmostEqual(t.property("naturalWidth"), t.implicitWidth(), delta=1)
+        self.assertFalse(t.property("truncated"))
+
+    def test_meters_only_run_on_your_pcs(self):
+        w = self.w
+        w.page(0)
+        self.assertTrue(w.link.property("metering"))
+        for page in (1, 2, 3):
+            w.page(page)
+            self.assertFalse(w.link.property("metering"), page)
+        w.page(0)
+        self.assertTrue(w.link.property("metering"))
+
     def test_focus_leaves_controls_hidden_from_outside(self):
         w = self.w
         w.find("peer:p1:pause").forceActiveFocus(); wait(40)

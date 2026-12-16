@@ -74,8 +74,10 @@ class FakeCore(QObject):
     def tray_ready(self):
         return False
 
+    at_login = False
+
     def _get_login(self):
-        return False
+        return self.at_login
     started_at_login = Property(bool, _get_login, constant=True)
 
 
@@ -84,7 +86,11 @@ KEEP = []
 ENGINE = None
 
 
-def make(source):
+def make_keep_login(source):
+    return make(source, keep_login=True)
+
+
+def make(source, keep_login=False):
     global CORE
     app()
     if CORE is None:
@@ -103,6 +109,8 @@ def make(source):
     CORE.answers = {}
     CORE._last = ""
     CORE.damaged = False
+    if not keep_login:
+        CORE.at_login = False
     # One engine for every test: a singleton instance belongs to one engine.
     global ENGINE
     if ENGINE is None:
@@ -184,14 +192,14 @@ class RealLinkTests(unittest.TestCase):
         self.assertTrue(call("setMic", pid, 0))
         self.assertTrue(call("startPair", "bb" * 16))
         CORE.answers["connectTo"] = "Linking with your PCs at home is off."
-        self.assertEqual(call("connectTo", "192.168.1.20", False), "Linking with your PCs at home is off.")
+        self.assertEqual(call("connectTo", "192.168.0.42", False), "Linking with your PCs at home is off.")
         CORE.answers["rename"] = "Office PC"
         self.assertEqual(call("rename", "  Office PC "), "Office PC")
         CORE.answers["submitCode"] = False
         self.assertFalse(call("submitCode", "123456"))
         self.assertIn(("setMode", [pid, "send"]), CORE.calls)
         self.assertIn(("setPaused", [pid, True]), CORE.calls)
-        self.assertIn(("connectTo", ["192.168.1.20", False]), CORE.calls)
+        self.assertIn(("connectTo", ["192.168.0.42", False]), CORE.calls)
         self.assertIn(("submitCode", ["123456"]), CORE.calls)
 
     def test_peer_and_level(self):
@@ -354,6 +362,32 @@ class PairingOnRealLink(unittest.TestCase):
         texts = visible_texts(self.win.contentItem())
         self.assertTrue(any(t.startswith("Lantern Link 0.1.0 · free") for t in texts), texts[-5:])
 
+
+    def test_the_microphone_list_keeps_showing_the_chosen_one_when_a_device_comes(self):
+        CORE.state.update(peers=[dict(PEER, source="mic", mic=1)], mics=["USB microphone", "Headset microphone"])
+        wait(300)
+        pick = find_item(self.win.contentItem(), "mic:" + PEER["id"])
+        self.assertEqual(pick.property("displayText"), "Headset microphone")
+        CORE.state["mics"] = ["USB microphone", "Headset microphone", "Capture card"]
+        wait(300)
+        self.assertEqual(pick.property("displayText"), "Headset microphone")
+
+
+class StartedAtLogin(unittest.TestCase):
+    def test_a_window_opened_while_waiting_for_the_tray_stays_open(self):
+        from PySide6.QtGui import QWindow
+        make("import LanternLink\nRealLink { }")  # resets the stand-in core
+        CORE.at_login = True
+        engine, win = make_keep_login("import LanternLink\nApp { trayWanted: false }")
+        wait(500)
+        self.assertFalse(win.property("visible"), "waits in the tray at login")
+        CORE.show_requested.emit()  # opened from the app menu
+        wait(10800)
+        self.assertTrue(win.property("visible"))
+        self.assertNotEqual(win.property("visibility"), QWindow.Visibility.Minimized)
+        win.close()
+        win.deleteLater()
+        wait(20)
 
 if __name__ == "__main__":
     unittest.main()

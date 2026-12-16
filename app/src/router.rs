@@ -29,7 +29,10 @@ pub enum RouterLook {
 const LEASE_S: u32 = 3600;
 /// How often the port is asked for again while the switch is on. Short
 /// enough that a new Wi-Fi network or a new address is noticed soon.
+#[cfg(not(test))]
 const RENEW: Duration = Duration::from_secs(600);
+#[cfg(test)]
+const RENEW: Duration = Duration::from_secs(2);
 /// After the router couldn't be found or said no, ask again this often (a
 /// PC that started before its network was up, or a router that restarted).
 const ASK_AGAIN: Duration = Duration::from_secs(60);
@@ -214,9 +217,12 @@ fn ask(
         // Wall-clock time, so time spent asleep counts toward the lease.
         let mut last_ask: Option<SystemTime> = None;
         let mut moved = false;
+        // Renewals that failed in a row.
+        let mut failed = 0;
         while !stop.load(Ordering::Relaxed) {
             let due = last_ask.is_none_or(|t| t.elapsed().map_or(true, |e| e >= RENEW));
             if due {
+                let mut no_answer = false;
                 if opened {
                     // Look for the router again: this PC may be on another
                     // network now, or have a new address on this one.
@@ -225,8 +231,9 @@ fn ask(
                         _ => upnp::find_router(Duration::from_secs(3)),
                     };
                     // No answer this once (a busy router, a dropped packet)
-                    // counts as the same router; only a different answer
-                    // means this PC moved.
+                    // counts as the same router if the renewal still works;
+                    // a different answer means this PC moved.
+                    no_answer = again.is_err();
                     let same = again.as_ref().map_or(true, |r| {
                         r.local_ip == router.local_ip
                             && r.external_ip().map_or(true, |ip| Some(ip) == outside)
@@ -240,6 +247,7 @@ fn ask(
                 match router.open(port, LEASE_S) {
                     Ok(_) => {
                         opened = true;
+                        failed = 0;
                         set(RouterInfo {
                             state: "open",
                             outside: outside_text.clone(),
@@ -251,8 +259,16 @@ fn ask(
                         set(RouterInfo::new("refused"));
                         break;
                     }
-                    // A renewal that fails leaves the old opening (it lasts an hour).
-                    Err(_) => {}
+                    // No router answers and the old one can't be reached:
+                    // this PC is on another network (a hotspot, a café), so
+                    // the old address no longer reaches it. Several failed
+                    // renewals in a row mean the opening ran out too.
+                    Err(_) if no_answer || failed >= 2 => {
+                        moved = true;
+                        break;
+                    }
+                    // One failed renewal leaves the old opening (it lasts an hour).
+                    Err(_) => failed += 1,
                 }
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -271,4 +287,95 @@ fn ask(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{TcpListener, TcpStream, UdpSocket};
+
+    /// The pretend router behind a switch: turned off, nothing answers, like
+    /// a laptop taken from home to a café.
+    fn router_behind_a_switch(alive: Arc<AtomicBool>) -> SocketAddr {
+        let fake = lantern_link::upnp::fake::start(Default::default());
+        let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
+        probe
+            .send_to(b"M-SEARCH * HTTP/1.1\r\n\r\n", fake.ssdp)
+            .unwrap();
+        let mut b = [0u8; 2048];
+        let (n, _) = probe.recv_from(&mut b).unwrap();
+        let text = String::from_utf8_lossy(&b[..n]).to_string();
+        let loc = text.lines().find(|l| l.starts_with("LOCATION")).unwrap();
+        let http: SocketAddr = loc
+            .trim_start_matches("LOCATION: http://")
+            .split('/')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        let paddr = proxy.local_addr().unwrap();
+        let on = alive.clone();
+        std::thread::spawn(move || {
+            let _keep = fake;
+            for c in proxy.incoming() {
+                let Ok(mut c) = c else { continue };
+                if !on.load(Ordering::SeqCst) {
+                    continue;
+                }
+                let Ok(mut up) = TcpStream::connect(http) else {
+                    continue;
+                };
+                let (mut c2, mut up2) = (c.try_clone().unwrap(), up.try_clone().unwrap());
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut c2, &mut up2);
+                });
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut up, &mut c);
+                });
+            }
+        });
+        let relay = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let raddr = relay.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 2048];
+            while let Ok((_, from)) = relay.recv_from(&mut buf) {
+                if !alive.load(Ordering::SeqCst) {
+                    continue;
+                }
+                let ans = format!(
+                    "HTTP/1.1 200 OK\r\nST: upnp:rootdevice\r\nLOCATION: http://{paddr}/rootDesc.xml\r\n\r\n"
+                );
+                let _ = relay.send_to(ans.as_bytes(), from);
+            }
+        });
+        raddr
+    }
+
+    fn wait_until(run: &RouterRun, secs: u64, f: impl Fn(&RouterInfo) -> bool) -> RouterInfo {
+        let t0 = Instant::now();
+        loop {
+            let i = run.info();
+            if f(&i) || t0.elapsed() > Duration::from_secs(secs) {
+                return i;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    fn on_a_network_with_no_router_the_way_in_stops_showing_as_open() {
+        let alive = Arc::new(AtomicBool::new(true));
+        let at = router_behind_a_switch(alive.clone());
+        let run = RouterRun::start(RouterLook::At(at), 47977);
+        assert_eq!(wait_until(&run, 10, |i| i.state == "open").state, "open");
+        alive.store(false, Ordering::SeqCst);
+        let after = wait_until(&run, 20, |i| i.state != "open");
+        assert_ne!(after.state, "open", "{after:?}");
+        assert!(
+            after.outside.is_empty(),
+            "the old address isn't shown: {after:?}"
+        );
+        run.finish();
+    }
 }

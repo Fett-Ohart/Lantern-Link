@@ -13,7 +13,12 @@
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+/// Set once the window has closed for good: a copy started now isn't told
+/// "ok", so it waits for this one to finish instead of giving up.
+pub static QUITTING: AtomicBool = AtomicBool::new(false);
 
 /// Where the socket lives. LANTERN_LINK_INSTANCE_SOCKET overrides it (the tests
 /// and the self-test use their own so they never touch a real running copy).
@@ -124,8 +129,9 @@ pub fn claim(path: &Path) -> std::io::Result<Claimed> {
 }
 
 /// Answer other copies until the app exits. Calls `on_show` for each
-/// "show" request; anything else is ignored.
-pub fn serve(claimed: Claimed, on_show: impl Fn() + Send + 'static) {
+/// "show" request and answers "ok" only if the window will come up;
+/// anything else is ignored.
+pub fn serve(claimed: Claimed, on_show: impl Fn() -> bool + Send + 'static) {
     std::thread::spawn(move || {
         let Claimed { listener, _lock } = claimed;
         for conn in listener.incoming() {
@@ -133,8 +139,7 @@ pub fn serve(claimed: Claimed, on_show: impl Fn() + Send + 'static) {
             let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
             let mut line = String::new();
             let ok = BufReader::new(&conn).read_line(&mut line).is_ok();
-            if ok && line.trim() == "show" {
-                on_show();
+            if ok && line.trim() == "show" && !QUITTING.load(Ordering::SeqCst) && on_show() {
                 let _ = conn.write_all(b"ok\n");
             }
         }
@@ -162,7 +167,7 @@ mod tests {
     fn a_second_copy_asks_the_first_to_show() {
         let p = sock("show");
         let (tx, rx) = mpsc::channel();
-        serve(claim(&p).unwrap(), move || tx.send(()).unwrap());
+        serve(claim(&p).unwrap(), move || tx.send(()).is_ok());
         assert!(ask_running_copy_to_show(&p));
         rx.recv_timeout(Duration::from_secs(2))
             .expect("first copy was asked to show");
@@ -217,7 +222,7 @@ mod tests {
         assert!(p.exists());
         assert!(!ask_running_copy_to_show(&p));
         let (tx, rx) = mpsc::channel();
-        serve(claim(&p).unwrap(), move || tx.send(()).unwrap());
+        serve(claim(&p).unwrap(), move || tx.send(()).is_ok());
         assert!(ask_running_copy_to_show(&p));
         rx.recv_timeout(Duration::from_secs(2)).unwrap();
     }
@@ -237,7 +242,7 @@ mod tests {
     fn junk_requests_are_ignored() {
         let p = sock("junk");
         let (tx, rx) = mpsc::channel();
-        serve(claim(&p).unwrap(), move || tx.send(()).unwrap());
+        serve(claim(&p).unwrap(), move || tx.send(()).is_ok());
         let mut s = UnixStream::connect(&p).unwrap();
         s.write_all(b"rm -rf /\n").unwrap();
         drop(s);

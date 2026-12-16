@@ -23,7 +23,9 @@ Main {
         property int looks: 0
         interval: 250; repeat: true
         onTriggered: {
-            if (app.trayWorks) { stop(); return }
+            // Opened meanwhile (from the menu, or a PC asking to pair):
+            // leave it open.
+            if (app.trayWorks || app.visible) { stop(); return }
             if (LinkCore.tray_ready()) { app.reloadTray(); if (app.trayWorks) { stop(); return } }
             if (++looks >= 40) { stop(); app.showMinimized() }
         }

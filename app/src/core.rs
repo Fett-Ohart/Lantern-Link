@@ -215,9 +215,7 @@ impl qobject::LinkCore {
         if let Some(listener) = taken {
             self.as_mut().rust_mut().get_mut().listening = true;
             let qt = self.qt_thread();
-            app_instance::serve(listener, move || {
-                let _ = qt.queue(|me| me.show_requested());
-            });
+            app_instance::serve(listener, move || qt.queue(|me| me.show_requested()).is_ok());
         }
     }
 }

@@ -263,11 +263,10 @@ pub fn load_pcs(path: &Path) -> Vec<SavedPc> {
         let Ok(addr) = address.parse::<std::net::SocketAddr>() else {
             continue;
         };
-        let away = it["away"].as_bool().unwrap_or(false);
-        // A PC at home is only ever saved with a home or private address.
-        if !away && !lantern_link::net::allowed(addr.ip()) {
-            continue;
-        }
+        // A PC at home is only saved with a home or private address now. An
+        // older copy could save one it last heard over the internet: keep
+        // its pairing, as a PC in another home (always locked).
+        let away = it["away"].as_bool().unwrap_or(false) || !lantern_link::net::allowed(addr.ip());
         let mut pc = SavedPc::new(
             key,
             it["name"].as_str().unwrap_or(""),
@@ -411,17 +410,20 @@ mod tests {
             );
         }
         assert_eq!(load_pcs(&p), vec![a.clone(), b]);
-        // A home PC with an internet address, a bad key and junk are skipped.
+        // A bad key and junk are skipped; a home PC last heard over the
+        // internet (saved by an older copy) is kept as a PC in another home.
         std::fs::write(
             &p,
             format!(
-                r#"[{{"key":"{}","address":"8.8.8.8:47800","away":false}},{{"key":"zz"}},7,{}]"#,
+                r#"[{{"key":"{}","address":"203.0.113.24:47800","away":false}},{{"key":"zz"}},7,{}]"#,
                 hex(&[1; KEY_LEN]),
                 pcs_json(&[a.clone()])[0]
             ),
         )
         .unwrap();
-        assert_eq!(load_pcs(&p), vec![a]);
+        let mut moved = SavedPc::new([1; KEY_LEN], "", "203.0.113.24:47800", true);
+        moved.mode = Mode::Both;
+        assert_eq!(load_pcs(&p), vec![moved, a]);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

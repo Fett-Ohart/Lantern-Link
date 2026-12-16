@@ -45,16 +45,33 @@ pub fn run() -> i32 {
 
     // Take the socket now, before Link starts, so two copies started at the
     // same moment can't both run. The window serves it once it's up.
-    match app_instance::claim(&path) {
-        Ok(claimed) => *CLAIMED.lock().unwrap_or_else(|e| e.into_inner()) = Some(claimed),
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-            if !started_at_login() {
-                app_instance::ask_running_copy_to_show(&path);
+    // A copy that is closing doesn't answer: wait a few seconds for it to
+    // finish, then start.
+    let mut tries = 0;
+    loop {
+        match app_instance::claim(&path) {
+            Ok(claimed) => {
+                *CLAIMED.lock().unwrap_or_else(|e| e.into_inner()) = Some(claimed);
+                break;
             }
-            return 0;
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                if started_at_login() {
+                    return 0;
+                }
+                if app_instance::ask_running_copy_to_show(&path) {
+                    println!("Lantern Link is already running, so its window was brought up.");
+                    return 0;
+                }
+                tries += 1;
+                if tries >= 40 {
+                    eprintln!("Another Lantern Link is still closing. Try again in a moment.");
+                    return 1;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            // The socket can't be made (no runtime folder): run without it.
+            Err(_) => break,
         }
-        // The socket can't be made (no runtime folder): run without it.
-        Err(_) => {}
     }
 
     // A Qt Widgets app object, because the tray menu needs Widgets on KDE
@@ -90,6 +107,7 @@ pub fn run() -> i32 {
         // SAFETY: `app` is the live app object made above, on this thread.
         unsafe { lantern_link_app_exec(app) }
     };
+    app_instance::QUITTING.store(true, std::sync::atomic::Ordering::SeqCst);
     // Close the window and Link properly, but leave Qt's own last clean-up
     // to the system: Qt 6.4 can crash in it when fonts were loaded from
     // inside the app. The app object is never deleted, for the same reason.
