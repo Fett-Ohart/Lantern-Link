@@ -1,0 +1,171 @@
+# Lantern Link
+
+Lantern Link sends sound from the PC with the Beacn gear (running Lantern
+Audio on Linux) to another of the user's PCs on the same home network, for
+example a streaming PC. It does the same job as Beacn's own Link, but it is
+our own design: it shares no code with Beacn's Link and does not work with
+Beacn's Link app.
+
+Lantern Audio itself stays a Linux app. The other PC runs either Lantern
+Audio (Linux) or the small Lantern Link receiver (Windows, later).
+
+## Where it stands (foundation, Dec 2026)
+
+| Part | State |
+| --- | --- |
+| Shared Link code (`crates/lantern-link`) | Done. Plain Rust with no outside libraries; Lantern Audio and the test app both build on it, and so will the Windows receiver. |
+| Link interface (`link_api.rs`, `LinkTransport`) | Done. Like the device interface: the window never talks to the network itself. |
+| Shared checks (`link_api::contract`) | Done. Every transport must pass them; the full Link will run the same ones. |
+| `UdpLink` (`link_udp.rs`) | Done for testing: real UDP packets, pairing steps with a six-digit code, 5 ms blocks, reordering, silence for lost blocks, clock matching with pings, a buffer that adapts to the connection, reports from the receiver. No keys yet. |
+| Which addresses are allowed (`net.rs`) | Done: this PC, home networks, Tailscale and other private networks. Everything else is dropped and counted. Typing an address works; finding PCs by themselves comes later. |
+| Test sounds (`test_sound.rs`) | Done: test tones, an original music loop, and a left-then-right beep. The receiver checks every block sample for sample. |
+| Lantern Link test app (`src/bin/tester.rs`) | Done: Windows and Linux builds. Receives, plays (Windows sound or `aplay`/`pacat`/`pw-play`), shows delay and gaps, saves a report. See `LINK-TEST.md`. |
+| Lantern Audio side (`src/link_net.rs`, Link page) | Done in demo mode: "Test with a PC somewhere else" lets the test app connect, pair and receive a test sound. |
+| Demo (`src/link_demo.rs`, Link page) | Done: "This PC", a pretend "Streaming PC" and a pretend stranger on one PC. |
+| Two separate copies (`tests/link_two_copies.rs`) | Done: two processes pair (one wrong code first) and send one second of sound each way at real speed. |
+| Sound in and out (PipeWire) | Later, with the real sound work. |
+| Keys, finding PCs on the network, saved pairings | Later: the full Link, below. |
+
+The pairing in `UdpLink` checks the steps but is not a lock yet. So outside
+the automatic tests it only ever sends test sounds, and the test with a PC
+somewhere else goes through Tailscale, which locks the connection itself.
+
+## Keeping sound steady: the adaptive buffer
+
+The receiver keeps a small store of sound blocks before playing them, so an
+uneven connection doesn't cause gaps.
+
+- It starts with 2 blocks (10 ms).
+- It watches how unevenly blocks arrive (the spread over the last second or
+  two, measured against the quickest block of the last 10 seconds) and keeps
+  enough blocks to cover that spread, up to 40 blocks (200 ms).
+- A block that arrives too late, or a pause to wait for sound, makes it hold
+  back a little more at once; it pauses playback briefly so the extra sound
+  really builds up.
+- After 3 seconds with no trouble it holds back one block less, down to what
+  the connection needs.
+- When more sound piles up than needed (for example after a hiccup), it
+  skips the extra so the delay comes back down.
+- Clock matching: every 250 ms a ping measures the time difference between
+  the two PCs, so the delay shown is the real delay from sending to playing.
+
+Measured here with a pretend rough network (a relay adding delay, jitter and
+loss): 25 ms ± 2 ms with 0.2% loss gave 47 ms delay and no late blocks; 40 ms
+± 12 ms with 1% loss gave 138 ms delay and no late blocks. On one PC the
+delay is about 10 ms. Finer tuning for home networks needs a real home test.
+
+Later: very gently speeding up or slowing down playback so the two sound
+cards' small clock differences never build up over hours (the long test run
+measures how big that drift is).
+
+## Sound format
+
+48,000 samples a second, 2 channels, 16-bit, in blocks of 240 frames (5 ms).
+One block is under 1 KB, so it fits in one network packet. A paired PC can
+send several streams (one per mix the user ticks on the Link page); each
+shows up on the other PC as its own sound device. The full Link may add a
+24-bit or a compressed option if testing on real networks shows a need.
+
+## Pairing design: only your own PCs
+
+Goal: no PC can hear or send Lantern Link sound unless the user paired it
+themselves, on both screens, and nothing on the network can listen in.
+
+1. **Each install has its own key pair**, made on first start with the
+   system's random source and kept in the user's config folder, readable by
+   the user only. The id shown in the app is a short fingerprint of the
+   public key.
+2. **Pairing uses a short code and a proper code-based key exchange.** The
+   receiving PC (for example the Windows receiver) shows a six-digit code
+   when the user presses Pair; the user types it into Lantern Audio. The two
+   PCs run a password-authenticated key exchange (SPAKE2) keyed by that code.
+   Someone watching the network learns nothing about the code, and someone
+   guessing gets one try per pairing, not a million offline tries. (The
+   foundation's pretend pairing uses a plain checksum instead, which is
+   exactly what this step replaces.)
+3. **Under that exchange the PCs swap their public keys**, and each saves the
+   other's key as "paired". The pairing list is shown on the Link page with
+   an Unpair button.
+4. **Every session is locked to those saved keys** (Noise protocol, IK
+   pattern: each side proves it holds its own key, and every packet is
+   encrypted and checked). Packets from an unknown key are dropped unread.
+   A changed key means pairing again, never a silent switch.
+5. **Limits:** three wrong codes end a pairing; a code is good for two
+   minutes and one use; pairing only works while both screens show it.
+6. **Home and private networks only.** Lantern Link answers only on this
+   PC, home network addresses and private networks like Tailscale, and
+   never asks a router to open ports. Using it between two places goes
+   through a private network like Tailscale that the user sets up.
+7. **Unpairing** deletes the other PC's key at once and tells it, if it is
+   reachable.
+
+Libraries for this would be outside code, so per the repo's rules they get
+copied into the repo with their licenses and checked for GPL-3.0-or-later
+fit first (candidates: `snow` for Noise, `spake2` from RustCrypto, both
+Apache-2.0/MIT). We don't write our own cryptography.
+
+## Full Link on Linux (after the foundation, alongside real device work)
+
+- Keys and pairing as above; pairings saved and listed.
+- Finding PCs on the home network by themselves (a small local broadcast or
+  mDNS), plus "add by address" as a fallback.
+- PipeWire: each ticked mix becomes a Link output on the sending PC; on a
+  receiving Linux PC each paired stream becomes its own input device.
+- Keeping sound in sync: the receiver measures the clock difference with
+  short ping messages, keeps its buffer near a target delay (start at 10 ms,
+  adjust if the network is jittery), and very gently speeds up or slows down
+  playback so the two sound cards' small clock differences never build up.
+- Real Beacn sound goes through Link as soon as the devices work.
+- Tests: the shared checks, plus network trouble on purpose (loss, delay,
+  reordering, a PC leaving mid-stream) on one PC, and a long run (an hour)
+  checking the delay stays steady.
+
+## Windows receiver (built alongside, receive only)
+
+A small separate program for the streaming PC. It only receives Lantern Link
+sound; Lantern Audio itself does not come to Windows.
+
+1. **First version:** shows a Pair code, receives the paired PC's streams and
+   plays them into a sound device that already exists: an OBS source (via a
+   small OBS plugin or OBS's own audio capture) or an existing free virtual
+   audio cable the user installs themselves (for example VB-Audio's free
+   cable). No driver of our own.
+2. **Our own Windows sound driver** only if the project owner decides the signing cost is
+   worth it (a paid code-signing certificate plus Microsoft's driver
+   signing). Never unsigned or test-mode drivers: they need Secure Boot off
+   or test mode on, which weakens the PC and breaks some anti-cheat games.
+3. **Tested here, without a Windows PC:** the receiver's network and pairing
+   code is shared Rust, so it runs in the same shared checks on Linux; the
+   Windows build is cross-compiled and its sound output is a small, separate
+   part.
+
+### Test plan with real PCs
+
+1. **Test 1:** a Windows PC somewhere else, over Tailscale, with the test
+   app (`LINK-TEST.md`).
+2. **Test 2:** two Linux PCs on one home network, with the Linux test app.
+
+Still open after both: Windows and Linux on the same home network, real
+Beacn sound through Link, sound into OBS as its own source, and a run of
+several hours for clock drift.
+
+What the test app checks that only a real Windows PC can show: Windows
+sound output (waveOut), the SmartScreen and firewall prompts, real Windows
+timing, and OBS hearing the sound.
+
+### Checks that need a real Windows PC (kept for later)
+
+- The receiver installs and starts without a terminal.
+- Pairing with Lantern Audio on Linux over a real home network (wired and
+  Wi-Fi).
+- Sound arrives in OBS and in the free virtual cable; levels and left/right
+  are right.
+- Delay and steadiness over an hour, with a game running.
+- Windows firewall prompt appears once and is clear about home networks.
+- Sleep and wake, and the Linux PC restarting mid-stream.
+
+### Checks that need two real PCs (any OS, kept for later)
+
+- Finding each other on the home network.
+- Real network delay and jitter, wired and Wi-Fi.
+- Clock drift over a long session.

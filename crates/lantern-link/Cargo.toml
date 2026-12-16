@@ -1,0 +1,15 @@
+[package]
+name = "lantern-link"
+version = "0.1.0"
+edition = "2024"
+description = "Lantern Link: sound between two of your PCs (shared by Lantern Audio and the Link test app)"
+license = "GPL-3.0-or-later"
+authors = ["Lantern Audio contributors (see AUTHORS)"]
+publish = false
+
+# No outside libraries: only Rust's standard library, so it builds for
+# Linux and Windows alike.
+
+[[bin]]
+name = "lantern-link-tester"
+path = "src/bin/tester.rs"
