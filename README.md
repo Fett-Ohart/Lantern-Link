@@ -71,9 +71,13 @@ pictures are taken from the real window, with made-up PCs.
 | --- | --- |
 | <img src="assets/app/another-home-open.png" alt="A PC in another home: the router opened the way in, the address stays hidden until Show"> | <img src="assets/app/settings.png" alt="Settings: the four looks, this PC's name, window and tray options, and Report a problem"> |
 
-| First start | On Windows |
+| First start | Windows version (planned) |
 | --- | --- |
-| <img src="assets/app/welcome.png" alt="Welcome: name this PC and two plain choices"> | <img src="assets/app/your-pcs-windows.png" alt="Your PCs on Windows, where you pick where each PC plays the sound"> |
+| <img src="assets/app/welcome.png" alt="Welcome: name this PC and two plain choices"> | <img src="assets/app/your-pcs-windows.png" alt="A preview of the planned Windows version, where you would pick where each PC plays the sound. Today's app runs on Linux, where received sound comes in on its own sound device"> |
+
+The Windows picture is a preview of a planned version. Today's app runs on
+Linux only. There, sound from another PC comes in on its own sound device,
+named after that PC, which apps like OBS can pick.
 
 The other looks:
 

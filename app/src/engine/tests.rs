@@ -1080,3 +1080,73 @@ fn a_mix_only_pc_gets_nothing_before_the_device_list() {
         "{opened:?}"
     );
 }
+
+#[test]
+fn the_engine_rests_when_no_paired_pc_is_online() {
+    let (a, b) = two("rest");
+    pair(&a, &b);
+    wait_for("both to be online", 10, || {
+        snap(&a)["peers"][0]["online"] == true
+    });
+    wait_for("sound to move", 10, || a.e.with(|s| s.sound_live));
+    // Only Desk PC is left. Its device for apps stays open (apps like OBS
+    // keep it picked), but nobody is online, so it looks less often.
+    drop(b);
+    wait_for("the other PC to go offline", 30, || {
+        snap(&a)["peers"][0]["online"] == false
+    });
+    wait_for("the engine to rest", 5, || !a.e.with(|s| s.sound_live));
+}
+
+#[test]
+fn a_typed_address_reaches_that_copy_not_another_on_the_same_pc() {
+    // Two copies of Link on one PC (same IP, different ports) and a third
+    // that types one of their addresses: it pairs with the one typed.
+    let a = pc("port-a", "Desk PC");
+    let b = pc("port-b", "Stream PC");
+    let c = pc("port-c", "Laptop");
+    let (aa, ca) = (addr(&a), addr(&c));
+    // Desk PC is found by Laptop first, so an IP-only match would pick it.
+    a.e.set_find_at(vec![ca]);
+    wait_for("Laptop to know Desk PC", 10, || {
+        snap(&c)["found"]
+            .as_array()
+            .is_some_and(|f| f.iter().any(|f| f["name"] == "Desk PC"))
+    });
+    let _ = aa;
+    let typed = addr(&b).to_string();
+    assert_eq!(
+        c.e.call("connectTo", &[json!(typed), json!(false)]),
+        json!("")
+    );
+    wait_for("Laptop to show a code", 10, || {
+        !snap(&c)["shownCode"].as_str().unwrap().is_empty()
+    });
+    assert_eq!(snap(&c)["pairWith"], "Stream PC");
+    wait_for("Stream PC to be asked for it", 10, || state(&b) == "code");
+    assert_eq!(state(&a), "idle", "Desk PC was never asked");
+}
+
+#[test]
+fn a_pc_at_home_only_keeps_a_home_address() {
+    assert!(address_fits(false, "192.168.0.42:47800"));
+    assert!(
+        !address_fits(false, "203.0.113.24:47800"),
+        "dropped when loaded again, so never saved"
+    );
+    assert!(address_fits(true, "203.0.113.24:47800"));
+    assert!(!address_fits(true, ""));
+}
+
+#[test]
+fn the_report_during_the_welcome_page_says_link_waits_for_it() {
+    let dir = folder("report-welcome");
+    let e = engine_in(&dir, Arc::new(Heard::default()));
+    let r = e.call("reportText", &[]);
+    assert!(
+        r.as_str()
+            .unwrap()
+            .contains("Link running: not yet, the welcome page isn't finished"),
+        "{r}"
+    );
+}

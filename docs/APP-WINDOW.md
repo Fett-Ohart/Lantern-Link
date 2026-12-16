@@ -13,12 +13,13 @@ fit it:
   (`App.qml`). It passes every call to the Rust side through `LinkCore`
   (`app/src/core.rs`), which runs the Link core, the sound (PipeWire), the
   router (UPnP) and the saved settings in `app/src/engine.rs`. `LinkCore`
-  answers with JSON: `poll()` returns what changed (or "" when nothing did,
-  checked every 100 ms), `levels()` the meters, and `call(name, args)` runs one
+  answers with JSON: `poll()` returns everything the window shows, but
+  only when something changed ("" when nothing did; asked every 100 ms), `levels()` the meters, and `call(name, args)` runs one
   command.
 - `app/qml/LanternLink/sim/SimLink.qml`, a **pretend backend** with no
   network and no sound and made-up PCs, for the tests, the pictures and
-  `tools/run_window.py`.
+  `tools/run_window.py`. `sim/SimWindow.qml` is the window on it; the app
+  itself leaves both out.
 
 ## Try it
 

@@ -27,12 +27,31 @@ pub fn socket_path() -> PathBuf {
         .unwrap_or_else(|| {
             // No runtime folder (rare): a folder of the person's own, not /tmp,
             // where someone else could make the folder first.
-            let home = std::env::var_os("HOME")
+            // With no usable home folder either, a folder of this user's
+            // own in the temp folder, made private (see claim).
+            match std::env::var_os("HOME")
                 .map(PathBuf::from)
-                .unwrap_or_else(std::env::temp_dir);
-            home.join(".cache").join("lantern-link")
+                .filter(|h| h.is_absolute())
+            {
+                Some(home) => home.join(".cache").join("lantern-link"),
+                None => std::env::temp_dir().join(format!("lantern-link-{}", uid())),
+            }
         });
     dir.join("lantern-link.sock")
+}
+
+/// This user's id (the owner of this process's own /proc entry).
+fn uid() -> u32 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata("/proc/self").map_or(u32::MAX, |m| m.uid())
+}
+
+/// This copy's socket, and the lock file held for as long as it runs, so
+/// two copies started at the same moment can't both clear a leftover
+/// socket and take it.
+pub struct Claimed {
+    listener: UnixListener,
+    _lock: std::fs::File,
 }
 
 /// Whether another copy is running (without asking it to do anything).
@@ -56,35 +75,59 @@ pub fn ask_running_copy_to_show(path: &Path) -> bool {
 
 /// Take the socket for this copy. A file left behind by a copy that crashed
 /// is cleared first; a live copy's socket is never taken over.
-pub fn claim(path: &Path) -> std::io::Result<UnixListener> {
-    if path.exists() {
-        if UnixStream::connect(path).is_ok() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::AddrInUse,
-                "another copy is running",
+pub fn claim(path: &Path) -> std::io::Result<Claimed> {
+    use std::io::{Error, ErrorKind};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+    let in_use = || Error::new(ErrorKind::AddrInUse, "another copy is running");
+    // The folder must be this user's own and private, or someone else could
+    // swap the socket.
+    if let Some(dir) = path.parent() {
+        if !dir.exists() {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)?;
+        }
+        let m = std::fs::metadata(dir)?;
+        if m.uid() != uid() || m.mode() & 0o077 != 0 {
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "the socket's folder isn't private",
             ));
         }
-        std::fs::remove_file(path)?;
     }
-    if let Some(dir) = path.parent()
-        && !dir.exists()
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)?;
+    // Only one copy at a time gets past here.
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(path.with_extension("lock"))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Err(in_use()),
+        Err(std::fs::TryLockError::Error(e)) => return Err(e),
+    }
+    if path.exists() {
+        if UnixStream::connect(path).is_ok() {
+            return Err(in_use());
+        }
+        std::fs::remove_file(path)?;
     }
     let l = UnixListener::bind(path)?;
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    Ok(l)
+    Ok(Claimed {
+        listener: l,
+        _lock: lock,
+    })
 }
 
 /// Answer other copies until the app exits. Calls `on_show` for each
 /// "show" request; anything else is ignored.
-pub fn serve(listener: UnixListener, on_show: impl Fn() + Send + 'static) {
+pub fn serve(claimed: Claimed, on_show: impl Fn() + Send + 'static) {
     std::thread::spawn(move || {
+        let Claimed { listener, _lock } = claimed;
         for conn in listener.incoming() {
             let Ok(mut conn) = conn else { continue };
             let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
@@ -131,8 +174,40 @@ mod tests {
     fn a_live_copy_is_never_taken_over() {
         let p = sock("live");
         let _first = claim(&p).unwrap();
-        let e = claim(&p).unwrap_err();
+        let e = claim(&p).err().unwrap();
         assert_eq!(e.kind(), std::io::ErrorKind::AddrInUse);
+    }
+
+    #[test]
+    fn two_copies_starting_at_once_over_a_leftover_socket_dont_both_run() {
+        let p = sock("race");
+        drop(claim(&p).unwrap()); // a crashed copy's file
+        let won: Vec<bool> = (0..8)
+            .map(|_| {
+                let p = p.clone();
+                std::thread::spawn(move || claim(&p).ok())
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .map(|c| {
+                let ok = c.is_some();
+                std::mem::forget(c); // keep the winner's lock while the others try
+                ok
+            })
+            .collect();
+        assert_eq!(won.iter().filter(|w| **w).count(), 1, "{won:?}");
+    }
+
+    #[test]
+    fn a_shared_folder_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let p = sock("shared");
+        let dir = p.parent().unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let e = claim(&p).err().unwrap();
+        assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
     }
 
     #[test]

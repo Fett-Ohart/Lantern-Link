@@ -4,6 +4,7 @@ module LanternLink
 singleton Theme 1.0 style/Theme.qml
 singleton IconPaths 1.0 style/IconPaths.qml
 SimLink 1.0 sim/SimLink.qml
+SimWindow 1.0 sim/SimWindow.qml
 AddPage 1.0 AddPage.qml
 App 1.0 App.qml
 AwayPage 1.0 AwayPage.qml

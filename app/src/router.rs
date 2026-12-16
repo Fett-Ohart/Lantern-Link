@@ -224,8 +224,12 @@ fn ask(
                         RouterLook::At(a) => upnp::find_router_at(a, Duration::from_secs(3)),
                         _ => upnp::find_router(Duration::from_secs(3)),
                     };
-                    let same = again.as_ref().is_ok_and(|r| {
-                        r.local_ip == router.local_ip && r.external_ip().ok() == outside
+                    // No answer this once (a busy router, a dropped packet)
+                    // counts as the same router; only a different answer
+                    // means this PC moved.
+                    let same = again.as_ref().map_or(true, |r| {
+                        r.local_ip == router.local_ip
+                            && r.external_ip().map_or(true, |ip| Some(ip) == outside)
                     });
                     if !same {
                         moved = true;

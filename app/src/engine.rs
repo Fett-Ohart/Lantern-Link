@@ -177,6 +177,9 @@ struct State {
     router: Option<RouterRun>,
     ins: HashMap<InKind, Box<dyn SoundIn>>,
     outs: HashMap<LinkId, Box<dyn SoundOut>>,
+    /// A paired PC is online and gets or plays sound right now, so the
+    /// engine looks every millisecond (otherwise less often, to save power).
+    sound_live: bool,
     retry: HashMap<String, u64>,
     seq: HashMap<LinkId, u32>,
     meters: HashMap<LinkId, Meter>,
@@ -632,12 +635,24 @@ impl State {
                 let _ = l.introduce(&target.to_string());
             }
         }
-        // The PC at that address answered?
+        // The PC at that address answered? The exact address comes first: at
+        // home two copies of Link can share an IP address on different ports.
+        // Over the internet a router may change the port, so the same IP
+        // address will do there when nothing matches exactly.
+        let away = self.pair.away;
         let hit = self.link.as_ref().and_then(|l| {
-            l.peers().into_iter().find(|p| {
-                l.peer_addr(p.id).is_some_and(|a| same_place(a, target))
-                    && l.quiet_us(p.id).is_some_and(|q| q < 3_000_000)
-            })
+            let fresh: Vec<_> = l
+                .peers()
+                .into_iter()
+                .filter(|p| l.quiet_us(p.id).is_some_and(|q| q < 3_000_000))
+                .filter_map(|p| l.peer_addr(p.id).map(|a| (p, a)))
+                .collect();
+            let exact = fresh.iter().position(|(_, a)| *a == target);
+            let near = || {
+                away.then(|| fresh.iter().position(|(_, a)| same_place(*a, target)))
+                    .flatten()
+            };
+            exact.or_else(near).map(|i| fresh[i].0.clone())
         });
         if let Some(p) = hit {
             if p.state == PeerState::Paired || self.saved.iter().any(|s| s.id() == p.id) {
@@ -761,15 +776,20 @@ impl State {
                         .is_some_and(|p| p.away)
                 };
                 if let Some(s) = self.saved_mut(id) {
+                    let before = (s.key, s.address.clone(), s.name.clone(), s.away);
                     s.key = key;
-                    if !address.is_empty() {
-                        s.address = address;
-                    }
                     if ours {
                         s.name = clean_name(&name);
                         s.away = away;
                     }
-                    self.save_pcs();
+                    if address_fits(s.away, &address) {
+                        s.address = address;
+                    }
+                    // Only write the file when something changed, not on
+                    // every reconnect.
+                    if before != (s.key, s.address.clone(), s.name.clone(), s.away) {
+                        self.save_pcs();
+                    }
                 } else if ours {
                     if self.saved.len() >= MAX_SAVED {
                         let oldest = self.saved.remove(0).id();
@@ -911,6 +931,7 @@ impl State {
     fn move_sound(&mut self) {
         self.ask_for_devices();
         let now = self.now();
+        self.sound_live = false;
         if self.link.is_none() {
             return;
         }
@@ -951,6 +972,7 @@ impl State {
                 keep_out,
             });
         }
+        self.sound_live = plans.iter().any(|p| p.sends.is_some() || p.plays);
         // Open what's needed, close what isn't.
         let mut wanted: Vec<InKind> = Vec::new();
         for p in &plans {
@@ -1127,6 +1149,7 @@ impl State {
                     .and_then(|l| l.peer_addr(id))
                     .map(|a| a.to_string())
                 && self.saved[i].address != a
+                && address_fits(self.saved[i].away, &a)
             {
                 self.saved[i].address = a;
                 moved = true;
@@ -1243,10 +1266,14 @@ impl State {
             "Link running: {}\n",
             if self.link.is_some() {
                 "yes"
-            } else if self.settings.home_on || self.settings.away_on {
-                "no, it couldn't start"
-            } else {
+            } else if self.settings.first_run {
+                "not yet, the welcome page isn't finished"
+            } else if !self.settings.home_on && !self.settings.away_on {
                 "no, both switches are off"
+            } else if self.trouble.is_empty() {
+                "not yet, it's starting"
+            } else {
+                "no, it couldn't start"
             }
         );
         let sound = match (self.sound.works, self.list_answered) {
@@ -1301,6 +1328,17 @@ fn meter(meters: &mut HashMap<LinkId, Meter>, id: LinkId, (l, r): (f32, f32), no
         r: r.max(m.r * fall),
         at: now,
     };
+}
+
+/// An address that may be saved for a PC: any address for a PC in another
+/// home, a home or private one for a PC at home (the only kind kept when
+/// the PCs are loaded again).
+fn address_fits(away: bool, address: &str) -> bool {
+    !address.is_empty()
+        && (away
+            || address
+                .parse::<SocketAddr>()
+                .is_ok_and(|a| lantern_link::net::allowed(a.ip())))
 }
 
 /// The same PC: the same address, or (over the internet, where a router
@@ -1440,6 +1478,7 @@ impl Engine {
             router: None,
             ins: HashMap::new(),
             outs: HashMap::new(),
+            sound_live: false,
             retry: HashMap::new(),
             seq: HashMap::new(),
             meters: HashMap::new(),
@@ -1465,12 +1504,13 @@ impl Engine {
             .name("lantern-link".into())
             .spawn(move || {
                 while !sp.load(Ordering::Relaxed) {
-                    // Every millisecond while sound moves, less often when
-                    // only Link is listening, and rarely when it's off, so a
+                    // Every millisecond while a PC is online to send to or
+                    // play from, less often when only Link is listening (even
+                    // with devices kept open for apps), and rarely when it's off, so a
                     // laptop's battery isn't used up waiting.
                     let rest = st.lock().map_or(50, |mut s| {
                         s.tick();
-                        if !s.ins.is_empty() || !s.outs.is_empty() {
+                        if s.sound_live {
                             1
                         } else if s.link.is_some() || s.pair.busy() {
                             5

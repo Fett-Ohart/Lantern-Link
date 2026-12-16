@@ -24,7 +24,7 @@ app = QApplication(sys.argv[:1])  # our own options (like --style) aren't Qt's  
 app.setApplicationName("Lantern Link")
 engine = QQmlApplicationEngine()
 engine.addImportPath(QML)
-engine.load(QUrl.fromLocalFile(os.path.join(QML, "LanternLink", "Main.qml")))
+engine.load(QUrl.fromLocalFile(os.path.join(QML, "LanternLink", "sim", "SimWindow.qml")))
 if not engine.rootObjects():
     sys.exit("The window didn't load; see the messages above.")
 win = engine.rootObjects()[0]

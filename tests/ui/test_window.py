@@ -496,6 +496,27 @@ class Window_(unittest.TestCase):
         w.page(0); w.page(3)
         self.assertFalse(w.find("settings:copyreport").isVisible())
 
+    def test_the_report_is_made_only_while_shown_and_stays_up_to_date(self):
+        from PySide6.QtGui import QGuiApplication
+        w = self.w
+        w.page(3)
+        before = w.link.property("reportMade")
+        for _ in range(5):
+            w.call(w.link, "rename", "Desk PC " + str(_)); wait(30)
+        w.call(w.link, "rename", "Desk PC")
+        self.assertEqual(w.link.property("reportMade"), before, "not made while closed")
+        w.click("settings:report"); wait(50)
+        self.assertIn("Packets: 0 sent", w.find("settings:reporttext").property("text"))
+        w.link.setProperty("packetsSent", 42); wait(1200)
+        self.assertIn("Packets: 42 sent", w.find("settings:reporttext").property("text"))
+        w.link.setProperty("packetsSent", 43)
+        w.click("settings:copyreport")
+        self.assertIn("Packets: 43 sent", QGuiApplication.clipboard().text(), "Copy takes the newest report")
+        w.click("settings:report")
+        made = w.link.property("reportMade"); wait(1200)
+        self.assertEqual(w.link.property("reportMade"), made, "stops once closed")
+        w.link.setProperty("packetsSent", 0)
+
     def test_long_names_stay_inside_the_window(self):
         w = self.w
         w.win.setWidth(760); wait(80)

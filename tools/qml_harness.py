@@ -67,7 +67,7 @@ class Window:
         self.engine.warnings.connect(lambda ws: self._warn.extend(w.toString() for w in ws))
         self.engine.setInitialProperties({"trayWanted": tray, "plat": plat, "width": width, "height": height,
                                           "pretendTray": pretend_tray})
-        self.engine.load(QUrl.fromLocalFile(os.path.join(QML, "LanternLink", "Main.qml")))
+        self.engine.load(QUrl.fromLocalFile(os.path.join(QML, "LanternLink", "sim", "SimWindow.qml")))
         roots = self.engine.rootObjects()
         if not roots:
             raise RuntimeError("the window didn't load: " + "; ".join(self.warnings))

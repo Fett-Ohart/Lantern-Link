@@ -11,7 +11,7 @@ pub mod settings;
 pub mod sound;
 
 /// This copy's socket, taken at start (see app_instance.rs).
-pub(crate) static CLAIMED: std::sync::Mutex<Option<std::os::unix::net::UnixListener>> =
+pub(crate) static CLAIMED: std::sync::Mutex<Option<app_instance::Claimed>> =
     std::sync::Mutex::new(None);
 
 /// Started by the login entry (`lantern-link login`): wait in the tray.
@@ -46,7 +46,7 @@ pub fn run() -> i32 {
     // Take the socket now, before Link starts, so two copies started at the
     // same moment can't both run. The window serves it once it's up.
     match app_instance::claim(&path) {
-        Ok(listener) => *CLAIMED.lock().unwrap_or_else(|e| e.into_inner()) = Some(listener),
+        Ok(claimed) => *CLAIMED.lock().unwrap_or_else(|e| e.into_inner()) = Some(claimed),
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
             if !started_at_login() {
                 app_instance::ask_running_copy_to_show(&path);
@@ -63,19 +63,31 @@ pub fn run() -> i32 {
     // SAFETY: made once, on the main thread, before any other Qt object.
     let app = unsafe { lantern_link_app_new(name.as_ptr()) };
     let mut engine = QQmlApplicationEngine::new();
+    let mut loaded = false;
     if let Some(mut engine) = engine.as_mut() {
         // Qt 6.5 and later look here by default; Qt 6.4 needs telling.
         engine
             .as_mut()
             .add_import_path(&QString::from("qrc:/qt/qml"));
-        engine.load(&QUrl::from(
+        engine.as_mut().load(&QUrl::from(
             "qrc:/qt/qml/LanternLink/qml/LanternLink/App.qml",
         ));
+        let ptr: *const QQmlApplicationEngine = &*engine;
+        // SAFETY: a live engine, asked on the thread that made it.
+        loaded = unsafe { lantern_link_engine_loaded(ptr.cast()) } == 1;
     }
-    // SAFETY: `app` is the live app object made above, on this thread.
     let code = if app.is_null() {
         1
+    } else if !loaded {
+        // Running on with no window would leave an invisible copy that
+        // every later start quietly hands over to.
+        eprintln!(
+            "Lantern Link couldn't open its window. A part of Qt it needs may be missing \
+             (QtQuick Controls). The messages above say which."
+        );
+        1
     } else {
+        // SAFETY: `app` is the live app object made above, on this thread.
         unsafe { lantern_link_app_exec(app) }
     };
     // Close the window and Link properly, but leave Qt's own last clean-up
@@ -88,4 +100,5 @@ pub fn run() -> i32 {
 unsafe extern "C" {
     fn lantern_link_app_new(name_utf8: *const std::ffi::c_char) -> *mut std::ffi::c_void;
     fn lantern_link_app_exec(app: *mut std::ffi::c_void) -> i32;
+    fn lantern_link_engine_loaded(engine: *const std::ffi::c_void) -> i32;
 }

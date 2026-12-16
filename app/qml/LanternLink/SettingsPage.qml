@@ -9,6 +9,9 @@ Page {
     property var link
     property bool windows: false
     property bool showReport: false
+    property string reportNow: ""
+    function refreshReport() { reportNow = link ? link.reportText() : ""; return reportNow }
+    Connections { target: pg.link; enabled: pg.showReport; function onRevisionChanged() { pg.refreshReport() } }
     property bool trayWorks: true
     property bool ownBar: true
     title: "Settings"
@@ -107,13 +110,17 @@ Page {
                         if (pg.showReport) copyRep.forceActiveFocus()
                     }
                 }
-                Info { name: "report"; anchors.verticalCenter: parent.verticalCenter; text: "Makes a short report you can read, then copy into a message or a bug report. It holds the version and settings, never addresses, keys, codes or PC names." }
+                Info { name: "report"; anchors.verticalCenter: parent.verticalCenter; text: "Makes a short report you can read, then copy into a message or a bug report. It holds the app version, your system's name (like Linux Mint), your settings and how many packets were sent or turned away, never addresses, keys, codes or PC names." }
             }
             Rectangle {
                 visible: pg.showReport; width: parent.width; height: rep.implicitHeight + 20; radius: 10; color: pg.t.well; border.color: pg.t.border
-                Txt { id: rep; objectName: "settings:reporttext"; x: 12; y: 10; width: parent.width - 24; wrapMode: Text.WordWrap; font.family: "monospace"; font.pixelSize: 12; caps: false; font.capitalization: Font.MixedCase; text: pg.link ? (pg.link.revision, pg.link.reportText()) : "" }
+                Txt { id: rep; objectName: "settings:reporttext"; x: 12; y: 10; width: parent.width - 24; wrapMode: Text.WordWrap; font.family: "monospace"; font.pixelSize: 12; caps: false; font.capitalization: Font.MixedCase; text: pg.reportNow }
             }
-            CopyButton { id: copyRep; visible: pg.showReport; objectName: "settings:copyreport"; label: "Copy the report"; what: rep.text }
+            CopyButton { id: copyRep; visible: pg.showReport; objectName: "settings:copyreport"; label: "Copy the report"; what: rep.text; fresh: pg.refreshReport }
+            // Made only while it shows (it reads the system's name and asks the
+            // engine), and kept up to date every second, since packet counts
+            // change without anything else changing.
+            Timer { interval: 1000; repeat: true; triggeredOnStart: true; running: pg.showReport && pg.visible; onTriggered: pg.refreshReport() }
         }
     }
 

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Lantern Link contributors
 // A pretend Lantern Link, for building and testing the window with no
-// network and no sound. It has the same properties and functions the real
-// one will have (see docs/APP-WINDOW.md), so the window can't tell them
-// apart. Every name and address in here is made up.
+// network and no sound. It has the same properties and functions as the
+// working one (RealLink.qml, docs/APP-WINDOW.md), so the window can't tell
+// them apart. Every name and address in here is made up.
 import QtQuick
 
 QtObject {
@@ -250,7 +250,12 @@ QtObject {
 
     // What "Report a problem" would hold. Never addresses, keys, codes,
     // PC names or ids.
+    // For the tests: how often the report was made, and a count that
+    // changes without anything else changing (like the real packet counts).
+    property int reportMade: 0
+    property int packetsSent: 0
     function reportText() {
+        reportMade++
         var online = 0
         for (var i = 0; i < peers.length; i++) if (peers[i].online) online++
         return "Lantern Link 0.1 (pretend version)\n"
@@ -258,6 +263,7 @@ QtObject {
              + "Lock the sound: " + (lockOn ? "on" : "off") + "\n"
              + "Link with my PCs at home: " + (homeOn ? "on" : "off") + "\n"
              + "PC in another home: " + (awayOn ? "on, router " + routerState : "off") + "\n"
+             + "Packets: " + packetsSent + " sent\n"
     }
 
     property Timer _tick: Timer {

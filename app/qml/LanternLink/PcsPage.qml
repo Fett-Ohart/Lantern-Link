@@ -19,7 +19,7 @@ Page {
         Toggle { id: homeToggle; objectName: "pcs:home"; label: "Link with my PCs at home"; checked: pg.link ? pg.link.homeOn : false; onToggled: (on) => pg.link.setHome(on) }
         Row {
             spacing: 10
-            Txt { objectName: "pcs:thispc"; text: "This PC: " + Theme.pcName(pg.link ? pg.link.name : ""); anchors.verticalCenter: parent.verticalCenter; color: pg.t.dim; width: Math.min(implicitWidth, pg.contentW - 130); elide: Text.ElideRight }
+            Txt { objectName: "pcs:thispc"; text: "This PC: " + Theme.pcName(pg.link ? pg.link.name : ""); anchors.verticalCenter: parent.verticalCenter; color: pg.t.dim; width: Math.max(0, Math.min(naturalWidth, pg.contentW - 130)); elide: Text.ElideRight }
             PillButton { objectName: "pcs:rename"; text: "Rename"; height: 32; onClicked: pg.rename() }
         }
     }

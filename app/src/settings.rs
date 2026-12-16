@@ -232,14 +232,25 @@ fn device_name(v: &Value) -> String {
 
 /// Read the saved list.
 pub fn load_pcs(path: &Path) -> Vec<SavedPc> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
+    // Damaged or unreadable: keep a copy before the next save writes over
+    // it, so the pairings could still be got back by hand.
+    let keep_aside = || {
+        let _ = std::fs::copy(path, path.with_extension("json.damaged"));
     };
-    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&text) else {
-        // Damaged: keep a copy before the next save writes over it, so the
-        // pairings could still be got back by hand.
-        if !text.trim().is_empty() {
-            let _ = std::fs::copy(path, path.with_extension("json.damaged"));
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(_) => {
+            keep_aside();
+            return Vec::new();
+        }
+    };
+    let parsed = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(t).ok());
+    let Some(Value::Array(items)) = parsed else {
+        if !bytes.iter().all(u8::is_ascii_whitespace) {
+            keep_aside();
         }
         return Vec::new();
     };
@@ -342,6 +353,13 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(dir.join("pcs.json.damaged")).unwrap(),
             "[{\"key\": half"
+        );
+        // Not text at all (a bad disk, a crash mid-write) is kept too.
+        std::fs::write(&path, b"[{\"name\": \"\xff\xfe\"}]").unwrap();
+        assert!(load_pcs(&path).is_empty());
+        assert_eq!(
+            std::fs::read(dir.join("pcs.json.damaged")).unwrap(),
+            b"[{\"name\": \"\xff\xfe\"}]"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

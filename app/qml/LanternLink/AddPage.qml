@@ -173,7 +173,7 @@ Page {
                 Txt {
                     objectName: "add:result"
                     text: pg.step === "done" ? "Paired with " + Theme.pcName(pg.link ? pg.link.pairWith : "") : "Not paired"
-                    width: Math.min(implicitWidth, pg.contentW - 100); wrapMode: Text.Wrap
+                    width: Math.max(0, Math.min(naturalWidth, pg.contentW - 100)); wrapMode: Text.Wrap
                     font.pixelSize: 20; font.weight: Font.ExtraBold; anchors.verticalCenter: parent.verticalCenter
                 }
             }

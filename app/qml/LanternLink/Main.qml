@@ -5,9 +5,10 @@
 // the first time. Same look as Lantern Audio: Manrope, Solar icons and the
 // four styles.
 //
-// `link` is the Lantern Link core as seen from the window. Until the core
-// moves into this repo it is the pretend one in sim/SimLink.qml; the real one
-// has the same properties and functions (docs/APP-WINDOW.md).
+// `link` is Lantern Link as seen from the window, set by whoever makes the
+// window: the working one (RealLink.qml) in the app (App.qml), the pretend
+// one (sim/SimLink.qml) in the tests and pictures (sim/SimWindow.qml). Both
+// have the same properties and functions (docs/APP-WINDOW.md).
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Window
@@ -22,7 +23,7 @@ ApplicationWindow {
     flags: ownBar ? (Qt.Window | Qt.FramelessWindowHint) : Qt.Window
     font.family: Theme.font
 
-    property var link: SimLink { }
+    property var link: null
     // "linux" or "windows": a few words and choices differ.
     property string plat: Qt.platform.os === "windows" ? "windows" : "linux"
     readonly property bool windows: plat === "windows"
@@ -32,8 +33,11 @@ ApplicationWindow {
     // page that was left, the welcome page, a finished pairing step), so
     // typing never changes something you can't see.
     function dropHiddenFocus() {
+        // Written this way (not `it && !it.visible`) because Qt 6.4's QML
+        // compiler gets that pattern wrong and the app crashes at start.
         var it = window.activeFocusItem
-        if (it && !it.visible) root.forceActiveFocus()
+        if (it === null) return
+        if (!it.visible) root.forceActiveFocus()
     }
     // Focus left on nothing after a page change goes to that page's rail button,
     // so the next Tab carries on from there.

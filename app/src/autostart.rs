@@ -31,7 +31,12 @@ pub fn autostart_path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|h| h.is_absolute())
+                .map(|h| h.join(".config"))
+        })?;
     Some(base.join("autostart").join(FILE_NAME))
 }
 
@@ -44,12 +49,17 @@ pub fn program() -> Option<PathBuf> {
     let inside = std::env::var_os("APPDIR")
         .map(PathBuf::from)
         .is_some_and(|d| d.is_absolute() && exe.as_ref().is_some_and(|e| e.starts_with(&d)));
-    let appimage = std::env::var_os("APPIMAGE")
-        .map(PathBuf::from)
-        .filter(|p| inside && p.is_absolute() && p.is_file());
-    appimage
-        .or_else(|| std::env::current_exe().ok())
-        .filter(|p| p.is_absolute())
+    if inside {
+        // Never the program inside the AppImage: that folder is gone after
+        // it quits. No AppImage file (moved or deleted while running): no
+        // program, and the person is told why.
+        return std::env::var_os("APPIMAGE")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute() && p.is_file());
+    }
+    // A program replaced by an update while running shows as
+    // "... (deleted)" and is no longer there: no program then either.
+    exe.filter(|p| p.is_absolute() && p.is_file())
 }
 
 /// Quote a path for a desktop entry's `Exec=` line. The quoting rules

@@ -9,6 +9,7 @@
 #include <QtWidgets/QSystemTrayIcon>
 #include <QtGui/QSessionManager>
 #include <QtCore/QString>
+#include <QtQml/QQmlApplicationEngine>
 
 namespace {
 // QApplication keeps a reference to argc and argv for its whole life.
@@ -41,6 +42,15 @@ void* lantern_link_app_new(const char* name_utf8)
 int lantern_link_tray_available()
 {
     return QSystemTrayIcon::isSystemTrayAvailable() ? 1 : 0;
+}
+
+// Whether the window loaded. A missing part of Qt (QtQuick Controls, say)
+// leaves the engine with nothing to show, and the app must then stop and
+// say so rather than run with no window.
+int lantern_link_engine_loaded(const void* engine)
+{
+    const auto* e = static_cast<const QQmlApplicationEngine*>(engine);
+    return e && !e->rootObjects().isEmpty() ? 1 : 0;
 }
 
 int lantern_link_app_exec(void* app)

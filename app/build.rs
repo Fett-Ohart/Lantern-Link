@@ -48,8 +48,9 @@ fn qml_in(dir: &str) -> Vec<String> {
 fn main() {
     let pipewire = pipewire_includes();
     const DIR: &str = "qml/LanternLink";
-    let mut parts = qml_in(DIR);
-    parts.extend(qml_in(&format!("{DIR}/sim")));
+    // The pretend Link in sim/ is for the tests and pictures only; the app
+    // doesn't carry it.
+    let parts = qml_in(DIR);
     let module = QmlModule::new("LanternLink")
         .qml_file(QmlFile::from(format!("{DIR}/style/Theme.qml")).singleton(true))
         .qml_file(QmlFile::from(format!("{DIR}/style/IconPaths.qml")).singleton(true))
@@ -82,8 +83,49 @@ fn main() {
         })
     };
     builder.build();
+    check_compiled_qml();
     if pipewire.is_some() {
         // dlopen lives in libdl on older C libraries.
         println!("cargo::rustc-link-lib=dl");
     }
+}
+
+/// Qt 6.4's QML compiler (the Qt on Linux Mint 22) can read a property of
+/// an item as if the item were a plain value, for code like
+/// `var it = x.activeFocusItem; if (it && !it.visible) ...`, and the app
+/// then crashes at start. Stop the build if the compiled QML holds such a
+/// read, so it's rewritten (see Main.qml's dropHiddenFocus) before anyone
+/// runs it.
+fn check_compiled_qml() {
+    let Some(out) = std::env::var_os("OUT_DIR") else {
+        return;
+    };
+    let dir = std::path::Path::new(&out).join("qmlcachegen");
+    let mut bad = Vec::new();
+    let mut stack = vec![dir];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| x == "cpp")
+                && let Ok(text) = std::fs::read_to_string(&p)
+            {
+                for line in text.lines() {
+                    if line.contains("initGetValueLookup(") && line.contains("*\")") {
+                        bad.push(p.display().to_string());
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "This Qt's QML compiler reads an item's property as a plain value in {bad:?}, which crashes \
+         the app. Rewrite that check (for example `if (it === null) return` first)."
+    );
 }

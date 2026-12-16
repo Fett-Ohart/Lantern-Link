@@ -44,12 +44,12 @@ Card {
                     objectName: "peer:" + pc.pid + ":name"
                     text: Theme.pcName(pc.peer.name); font.pixelSize: 16; font.weight: Font.Bold
                     height: 26; verticalAlignment: Text.AlignVCenter
-                    width: Math.min(implicitWidth, headRow.width - 38); elide: Text.ElideRight
+                    width: Math.max(0, Math.min(naturalWidth, headRow.width - 38)); elide: Text.ElideRight
                 }
                 Txt {
                     objectName: "peer:" + pc.pid + ":state"
                     height: 26; verticalAlignment: Text.AlignVCenter; font.pixelSize: 13
-                    width: Math.min(implicitWidth, headRow.width); elide: Text.ElideRight
+                    width: Math.max(0, Math.min(naturalWidth, headRow.width)); elide: Text.ElideRight
                     color: pc.peer.online && !pc.peer.paused ? pc.t.ok : pc.t.dim
                     text: !pc.peer.online ? (pc.kindOff ? (pc.peer.away ? "Off · linking with a PC in another home is off"
                                                                       : "Off · linking with my PCs at home is off")
@@ -60,7 +60,7 @@ Card {
                 Txt {
                     visible: pc.peer.online === true && !pc.peer.paused
                     height: 26; verticalAlignment: Text.AlignVCenter; font.pixelSize: 13; color: pc.t.dim
-                    width: Math.min(implicitWidth, headRow.width); elide: Text.ElideRight
+                    width: Math.max(0, Math.min(naturalWidth, headRow.width)); elide: Text.ElideRight
                     objectName: "peer:" + pc.pid + ":lock"
                     // Over the internet the sound is always locked.
                     // The backend says when it knows (both PCs must turn
@@ -150,7 +150,7 @@ Card {
                 Txt { width: pc.labelW; text: "Plays on"; color: pc.t.dim; anchors.verticalCenter: parent.verticalCenter }
                 Rectangle {
                     visible: !pc.windows
-                    width: Math.min(devName.implicitWidth + 24, pc.width - pc.labelW - 56); height: 34; radius: 10; color: pc.t.well
+                    width: Math.min(devName.naturalWidth + 24, pc.width - pc.labelW - 56); height: 34; radius: 10; color: pc.t.well
                     // The device's exact name, as other apps list it (never in capitals).
                     Txt { id: devName; x: 12; width: parent.width - 24; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideMiddle; font.capitalization: Font.MixedCase; text: "Its own sound device: \"Lantern Link: from " + Theme.pcName(pc.peer.name) + "\"" }
                 }

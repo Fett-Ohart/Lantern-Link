@@ -17,7 +17,7 @@ Flow {
     spacing: 8
     readonly property real naturalWidth: {
         var w = 0
-        for (var i = 0; i < pills.count; i++) { var it = pills.itemAt(i); if (it) w += it.width + (i ? spacing : 0) }
+        for (var i = 0; i < pills.count; i++) { var it = pills.itemAt(i); if (it === null) continue; w += it.width + (i ? spacing : 0) }
         return w
     }
     width: Math.min(maxWidth, naturalWidth)
