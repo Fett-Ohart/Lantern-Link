@@ -31,9 +31,14 @@ fn main() {
             .map(|s| s.success())
             .unwrap_or(false);
         if ok {
-            println!("cargo:rustc-link-arg-bin=lantern-link-windows={}", out.display());
+            println!(
+                "cargo:rustc-link-arg-bin=lantern-link-windows={}",
+                out.display()
+            );
             return;
         }
     }
-    println!("cargo:warning=No resource compiler found: the app builds without its icon and manifest.");
+    println!(
+        "cargo:warning=No resource compiler found: the app builds without its icon and manifest."
+    );
 }

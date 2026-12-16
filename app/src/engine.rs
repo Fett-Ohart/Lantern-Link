@@ -1033,8 +1033,8 @@ impl State {
             self.trouble.clone()
         } else if self.save_failed() {
             match self.save_error {
-                Some(K::PermissionDenied | K::ReadOnlyFilesystem) => "Lantern Link isn't allowed to save in its settings folder (lantern-link, inside the .config folder in your home folder), so your changes will be lost when it closes.".into(),
-                Some(K::StorageFull | K::QuotaExceeded) => "Lantern Link couldn't save your changes because your home folder is full, so they'll be lost when it closes. Free up some space and it will save them.".into(),
+                Some(K::PermissionDenied | K::ReadOnlyFilesystem) => format!("Lantern Link isn't allowed to save in its settings folder ({SAVE_FOLDER}), so your changes will be lost when it closes."),
+                Some(K::StorageFull | K::QuotaExceeded) => format!("Lantern Link couldn't save your changes because {FULL_PLACE} is full, so they'll be lost when it closes. Free up some space and it will save them."),
                 _ => "Lantern Link couldn't save your changes, so they'll be lost when it closes. It will keep trying.".into(),
             }
         } else {
@@ -1583,10 +1583,29 @@ impl Blocked {
             [rest @ .., last] => format!("so {} and {last}", rest.join(", ")),
         };
         format!(
-            "Lantern Link isn't allowed to open some of its saved files (in the lantern-link folder, inside the .config folder in your home folder), {what} until that's fixed. This usually happens after Lantern Link was run as administrator (with sudo), because the files then belong to the administrator. The files haven't been changed."
+            "Lantern Link isn't allowed to open some of its saved files (in {SAVE_FOLDER_IN}), {what} until that's fixed. This usually happens after Lantern Link was run as administrator{SUDO}, because the files then belong to the administrator. The files haven't been changed."
         )
     }
 }
+
+// Where the saved files are, in the words each system's people know.
+#[cfg(not(windows))]
+const SAVE_FOLDER: &str = "lantern-link, inside the .config folder in your home folder";
+#[cfg(windows)]
+const SAVE_FOLDER: &str = "Lantern Link, inside AppData\\Roaming in your user folder";
+#[cfg(not(windows))]
+const SAVE_FOLDER_IN: &str =
+    "the lantern-link folder, inside the .config folder in your home folder";
+#[cfg(windows)]
+const SAVE_FOLDER_IN: &str = "the Lantern Link folder, inside AppData\\Roaming in your user folder";
+#[cfg(not(windows))]
+const FULL_PLACE: &str = "your home folder";
+#[cfg(windows)]
+const FULL_PLACE: &str = "your drive";
+#[cfg(not(windows))]
+const SUDO: &str = " (with sudo)";
+#[cfg(windows)]
+const SUDO: &str = "";
 
 /// The same PC: the same address, or (over the internet, where a router
 /// may change the port) the same IP address.
@@ -1601,16 +1620,37 @@ fn same_place(a: SocketAddr, b: SocketAddr) -> bool {
 fn system_name() -> String {
     #[link(name = "advapi32")]
     unsafe extern "system" {
-        fn RegGetValueW(key: isize, sub: *const u16, value: *const u16, flags: u32, kind: *mut u32, data: *mut u16, size: *mut u32) -> i32;
+        fn RegGetValueW(
+            key: isize,
+            sub: *const u16,
+            value: *const u16,
+            flags: u32,
+            kind: *mut u32,
+            data: *mut u16,
+            size: *mut u32,
+        ) -> i32;
     }
     const HKEY_LOCAL_MACHINE: isize = 0x8000_0002_u32 as i32 as isize;
     const RRF_RT_REG_SZ: u32 = 0x2;
     let w = |t: &str| t.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-    let (sub, val) = (w("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"), w("CurrentBuild"));
+    let (sub, val) = (
+        w("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"),
+        w("CurrentBuild"),
+    );
     let mut buf = [0u16; 32];
     let mut size = (buf.len() * 2) as u32;
     // SAFETY: a plain read of one short registry value into our buffer.
-    let ok = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, sub.as_ptr(), val.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr(), &mut size) } == 0;
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            sub.as_ptr(),
+            val.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr(),
+            &mut size,
+        )
+    } == 0;
     let build: Option<u32> = ok
         .then(|| String::from_utf16_lossy(&buf[..(size as usize / 2).min(buf.len())]))
         .and_then(|t| t.trim_end_matches('\0').trim().parse().ok());

@@ -60,15 +60,25 @@ pub struct Converter {
 
 impl Converter {
     pub fn new(fmt: Format) -> Converter {
-        Converter { fmt, step: fmt.rate as f64 / RATE as f64, pos: 0.0, held: Vec::new(), out: Vec::new() }
+        Converter {
+            fmt,
+            step: fmt.rate as f64 / RATE as f64,
+            pos: 0.0,
+            held: Vec::new(),
+            out: Vec::new(),
+        }
     }
 
     fn sample(&self, b: &[u8]) -> f32 {
         match self.fmt.kind {
             SampleKind::F32 => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
             SampleKind::I16 => i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0,
-            SampleKind::I24 => (i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8) as f32 / 8_388_608.0,
-            SampleKind::I32 => i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32 / 2_147_483_648.0,
+            SampleKind::I24 => {
+                (i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8) as f32 / 8_388_608.0
+            }
+            SampleKind::I32 => {
+                i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32 / 2_147_483_648.0
+            }
         }
     }
 
@@ -150,7 +160,12 @@ impl Converter {
 /// packet, `rate` the output's rate and `got` the frames had so far. Fills
 /// up to 10 ms behind the clock, once 30 ms have passed with nothing and
 /// more than 20 ms are missing.
-pub fn gap_fill(since_start: std::time::Duration, since_packet: std::time::Duration, rate: u64, got: u64) -> u64 {
+pub fn gap_fill(
+    since_start: std::time::Duration,
+    since_packet: std::time::Duration,
+    rate: u64,
+    got: u64,
+) -> u64 {
     let expected = since_start.as_micros() as u64 * rate / 1_000_000;
     if since_packet > std::time::Duration::from_millis(30) && expected > got + rate / 50 {
         expected - got - rate / 100
@@ -194,13 +209,19 @@ pub struct Spreader {
 
 impl Spreader {
     pub fn new(fmt: Format) -> Spreader {
-        Spreader { fmt, step: RATE as f64 / fmt.rate.max(1) as f64, pos: 0.0, held: Default::default() }
+        Spreader {
+            fmt,
+            step: RATE as f64 / fmt.rate.max(1) as f64,
+            pos: 0.0,
+            held: Default::default(),
+        }
     }
 
     /// Add Link sound (left, right, left, right ...).
     pub fn push(&mut self, samples: &[i16]) {
         for f in samples.chunks_exact(2) {
-            self.held.push_back((f[0] as f32 / 32768.0, f[1] as f32 / 32768.0));
+            self.held
+                .push_back((f[0] as f32 / 32768.0, f[1] as f32 / 32768.0));
         }
     }
 
@@ -222,8 +243,11 @@ impl Spreader {
         match self.fmt.kind {
             SampleKind::F32 => out.extend_from_slice(&x.to_le_bytes()),
             SampleKind::I16 => out.extend_from_slice(&((x * 32767.0).round() as i16).to_le_bytes()),
-            SampleKind::I24 => out.extend_from_slice(&(((x * 8_388_607.0).round() as i32).to_le_bytes())[..3]),
-            SampleKind::I32 => out.extend_from_slice(&(((x as f64) * 2_147_483_647.0).round() as i32).to_le_bytes()),
+            SampleKind::I24 => {
+                out.extend_from_slice(&(((x * 8_388_607.0).round() as i32).to_le_bytes())[..3])
+            }
+            SampleKind::I32 => out
+                .extend_from_slice(&(((x as f64) * 2_147_483_647.0).round() as i32).to_le_bytes()),
         }
     }
 
@@ -263,13 +287,22 @@ mod tests {
     use super::*;
 
     fn f32_stereo(frames: &[(f32, f32)]) -> Vec<u8> {
-        frames.iter().flat_map(|(l, r)| l.to_le_bytes().into_iter().chain(r.to_le_bytes())).collect()
+        frames
+            .iter()
+            .flat_map(|(l, r)| l.to_le_bytes().into_iter().chain(r.to_le_bytes()))
+            .collect()
     }
 
     #[test]
     fn same_rate_float_passes_through() {
-        let mut c = Converter::new(Format { rate: 48_000, channels: 2, kind: SampleKind::F32 });
-        let frames: Vec<(f32, f32)> = (0..481).map(|i| (i as f32 / 1000.0, -(i as f32) / 1000.0)).collect();
+        let mut c = Converter::new(Format {
+            rate: 48_000,
+            channels: 2,
+            kind: SampleKind::F32,
+        });
+        let frames: Vec<(f32, f32)> = (0..481)
+            .map(|i| (i as f32 / 1000.0, -(i as f32) / 1000.0))
+            .collect();
         c.push(&f32_stereo(&frames), frames.len());
         let b = c.take_block().unwrap();
         assert_eq!(b.len(), BLOCK_SAMPLES);
@@ -281,7 +314,11 @@ mod tests {
 
     #[test]
     fn rate_44100_gives_the_right_count_and_pitch() {
-        let mut c = Converter::new(Format { rate: 44_100, channels: 2, kind: SampleKind::I16 });
+        let mut c = Converter::new(Format {
+            rate: 44_100,
+            channels: 2,
+            kind: SampleKind::I16,
+        });
         // One second of 1 kHz.
         let mut bytes = Vec::new();
         for i in 0..44_100 {
@@ -304,14 +341,30 @@ mod tests {
 
     #[test]
     fn surround_and_mono_fold_down() {
-        let mut c = Converter::new(Format { rate: 48_000, channels: 6, kind: SampleKind::F32 });
+        let mut c = Converter::new(Format {
+            rate: 48_000,
+            channels: 6,
+            kind: SampleKind::F32,
+        });
         let one: Vec<f32> = vec![0.1, 0.2, 0.0, 0.9, 0.0, 0.0];
-        let bytes: Vec<u8> = (0..241).flat_map(|_| one.iter().flat_map(|x| x.to_le_bytes())).collect();
+        let bytes: Vec<u8> = (0..241)
+            .flat_map(|_| one.iter().flat_map(|x| x.to_le_bytes()))
+            .collect();
         c.push(&bytes, 241);
         let b = c.take_block().unwrap();
-        assert_eq!((b[0], b[1]), ((0.1f32 * 32767.0).round() as i16, (0.2f32 * 32767.0).round() as i16));
+        assert_eq!(
+            (b[0], b[1]),
+            (
+                (0.1f32 * 32767.0).round() as i16,
+                (0.2f32 * 32767.0).round() as i16
+            )
+        );
 
-        let mut m = Converter::new(Format { rate: 48_000, channels: 1, kind: SampleKind::I24 });
+        let mut m = Converter::new(Format {
+            rate: 48_000,
+            channels: 1,
+            kind: SampleKind::I24,
+        });
         let bytes: Vec<u8> = (0..241).flat_map(|_| [0x00u8, 0x00, 0x40]).collect();
         m.push(&bytes, 241);
         let b = m.take_block().unwrap();
@@ -323,11 +376,25 @@ mod tests {
     fn gaps_are_filled_only_when_windows_goes_quiet() {
         use std::time::Duration as D;
         // Sound flowing: nothing added, even when a little behind.
-        assert_eq!(gap_fill(D::from_secs(1), D::from_millis(5), 48_000, 40_000), 0);
+        assert_eq!(
+            gap_fill(D::from_secs(1), D::from_millis(5), 48_000, 40_000),
+            0
+        );
         // Quiet for 0.5 s after 1 s of sound: catch up to 10 ms behind.
-        assert_eq!(gap_fill(D::from_millis(1500), D::from_millis(500), 48_000, 48_000), 72_000 - 48_000 - 480);
+        assert_eq!(
+            gap_fill(D::from_millis(1500), D::from_millis(500), 48_000, 48_000),
+            72_000 - 48_000 - 480
+        );
         // Just after a fill, nothing more until 20 ms are missing again.
-        assert_eq!(gap_fill(D::from_millis(1500), D::from_millis(500), 48_000, 72_000 - 480), 0);
+        assert_eq!(
+            gap_fill(
+                D::from_millis(1500),
+                D::from_millis(500),
+                48_000,
+                72_000 - 480
+            ),
+            0
+        );
         // A whole minute of quiet, step by step: never ahead of the clock.
         let mut got = 0u64;
         for ms in (0..60_000u64).step_by(4) {
@@ -339,7 +406,11 @@ mod tests {
 
     #[test]
     fn silence_fills() {
-        let mut c = Converter::new(Format { rate: 44_100, channels: 2, kind: SampleKind::F32 });
+        let mut c = Converter::new(Format {
+            rate: 44_100,
+            channels: 2,
+            kind: SampleKind::F32,
+        });
         c.push_silence(4410);
         let mut n = 0;
         while let Some(b) = c.take_block() {
@@ -353,7 +424,11 @@ mod tests {
     fn link_sound_is_spread_to_the_output_shape() {
         // 48 kHz stereo to 44.1 kHz, six channels, float: count, pitch,
         // and the extra channels silent.
-        let fmt = Format { rate: 44_100, channels: 6, kind: SampleKind::F32 };
+        let fmt = Format {
+            rate: 44_100,
+            channels: 6,
+            kind: SampleKind::F32,
+        };
         let mut sp = Spreader::new(fmt);
         let mut link = Vec::new();
         for i in 0..48_000 {
@@ -369,11 +444,17 @@ mod tests {
             let o = f * 24 + c * 4;
             f32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]])
         };
-        let crossings = (1..frames).filter(|&f| ch(f - 1, 0) < 0.0 && ch(f, 0) >= 0.0).count();
+        let crossings = (1..frames)
+            .filter(|&f| ch(f - 1, 0) < 0.0 && ch(f, 0) >= 0.0)
+            .count();
         assert!((995..=1001).contains(&crossings), "{crossings}");
         assert!((0..frames).all(|f| ch(f, 1) == 0.0 && ch(f, 2) == 0.0 && ch(f, 5) == 0.0));
         // Mono gets both halves; 16-bit stays exact at the same rate.
-        let mut m = Spreader::new(Format { rate: 48_000, channels: 1, kind: SampleKind::I16 });
+        let mut m = Spreader::new(Format {
+            rate: 48_000,
+            channels: 1,
+            kind: SampleKind::I16,
+        });
         m.push(&[1000, 3000, 1000, 3000, 1000, 3000]);
         let (b, n) = m.take(10);
         assert_eq!(n, 2);

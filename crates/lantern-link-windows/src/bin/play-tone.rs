@@ -9,7 +9,10 @@ fn main() {
     use lantern_link::link_api::{BLOCK_SAMPLES, BLOCK_US, RATE};
     use lantern_link_windows::sound::SoundSystem;
     use std::time::{Duration, Instant};
-    let secs: u64 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(30);
+    let secs: u64 = std::env::args()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(30);
     let mut sys = SoundSystem::windows();
     let mut out = (sys.open_out)("", "").expect("an output");
     let (start, mut n, mut ph) = (Instant::now(), 0u64, 0.0f64);

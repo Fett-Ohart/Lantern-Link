@@ -38,9 +38,15 @@ const SOURCE: &str = include_str!("../../../app/qml/LanternLink/style/IconPaths.
 /// Every icon, by name ("pcs", "add", "away", "gear", ...).
 pub fn all() -> HashMap<String, Icon> {
     let mut out = HashMap::new();
-    let (Some(a), Some(b)) = (SOURCE.find("({"), SOURCE.rfind("})")) else { return out };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&SOURCE[a + 1..b + 1]) else { return out };
-    let Some(icons) = v["icons"].as_object() else { return out };
+    let (Some(a), Some(b)) = (SOURCE.find("({"), SOURCE.rfind("})")) else {
+        return out;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&SOURCE[a + 1..b + 1]) else {
+        return out;
+    };
+    let Some(icons) = v["icons"].as_object() else {
+        return out;
+    };
     for (name, icon) in icons {
         let layers = icon["layers"]
             .as_array()
@@ -66,7 +72,11 @@ struct Tokens<'a> {
 
 impl Tokens<'_> {
     fn skip(&mut self) {
-        while self.i < self.s.len() && (self.s[self.i] == b' ' || self.s[self.i] == b',' || self.s[self.i].is_ascii_whitespace()) {
+        while self.i < self.s.len()
+            && (self.s[self.i] == b' '
+                || self.s[self.i] == b','
+                || self.s[self.i].is_ascii_whitespace())
+        {
             self.i += 1;
         }
     }
@@ -82,7 +92,9 @@ impl Tokens<'_> {
     }
     fn has_number(&mut self) -> bool {
         self.skip();
-        self.s.get(self.i).is_some_and(|c| c.is_ascii_digit() || *c == b'-' || *c == b'+' || *c == b'.')
+        self.s
+            .get(self.i)
+            .is_some_and(|c| c.is_ascii_digit() || *c == b'-' || *c == b'+' || *c == b'.')
     }
     fn number(&mut self) -> Option<f32> {
         self.skip();
@@ -108,7 +120,10 @@ impl Tokens<'_> {
                 break;
             }
         }
-        std::str::from_utf8(&self.s[start..self.i]).ok()?.parse().ok()
+        std::str::from_utf8(&self.s[start..self.i])
+            .ok()?
+            .parse()
+            .ok()
     }
     /// An arc's 0 or 1 flag, which may be written with no space after it.
     fn flag(&mut self) -> Option<bool> {
@@ -126,7 +141,10 @@ impl Tokens<'_> {
 /// An SVG path's outlines (M, L, H, V, C, S, A and Z, either case), with
 /// every piece as a cubic curve.
 pub fn parse(d: &str) -> Vec<Figure> {
-    let mut t = Tokens { s: d.as_bytes(), i: 0 };
+    let mut t = Tokens {
+        s: d.as_bytes(),
+        i: 0,
+    };
     let mut figs: Vec<Figure> = Vec::new();
     let mut cur = (0.0f32, 0.0f32);
     let mut start = (0.0f32, 0.0f32);
@@ -147,22 +165,32 @@ pub fn parse(d: &str) -> Vec<Figure> {
         }
         let rel = cmd.is_ascii_lowercase();
         if need_figure && !matches!(cmd, b'M' | b'm' | b'Z' | b'z') {
-            figs.push(Figure { start: cur, ..Default::default() });
+            figs.push(Figure {
+                start: cur,
+                ..Default::default()
+            });
         }
         need_figure = false;
         let base = if rel { cur } else { (0.0, 0.0) };
         match cmd.to_ascii_uppercase() {
             b'M' => {
-                let (Some(x), Some(y)) = (t.number(), t.number()) else { break };
+                let (Some(x), Some(y)) = (t.number(), t.number()) else {
+                    break;
+                };
                 cur = (base.0 + x, base.1 + y);
                 start = cur;
-                figs.push(Figure { start: cur, ..Default::default() });
+                figs.push(Figure {
+                    start: cur,
+                    ..Default::default()
+                });
                 last_ctrl = None;
                 // Further pairs after a move are lines.
                 cmd = if rel { b'l' } else { b'L' };
             }
             b'L' => {
-                let (Some(x), Some(y)) = (t.number(), t.number()) else { break };
+                let (Some(x), Some(y)) = (t.number(), t.number()) else {
+                    break;
+                };
                 let to = (base.0 + x, base.1 + y);
                 line(&mut figs, cur, to);
                 cur = to;
@@ -188,7 +216,14 @@ pub fn parse(d: &str) -> Vec<Figure> {
                     let Some(n) = t.number() else { return figs };
                     *x = n;
                 }
-                let c = [base.0 + v[0], base.1 + v[1], base.0 + v[2], base.1 + v[3], base.0 + v[4], base.1 + v[5]];
+                let c = [
+                    base.0 + v[0],
+                    base.1 + v[1],
+                    base.0 + v[2],
+                    base.1 + v[3],
+                    base.0 + v[4],
+                    base.1 + v[5],
+                ];
                 if let Some(f) = figs.last_mut() {
                     f.curves.push(c);
                 }
@@ -202,7 +237,14 @@ pub fn parse(d: &str) -> Vec<Figure> {
                     *x = n;
                 }
                 let c1 = last_ctrl.map_or(cur, |p| (2.0 * cur.0 - p.0, 2.0 * cur.1 - p.1));
-                let c = [c1.0, c1.1, base.0 + v[0], base.1 + v[1], base.0 + v[2], base.1 + v[3]];
+                let c = [
+                    c1.0,
+                    c1.1,
+                    base.0 + v[0],
+                    base.1 + v[1],
+                    base.0 + v[2],
+                    base.1 + v[3],
+                ];
                 if let Some(f) = figs.last_mut() {
                     f.curves.push(c);
                 }
@@ -210,9 +252,15 @@ pub fn parse(d: &str) -> Vec<Figure> {
                 cur = (c[4], c[5]);
             }
             b'A' => {
-                let (Some(rx), Some(ry), Some(rot)) = (t.number(), t.number(), t.number()) else { break };
-                let (Some(large), Some(sweep)) = (t.flag(), t.flag()) else { break };
-                let (Some(x), Some(y)) = (t.number(), t.number()) else { break };
+                let (Some(rx), Some(ry), Some(rot)) = (t.number(), t.number(), t.number()) else {
+                    break;
+                };
+                let (Some(large), Some(sweep)) = (t.flag(), t.flag()) else {
+                    break;
+                };
+                let (Some(x), Some(y)) = (t.number(), t.number()) else {
+                    break;
+                };
                 let to = (base.0 + x, base.1 + y);
                 if let Some(f) = figs.last_mut() {
                     f.curves.extend(arc(cur, rx, ry, rot, large, sweep, to));
@@ -240,7 +288,15 @@ pub fn parse(d: &str) -> Vec<Figure> {
 
 /// An SVG arc as cubic curves (the SVG spec's centre form, split into
 /// pieces of at most a quarter turn).
-fn arc(from: (f32, f32), rx: f32, ry: f32, rot_deg: f32, large: bool, sweep: bool, to: (f32, f32)) -> Vec<[f32; 6]> {
+fn arc(
+    from: (f32, f32),
+    rx: f32,
+    ry: f32,
+    rot_deg: f32,
+    large: bool,
+    sweep: bool,
+    to: (f32, f32),
+) -> Vec<[f32; 6]> {
     let (x1, y1, x2, y2) = (from.0 as f64, from.1 as f64, to.0 as f64, to.1 as f64);
     let mut rx = (rx as f64).abs();
     let mut ry = (ry as f64).abs();
@@ -270,7 +326,12 @@ fn arc(from: (f32, f32), rx: f32, ry: f32, rot_deg: f32, large: bool, sweep: boo
     let cy = sp * cxp + cp * cyp + (y1 + y2) / 2.0;
     let ang = |ux: f64, uy: f64, vx: f64, vy: f64| (ux * vy - uy * vx).atan2(ux * vx + uy * vy);
     let t1 = ang(1.0, 0.0, (x1p - cxp) / rx, (y1p - cyp) / ry);
-    let mut dt = ang((x1p - cxp) / rx, (y1p - cyp) / ry, (-x1p - cxp) / rx, (-y1p - cyp) / ry);
+    let mut dt = ang(
+        (x1p - cxp) / rx,
+        (y1p - cyp) / ry,
+        (-x1p - cxp) / rx,
+        (-y1p - cyp) / ry,
+    );
     if !sweep && dt > 0.0 {
         dt -= std::f64::consts::TAU;
     } else if sweep && dt < 0.0 {
@@ -281,7 +342,10 @@ fn arc(from: (f32, f32), rx: f32, ry: f32, rot_deg: f32, large: bool, sweep: boo
     let k = 4.0 / 3.0 * (step / 4.0).tan();
     let point = |t: f64| {
         let (c, s) = (t.cos(), t.sin());
-        (cx + rx * c * cp - ry * s * sp, cy + rx * c * sp + ry * s * cp)
+        (
+            cx + rx * c * cp - ry * s * sp,
+            cy + rx * c * sp + ry * s * cp,
+        )
     };
     let deriv = |t: f64| {
         let (c, s) = (t.cos(), t.sin());
@@ -315,13 +379,22 @@ mod tests {
     #[test]
     fn every_icon_the_window_uses_is_read() {
         let all = all();
-        for name in ["pcs", "add", "away", "gear", "lock", "pause", "play", "remove", "chev", "warn", "shield", "eye", "eye-off", "copy", "bug", "router", "home", "check"] {
+        for name in [
+            "pcs", "add", "away", "gear", "lock", "pause", "play", "remove", "chev", "warn",
+            "shield", "eye", "eye-off", "copy", "bug", "router", "home", "check",
+        ] {
             let i = all.get(name).unwrap_or_else(|| panic!("{name} is missing"));
-            assert!(!i.layers.is_empty() && i.layers.iter().all(|l| !l.figures.is_empty()), "{name} has nothing to draw");
+            assert!(
+                !i.layers.is_empty() && i.layers.iter().all(|l| !l.figures.is_empty()),
+                "{name} has nothing to draw"
+            );
             for l in &i.layers {
                 for f in &l.figures {
                     for c in &f.curves {
-                        assert!(c.iter().all(|v| v.is_finite() && (-2.0..=26.0).contains(v)), "{name}: {c:?}");
+                        assert!(
+                            c.iter().all(|v| v.is_finite() && (-2.0..=26.0).contains(v)),
+                            "{name}: {c:?}"
+                        );
                     }
                 }
             }
@@ -334,18 +407,28 @@ mod tests {
         assert_eq!(f.len(), 1);
         assert!(f[0].closed);
         let ends: Vec<(f32, f32)> = f[0].curves.iter().map(|c| (c[4], c[5])).collect();
-        assert_eq!(ends, vec![(10.0, 2.0), (10.0, 10.0), (6.0, 10.0), (4.0, 8.0)]);
+        assert_eq!(
+            ends,
+            vec![(10.0, 2.0), (10.0, 10.0), (6.0, 10.0), (4.0, 8.0)]
+        );
         // A half circle of radius 5 from (0,5) to (10,5) passes (5,0) or (5,10).
         let f = parse("M0 5a5 5 0 0 1 10 0");
         let last = f[0].curves.last().unwrap();
         assert!((last[4] - 10.0).abs() < 1e-3 && (last[5] - 5.0).abs() < 1e-3);
         let mid = f[0].curves[0];
-        assert!((mid[4] - 5.0).abs() < 1e-3 && (mid[5] - 0.0).abs() < 1e-3, "{mid:?}");
+        assert!(
+            (mid[4] - 5.0).abs() < 1e-3 && (mid[5] - 0.0).abs() < 1e-3,
+            "{mid:?}"
+        );
         // Flags written with no spaces, and numbers run together.
         let f = parse("M1 1a1 1 0 011-1L.5.5");
         let ends: Vec<(f32, f32)> = f[0].curves.iter().map(|c| (c[4], c[5])).collect();
         assert_eq!(ends.last(), Some(&(0.5, 0.5)));
-        assert!(ends.iter().any(|e| (e.0 - 2.0).abs() < 1e-4 && e.1.abs() < 1e-4), "{ends:?}");
+        assert!(
+            ends.iter()
+                .any(|e| (e.0 - 2.0).abs() < 1e-4 && e.1.abs() < 1e-4),
+            "{ends:?}"
+        );
         // Drawing on after Z starts a new outline at the start point.
         let f = parse("M0 0H4V4ZM6 6h1zl1 1");
         assert_eq!(f.len(), 3);

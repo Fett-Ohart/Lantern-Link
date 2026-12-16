@@ -99,7 +99,20 @@ struct TRACKMOUSEEVENT {
 #[link(name = "user32")]
 unsafe extern "system" {
     fn RegisterClassExW(c: *const WNDCLASSEXW) -> u16;
-    fn CreateWindowExW(ex: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: HWND, menu: H, inst: H, param: *mut c_void) -> HWND;
+    fn CreateWindowExW(
+        ex: u32,
+        class: *const u16,
+        name: *const u16,
+        style: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        parent: HWND,
+        menu: H,
+        inst: H,
+        param: *mut c_void,
+    ) -> HWND;
     fn DefWindowProcW(h: HWND, m: u32, w: usize, l: isize) -> isize;
     fn CallWindowProcW(p: WNDPROC, h: HWND, m: u32, w: usize, l: isize) -> isize;
     fn GetMessageW(m: *mut MSG, h: HWND, a: u32, b: u32) -> i32;
@@ -143,7 +156,15 @@ unsafe extern "system" {
     fn DestroyWindow(h: HWND) -> i32;
     fn GetDC(h: HWND) -> H;
     fn ReleaseDC(h: HWND, dc: H) -> i32;
-    fn SendMessageTimeoutW(h: HWND, m: u32, w: usize, l: isize, f: u32, t: u32, r: *mut usize) -> isize;
+    fn SendMessageTimeoutW(
+        h: HWND,
+        m: u32,
+        w: usize,
+        l: isize,
+        f: u32,
+        t: u32,
+        r: *mut usize,
+    ) -> isize;
     fn TrackMouseEvent(t: *mut TRACKMOUSEEVENT) -> i32;
     fn MessageBoxW(h: HWND, text: *const u16, cap: *const u16, t: u32) -> i32;
 }
@@ -159,7 +180,22 @@ unsafe extern "system" {
     fn CreateSolidBrush(c: u32) -> H;
     fn SetTextColor(dc: H, c: u32) -> u32;
     fn SetBkColor(dc: H, c: u32) -> u32;
-    fn CreateFontW(h: i32, w: i32, esc: i32, or: i32, weight: i32, it: u32, ul: u32, so: u32, cs: u32, op: u32, cp: u32, q: u32, pf: u32, face: *const u16) -> H;
+    fn CreateFontW(
+        h: i32,
+        w: i32,
+        esc: i32,
+        or: i32,
+        weight: i32,
+        it: u32,
+        ul: u32,
+        so: u32,
+        cs: u32,
+        op: u32,
+        cp: u32,
+        q: u32,
+        pf: u32,
+        face: *const u16,
+    ) -> H;
     fn AddFontMemResourceEx(data: *const c_void, len: u32, res: *mut c_void, n: *mut u32) -> H;
     fn GetDeviceCaps(dc: H, i: i32) -> i32;
 }
@@ -184,7 +220,14 @@ unsafe extern "system" {
 
 #[link(name = "advapi32")]
 unsafe extern "system" {
-    fn RegSetKeyValueW(k: isize, sub: *const u16, name: *const u16, ty: u32, data: *const c_void, n: u32) -> i32;
+    fn RegSetKeyValueW(
+        k: isize,
+        sub: *const u16,
+        name: *const u16,
+        ty: u32,
+        data: *const c_void,
+        n: u32,
+    ) -> i32;
     fn RegDeleteKeyValueW(k: isize, sub: *const u16, name: *const u16) -> i32;
 }
 
@@ -208,6 +251,25 @@ const WM_MOUSEWHEEL: u32 = 0x20A;
 const WM_MOUSELEAVE: u32 = 0x2A3;
 const WM_DPICHANGED: u32 = 0x2E0;
 const WM_APP_ENTER: u32 = 0x8001;
+/// The tray icon's clicks.
+const WM_APP_TRAY: u32 = 0x8002;
+/// A second copy asks this one to show its window.
+const WM_APP_SHOW: u32 = 0x8003;
+const WM_LBUTTONUP_: u32 = 0x202;
+const WM_LBUTTONDBLCLK: u32 = 0x203;
+const WM_RBUTTONUP: u32 = 0x205;
+const WM_CONTEXTMENU: u32 = 0x7b;
+const SIZE_MINIMIZED: usize = 1;
+const NIM_ADD: u32 = 0;
+const NIM_MODIFY: u32 = 1;
+const NIM_DELETE: u32 = 2;
+const NIF_MESSAGE: u32 = 1;
+const NIF_ICON: u32 = 2;
+const NIF_TIP: u32 = 4;
+const NIF_INFO: u32 = 0x10;
+const NIIF_INFO: u32 = 1;
+const MF_SEPARATOR: u32 = 0x800;
+const TPM_RIGHTBUTTON: u32 = 2;
 const EM_SETSEL: u32 = 0xB1;
 const EM_SETLIMITTEXT: u32 = 0xC5;
 const EM_SETCUEBANNER: u32 = 0x1501;
@@ -229,6 +291,7 @@ const SW_SHOWMINNOACTIVE: i32 = 7;
 const SW_SHOWNA: i32 = 8;
 const SW_RESTORE: i32 = 9;
 const SW_SHOWNORMAL: i32 = 1;
+const SW_SHOW: i32 = 5;
 const IDC_ARROW: usize = 32512;
 const IDC_HAND: usize = 32649;
 const MF_STRING: u32 = 0;
@@ -288,7 +351,10 @@ fn hi(v: usize) -> u16 {
 }
 
 fn mouse_xy(l: isize) -> (f32, f32) {
-    ((l & 0xffff) as i16 as f32, ((l >> 16) & 0xffff) as i16 as f32)
+    (
+        (l & 0xffff) as i16 as f32,
+        ((l >> 16) & 0xffff) as i16 as f32,
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -309,7 +375,13 @@ enum Field {
     Code = 4,
 }
 
-const FIELDS: [Field; 5] = [Field::WelcomeName, Field::SettingsName, Field::Address, Field::Theirs, Field::Code];
+const FIELDS: [Field; 5] = [
+    Field::WelcomeName,
+    Field::SettingsName,
+    Field::Address,
+    Field::Theirs,
+    Field::Code,
+];
 
 #[derive(Clone, Debug)]
 enum Act {
@@ -318,6 +390,8 @@ enum Act {
     Lock(bool),
     Away(bool),
     Login(bool),
+    CloseTray(bool),
+    MinTray(bool),
     Rename,
     AddPc,
     Mode(String, String),
@@ -401,7 +475,9 @@ struct Ctx<'a> {
 
 impl Ctx<'_> {
     fn hover(&self, r: RectF) -> bool {
-        self.draw && r.contains(self.mouse.0, self.mouse.1) && self.clip.contains(self.mouse.0, self.mouse.1)
+        self.draw
+            && r.contains(self.mouse.0, self.mouse.1)
+            && self.clip.contains(self.mouse.0, self.mouse.1)
     }
 
     fn hit(&mut self, r: RectF, a: Act) {
@@ -412,9 +488,10 @@ impl Ctx<'_> {
 
     fn icon(&self, name: &str, x: f32, y: f32, size: f32, color: u32) {
         if self.draw
-            && let Some(i) = self.icons.get(name) {
-                self.c.icon(i, x, y, size, color);
-            }
+            && let Some(i) = self.icons.get(name)
+        {
+            self.c.icon(i, x, y, size, color);
+        }
     }
 
     fn width(&self, t: &str, size: f32, w: Weight) -> f32 {
@@ -425,7 +502,15 @@ impl Ctx<'_> {
     #[allow(clippy::too_many_arguments)]
     fn text(&self, t: &str, x: f32, y: f32, w: f32, size: f32, wt: Weight, color: u32) -> f32 {
         if self.draw {
-            self.c.text(t, RectF::new(x, y, w, 0.0), size, wt, color, Align::Left, true)
+            self.c.text(
+                t,
+                RectF::new(x, y, w, 0.0),
+                size,
+                wt,
+                color,
+                Align::Left,
+                true,
+            )
         } else {
             self.c.measure_wrapped(t, w, size, wt)
         }
@@ -433,9 +518,21 @@ impl Ctx<'_> {
 
     /// One line, cut with "..." when too long.
     #[allow(clippy::too_many_arguments)]
-    fn line(&self, t: &str, x: f32, y: f32, w: f32, h: f32, size: f32, wt: Weight, color: u32, a: Align) {
+    fn line(
+        &self,
+        t: &str,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        size: f32,
+        wt: Weight,
+        color: u32,
+        a: Align,
+    ) {
         if self.draw {
-            self.c.text(t, RectF::new(x, y, w, h), size, wt, color, a, false);
+            self.c
+                .text(t, RectF::new(x, y, w, h), size, wt, color, a, false);
         }
     }
 
@@ -452,13 +549,30 @@ impl Ctx<'_> {
         };
         let tx = if icon.is_empty() { x } else { x + 28.0 };
         self.icon(icon, x, y, 20.0, ink);
-        let h = self.text(t, tx, y + if icon.is_empty() { 0.0 } else { 1.0 }, w - (tx - x), size, Weight::Regular, ink);
+        let h = self.text(
+            t,
+            tx,
+            y + if icon.is_empty() { 0.0 } else { 1.0 },
+            w - (tx - x),
+            size,
+            Weight::Regular,
+            ink,
+        );
         if icon.is_empty() { h } else { h.max(20.0) }
     }
 
     /// A rounded button; returns its width.
     #[allow(clippy::too_many_arguments)]
-    fn pill(&mut self, label: &str, icon: &str, primary: bool, x: f32, y: f32, h: f32, a: Act) -> f32 {
+    fn pill(
+        &mut self,
+        label: &str,
+        icon: &str,
+        primary: bool,
+        x: f32,
+        y: f32,
+        h: f32,
+        a: Act,
+    ) -> f32 {
         let tw = self.width(label, 13.0, Weight::SemiBold);
         let w = tw + 32.0 + if icon.is_empty() { 0.0 } else { 24.0 };
         if self.draw {
@@ -475,7 +589,17 @@ impl Ctx<'_> {
                 self.icon(icon, cx, y + (h - 16.0) / 2.0, 16.0, ink);
                 cx += 24.0;
             }
-            self.line(label, cx, y, tw + 4.0, h, 13.0, Weight::SemiBold, ink, Align::Left);
+            self.line(
+                label,
+                cx,
+                y,
+                tw + 4.0,
+                h,
+                13.0,
+                Weight::SemiBold,
+                ink,
+                Align::Left,
+            );
             self.hit(r, a);
         }
         w
@@ -484,7 +608,15 @@ impl Ctx<'_> {
     /// A row of pills where one is picked. Returns its height and where
     /// its last row ends.
     #[allow(clippy::too_many_arguments)]
-    fn choice(&mut self, opts: &[(&str, &str)], value: &str, x: f32, y: f32, maxw: f32, mk: &dyn Fn(&str) -> Act) -> (f32, f32) {
+    fn choice(
+        &mut self,
+        opts: &[(&str, &str)],
+        value: &str,
+        x: f32,
+        y: f32,
+        maxw: f32,
+        mk: &dyn Fn(&str) -> Act,
+    ) -> (f32, f32) {
         let (mut cx, mut cy) = (x, y);
         for (k, l) in opts {
             let w = self.width(l, 13.0, Weight::SemiBold) + 32.0;
@@ -495,9 +627,26 @@ impl Ctx<'_> {
             if self.draw {
                 let r = RectF::new(cx, cy, w, 36.0);
                 let on = *k == value;
-                let fill = if on { ACCENT } else if self.hover(r) { PANEL } else { WELL };
-                self.c.round(r, RADIUS, fill, if on { ACCENT } else { BORDER }, 1.0);
-                self.line(l, cx, cy, w, 36.0, 13.0, Weight::SemiBold, if on { ON_ACCENT } else { TEXT }, Align::Center);
+                let fill = if on {
+                    ACCENT
+                } else if self.hover(r) {
+                    PANEL
+                } else {
+                    WELL
+                };
+                self.c
+                    .round(r, RADIUS, fill, if on { ACCENT } else { BORDER }, 1.0);
+                self.line(
+                    l,
+                    cx,
+                    cy,
+                    w,
+                    36.0,
+                    13.0,
+                    Weight::SemiBold,
+                    if on { ON_ACCENT } else { TEXT },
+                    Align::Center,
+                );
                 if !on {
                     self.hit(r, mk(k));
                 }
@@ -514,8 +663,24 @@ impl Ctx<'_> {
             let r = RectF::new(x, y, 18.0, 18.0);
             let big = RectF::new(x - 3.0, y - 3.0, 24.0, 24.0);
             let open = self.pinned == Some(name) || self.hover(big);
-            self.c.round(r, 9.0, if open { 0x22ffffff } else { 0 }, if open { ACCENT } else { DIM }, 1.4);
-            self.line("?", x, y - 1.0, 18.0, 19.0, 12.0, Weight::Bold, if open { ACCENT } else { DIM }, Align::Center);
+            self.c.round(
+                r,
+                9.0,
+                if open { 0x22ffffff } else { 0 },
+                if open { ACCENT } else { DIM },
+                1.4,
+            );
+            self.line(
+                "?",
+                x,
+                y - 1.0,
+                18.0,
+                19.0,
+                12.0,
+                Weight::Bold,
+                if open { ACCENT } else { DIM },
+                Align::Center,
+            );
             self.hit(big, Act::Info(name.to_string()));
             if open {
                 self.bubble = Some((r, text.to_string()));
@@ -525,13 +690,37 @@ impl Ctx<'_> {
     }
 
     /// An on/off switch with its label. Returns its width.
-    fn toggle(&mut self, label: &str, on: bool, x: f32, y: f32, a: Act, help: Option<(&str, &str)>) -> f32 {
+    fn toggle(
+        &mut self,
+        label: &str,
+        on: bool,
+        x: f32,
+        y: f32,
+        a: Act,
+        help: Option<(&str, &str)>,
+    ) -> f32 {
         let lw = self.width(label, 14.0, Weight::Regular);
         if self.draw {
             let t = RectF::new(x, y + 1.0, 40.0, 22.0);
-            self.c.round(t, 11.0, if on { ACCENT } else { TRACK }, BORDER, 1.0);
-            self.c.dot(if on { x + 29.0 } else { x + 11.0 }, y + 12.0, 8.0, if on { ON_ACCENT } else { CAP });
-            self.line(label, x + 50.0, y, lw + 4.0, 24.0, 14.0, Weight::Regular, TEXT, Align::Left);
+            self.c
+                .round(t, 11.0, if on { ACCENT } else { TRACK }, BORDER, 1.0);
+            self.c.dot(
+                if on { x + 29.0 } else { x + 11.0 },
+                y + 12.0,
+                8.0,
+                if on { ON_ACCENT } else { CAP },
+            );
+            self.line(
+                label,
+                x + 50.0,
+                y,
+                lw + 4.0,
+                24.0,
+                14.0,
+                Weight::Regular,
+                TEXT,
+                Align::Left,
+            );
             self.hit(RectF::new(x, y, 54.0 + lw, 24.0), a);
         }
         let mut w = 50.0 + lw;
@@ -543,11 +732,28 @@ impl Ctx<'_> {
 
     /// A box that opens a list to pick from. Returns its width.
     fn pick(&mut self, label: &str, x: f32, y: f32, maxw: f32, a: Act) -> f32 {
-        let w = (self.width(label, 13.0, Weight::Regular) + 24.0 + 30.0).clamp(180.0_f32.min(maxw), maxw);
+        let w = (self.width(label, 13.0, Weight::Regular) + 24.0 + 30.0)
+            .clamp(180.0_f32.min(maxw), maxw);
         if self.draw {
             let r = RectF::new(x, y, w, 34.0);
-            self.c.round(r, 10.0, if self.hover(r) { PANEL } else { WELL }, BORDER, 1.0);
-            self.line(label, x + 12.0, y, w - 12.0 - 30.0, 34.0, 13.0, Weight::Regular, TEXT, Align::Left);
+            self.c.round(
+                r,
+                10.0,
+                if self.hover(r) { PANEL } else { WELL },
+                BORDER,
+                1.0,
+            );
+            self.line(
+                label,
+                x + 12.0,
+                y,
+                w - 12.0 - 30.0,
+                34.0,
+                13.0,
+                Weight::Regular,
+                TEXT,
+                Align::Left,
+            );
             // The arrow points down: Solar's "chev" points right, so draw
             // a small one by hand.
             let (cx, cy) = (x + w - 18.0, y + 17.0);
@@ -566,9 +772,16 @@ impl Ctx<'_> {
         if self.draw {
             let r = RectF::new(x, y, w, h);
             let focus = self.focused == Some(f);
-            self.c.round(r, 10.0, FIELD, if focus { ACCENT } else { BORDER }, if focus { 1.6 } else { 1.0 });
+            self.c.round(
+                r,
+                10.0,
+                FIELD,
+                if focus { ACCENT } else { BORDER },
+                if focus { 1.6 } else { 1.0 },
+            );
             let eh = if f == Field::Code { 34.0 } else { 20.0 };
-            self.fields.push((f, RectF::new(x + 12.0, y + (h - eh) / 2.0, w - 24.0, eh)));
+            self.fields
+                .push((f, RectF::new(x + 12.0, y + (h - eh) / 2.0, w - 24.0, eh)));
             self.hit(r, Act::Focus(f));
         }
     }
@@ -582,13 +795,20 @@ impl Ctx<'_> {
             self.c.round(RectF::new(x, by, w, 5.0), 2.5, TRACK, 0, 0.0);
             let fw = w * v.clamp(0.0, 1.0);
             if fw > 0.5 {
-                self.c.gradient(RectF::new(x, by, fw, 5.0), METER_LO, METER_HI);
+                self.c
+                    .gradient(RectF::new(x, by, fw, 5.0), METER_LO, METER_HI);
             }
         }
     }
 
     /// A rounded panel around what `f` lays out at (x, y) in width w.
-    fn card(&mut self, x: f32, y: f32, w: f32, f: &mut dyn FnMut(&mut Ctx, f32, f32, f32) -> f32) -> f32 {
+    fn card(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        f: &mut dyn FnMut(&mut Ctx, f32, f32, f32) -> f32,
+    ) -> f32 {
         let pad = 20.0;
         let was = self.draw;
         self.draw = false;
@@ -598,7 +818,10 @@ impl Ctx<'_> {
             let r = RectF::new(x, y, w, h + 2.0 * pad);
             self.c.round(r, RADIUS, PANEL, BORDER, 1.0);
             // The soft light line along the top of Midnight's glass panels.
-            self.c.fill_rect(RectF::new(x + RADIUS, y + 1.0, w - 2.0 * RADIUS, 1.0), 0x26ffffff);
+            self.c.fill_rect(
+                RectF::new(x + RADIUS, y + 1.0, w - 2.0 * RADIUS, 1.0),
+                0x26ffffff,
+            );
             f(self, x + pad, y + pad, w - 2.0 * pad);
         }
         h + 2.0 * pad
@@ -616,6 +839,7 @@ struct View<'a> {
     copied: Option<&'a str>,
     addr_err: &'a str,
     away_err: &'a str,
+    tray_on: bool,
 }
 
 fn page_head(c: &mut Ctx, title: &str, sub: &str, x: f32, y: f32, w: f32) -> f32 {
@@ -635,12 +859,30 @@ fn welcome(c: &mut Ctx, v: &View, logo: Option<&Picture>, x0: f32, y0: f32, avai
         c.c.picture(p, RectF::new(x + (w - 96.0) / 2.0, y, 96.0, 96.0));
     }
     y += 96.0 + 18.0;
-    c.line("Welcome to Lantern Link", x, y, w, 40.0, 30.0, Weight::Bold, TEXT, Align::Center);
+    c.line(
+        "Welcome to Lantern Link",
+        x,
+        y,
+        w,
+        40.0,
+        30.0,
+        Weight::Bold,
+        TEXT,
+        Align::Center,
+    );
     y += 40.0 + 18.0;
     let sub = "Send sound between your PCs, privately and with very little delay. It works with any sound: a game, music, a microphone or a whole PC. No special gear needed.";
     let sh = c.c.measure_wrapped(sub, w, 15.0, Weight::Regular);
     if c.draw {
-        c.c.text(sub, RectF::new(x, y, w, 0.0), 15.0, Weight::Regular, DIM, Align::Center, true);
+        c.c.text(
+            sub,
+            RectF::new(x, y, w, 0.0),
+            15.0,
+            Weight::Regular,
+            DIM,
+            Align::Center,
+            true,
+        );
     }
     y += sh + 18.0;
     let s = v.s;
@@ -669,7 +911,15 @@ fn welcome(c: &mut Ctx, v: &View, logo: Option<&Picture>, x0: f32, y0: f32, avai
         cy - y
     }) + 18.0;
     let bw = c.width("Get started", 13.0, Weight::SemiBold) + 32.0;
-    c.pill("Get started", "", true, x + (w - bw) / 2.0, y, 44.0, Act::GetStarted);
+    c.pill(
+        "Get started",
+        "",
+        true,
+        x + (w - bw) / 2.0,
+        y,
+        44.0,
+        Act::GetStarted,
+    );
     y += 44.0 + 18.0;
     c.line("Free and open source. Made for Lantern Audio, works on its own. Not made by or linked to Beacn.", x, y, w, 20.0, 12.0, Weight::Regular, DIM, Align::Center);
     y + 20.0 + 60.0 - y0
@@ -692,7 +942,11 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
         m @ ("all" | "apps" | "mic") => m.to_string(),
         _ => "all".into(),
     };
-    let kind_off = if away { !b(s, "awayOn") } else { !b(s, "homeOn") };
+    let kind_off = if away {
+        !b(s, "awayOn")
+    } else {
+        !b(s, "homeOn")
+    };
     let lv = |i: usize| v.levels[&id][i].as_f64().unwrap_or(0.0) as f32;
     c.card(x, y, w, &mut |c, x, y, w| {
         let mut cy = y;
@@ -804,13 +1058,42 @@ fn s_of<'v>(v: &'v Value, k: &str) -> &'v str {
 
 fn pcs_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
     let s = v.s;
-    let mut y = y0 + page_head(c, "Your PCs", "Send sound between your PCs. You pair each PC once with a code.", x, y0, w);
-    let tw = c.toggle("Link with my PCs at home", b(s, "homeOn"), x, y + 4.0, Act::Home(!b(s, "homeOn")), None);
+    let mut y = y0
+        + page_head(
+            c,
+            "Your PCs",
+            "Send sound between your PCs. You pair each PC once with a code.",
+            x,
+            y0,
+            w,
+        );
+    let tw = c.toggle(
+        "Link with my PCs at home",
+        b(s, "homeOn"),
+        x,
+        y + 4.0,
+        Act::Home(!b(s, "homeOn")),
+        None,
+    );
     let this = format!("This PC: {}", pc_name(&s["name"]));
     let rw = c.width("Rename", 13.0, Weight::SemiBold) + 32.0;
     let thw = c.width(&this, 13.0, Weight::Regular).min(w - rw - 20.0);
-    let (rx, ry) = if tw + 18.0 + thw + 10.0 + rw <= w { (x + tw + 18.0, y) } else { (x, y + 32.0 + 18.0) };
-    c.line(&this, rx, ry, thw + 2.0, 32.0, 13.0, Weight::Regular, DIM, Align::Left);
+    let (rx, ry) = if tw + 18.0 + thw + 10.0 + rw <= w {
+        (x + tw + 18.0, y)
+    } else {
+        (x, y + 32.0 + 18.0)
+    };
+    c.line(
+        &this,
+        rx,
+        ry,
+        thw + 2.0,
+        32.0,
+        13.0,
+        Weight::Regular,
+        DIM,
+        Align::Left,
+    );
     c.pill("Rename", "", false, rx + thw + 10.0, ry, 32.0, Act::Rename);
     y = ry + 32.0 + 18.0;
     let trouble = sv(s, "trouble");
@@ -818,7 +1101,15 @@ fn pcs_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
         y += c.note(trouble, "warn", Tone::Warn, x, y, w, 13.0) + 18.0;
     }
     if s["soundWorks"] == json!(false) {
-        y += c.note("Lantern Link can't reach this PC's sound, so no sound can move. Your PCs stay paired.", "warn", Tone::Warn, x, y, w, 13.0) + 18.0;
+        y += c.note(
+            "Lantern Link can't reach this PC's sound, so no sound can move. Your PCs stay paired.",
+            "warn",
+            Tone::Warn,
+            x,
+            y,
+            w,
+            13.0,
+        ) + 18.0;
     }
     let peers = s["peers"].as_array().cloned().unwrap_or_default();
     for p in &peers {
@@ -827,9 +1118,27 @@ fn pcs_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
     if peers.is_empty() {
         y += c.card(x, y, w, &mut |c, x, y, w| {
             let mut cy = y;
-            c.line("No PCs paired yet", x, cy, w, 24.0, 16.0, Weight::Bold, TEXT, Align::Left);
+            c.line(
+                "No PCs paired yet",
+                x,
+                cy,
+                w,
+                24.0,
+                16.0,
+                Weight::Bold,
+                TEXT,
+                Align::Left,
+            );
             cy += 24.0 + 12.0;
-            cy += c.note("Open Lantern Link on your other PC, then pair the two with a six-digit code.", "", Tone::Plain, x, cy, w, 13.0) + 12.0;
+            cy += c.note(
+                "Open Lantern Link on your other PC, then pair the two with a six-digit code.",
+                "",
+                Tone::Plain,
+                x,
+                cy,
+                w,
+                13.0,
+            ) + 12.0;
             c.pill("Add a PC", "add", true, x, cy, 36.0, Act::AddPc);
             cy + 36.0 - y
         }) + 18.0;
@@ -849,7 +1158,15 @@ fn pcs_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
     } else {
         "Sound to a PC at home goes unlocked once that PC turns this off too. Pairing and keys are still locked, and sound over the internet is always locked. Turn this back on when you're done."
     };
-    y += c.note(note, "", if lock { Tone::Plain } else { Tone::Warn }, x, y, w.min(640.0), 13.0);
+    y += c.note(
+        note,
+        "",
+        if lock { Tone::Plain } else { Tone::Warn },
+        x,
+        y,
+        w.min(640.0),
+        13.0,
+    );
     y + 40.0 - y0
 }
 
@@ -859,7 +1176,15 @@ fn add_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
     let with = pc_name(&s["pairWith"]);
     let left = clock(s["secondsLeft"].as_i64().unwrap_or(300));
     let err = sv(s, "pairError").to_string();
-    let mut y = y0 + page_head(c, "Add a PC", "Pair once with a six-digit code. After that, your PCs find each other by themselves.", x, y0, w);
+    let mut y = y0
+        + page_head(
+            c,
+            "Add a PC",
+            "Pair once with a six-digit code. After that, your PCs find each other by themselves.",
+            x,
+            y0,
+            w,
+        );
     match step.as_str() {
         "showing" => {
             let code = sv(s, "shownCode").to_string();
@@ -922,7 +1247,11 @@ fn add_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
         }
         _ => {
             let home = b(s, "homeOn");
-            let found = if home { s["found"].as_array().cloned().unwrap_or_default() } else { Vec::new() };
+            let found = if home {
+                s["found"].as_array().cloned().unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             y += c.card(x, y, w, &mut |c, x, y, w| {
                 let mut cy = y;
                 c.line("PCs found at home", x, cy, w, 22.0, 15.0, Weight::Bold, TEXT, Align::Left);
@@ -962,7 +1291,15 @@ fn away_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
     let s = v.s;
     let on = b(s, "awayOn");
     let router = sv(s, "routerState").to_string();
-    let mut y = y0 + page_head(c, "A PC in another home", "Link with a PC at a friend's place over the internet. PCs at home don't need any of this.", x, y0, w);
+    let mut y = y0
+        + page_head(
+            c,
+            "A PC in another home",
+            "Link with a PC at a friend's place over the internet. PCs at home don't need any of this.",
+            x,
+            y0,
+            w,
+        );
     c.toggle(
         "Link with a PC in another home",
         on,
@@ -975,14 +1312,30 @@ fn away_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
     let home_on = b(s, "homeOn");
     let one = |c: &mut Ctx, y: f32, icon: &'static str, tone: Tone, text: &str| -> f32 {
         let t = text.to_string();
-        c.card(x, y, w, &mut |c, x, y, w| c.note(&t, icon, tone, x, y, w, 14.0)) + 18.0
+        c.card(x, y, w, &mut |c, x, y, w| {
+            c.note(&t, icon, tone, x, y, w, 14.0)
+        }) + 18.0
     };
     if !on {
-        y += one(c, y, "home", Tone::Plain, "Off. Nothing outside your home can reach this PC.");
+        y += one(
+            c,
+            y,
+            "home",
+            Tone::Plain,
+            "Off. Nothing outside your home can reach this PC.",
+        );
         return y + 22.0 - y0;
     }
     match router.as_str() {
-        "checking" => y += one(c, y, "router", Tone::Plain, "Asking your router to open one way in for Lantern Link..."),
+        "checking" => {
+            y += one(
+                c,
+                y,
+                "router",
+                Tone::Plain,
+                "Asking your router to open one way in for Lantern Link...",
+            )
+        }
         "open" => {
             let addr = sv(s, "publicAddress").to_string();
             let shown = v.show_address;
@@ -1061,7 +1414,7 @@ fn settings_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
     }) + 18.0;
     y += c.card(x, y, w, &mut |c, x, y, w| {
         let mut cy = y;
-        c.line("Starting and closing", x, cy, w, 22.0, 15.0, Weight::Bold, TEXT, Align::Left);
+        c.line("Window and tray", x, cy, w, 22.0, 15.0, Weight::Bold, TEXT, Align::Left);
         cy += 22.0 + 12.0;
         c.toggle("Start with Windows", b(s, "startAtLogin"), x, cy, Act::Login(!b(s, "startAtLogin")), None);
         cy += 24.0 + 12.0;
@@ -1069,7 +1422,17 @@ fn settings_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
         if !trouble.is_empty() {
             cy += c.note(trouble, "warn", Tone::Warn, x, cy, w, 13.0) + 12.0;
         }
-        cy += c.note("It starts minimized. Closing the window quits Lantern Link and stops all sound; minimizing keeps it running.", "", Tone::Plain, x, cy, w, 13.0);
+        let tray = v.tray_on;
+        c.toggle("Close button hides to the tray", tray && b(s, "closeToTray"), x, cy, Act::CloseTray(!b(s, "closeToTray")), None);
+        cy += 24.0 + 12.0;
+        c.toggle("Minimize button hides to the tray", tray && b(s, "minimizeToTray"), x, cy, Act::MinTray(!b(s, "minimizeToTray")), None);
+        cy += 24.0 + 12.0;
+        let note = if tray {
+            "It starts in the tray. The tray menu has Quit, which really closes Lantern Link and stops all sound."
+        } else {
+            "Windows' tray isn't there right now, so Close quits Lantern Link and stops all sound."
+        };
+        cy += c.note(note, "", Tone::Plain, x, cy, w, 13.0);
         cy - y
     }) + 18.0;
     let copied = v.copied == Some("report");
@@ -1139,6 +1502,14 @@ struct App {
     last_tries: i64,
     /// The text box that had the typing when it was hidden for a moment.
     refocus: Option<Field>,
+    /// The window's icon, also shown in the tray.
+    icon: H,
+    /// The tray icon is there.
+    tray_on: bool,
+    /// The one-time "still running in the tray" notice was shown.
+    told_tray: bool,
+    /// Windows' "the taskbar came back" message (Explorer restarted).
+    taskbar_created: u32,
     edits: Vec<EditBox>,
     edit_font: H,
     code_font: H,
@@ -1201,7 +1572,10 @@ impl App {
     fn focused_field(&self) -> Option<Field> {
         // SAFETY: plain question.
         let f = unsafe { GetFocus() };
-        FIELDS.iter().copied().find(|x| self.edit(*x) == f && !f.is_null())
+        FIELDS
+            .iter()
+            .copied()
+            .find(|x| self.edit(*x) == f && !f.is_null())
     }
 
     /// Save a name the person typed (like the Linux window, only a name
@@ -1214,7 +1588,13 @@ impl App {
         let t: String = self
             .get_text(f)
             .chars()
-            .map(|c| if c.is_control() || c == '\u{2028}' || c == '\u{2029}' { ' ' } else { c })
+            .map(|c| {
+                if c.is_control() || c == '\u{2028}' || c == '\u{2029}' {
+                    ' '
+                } else {
+                    c
+                }
+            })
             .collect();
         let n = self.call("rename", json!([t]));
         self.name_edited[i] = false;
@@ -1262,10 +1642,21 @@ impl App {
         let key = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
         let name = wide("Lantern Link");
         if want {
-            let Ok(exe) = std::env::current_exe() else { return };
+            let Ok(exe) = std::env::current_exe() else {
+                return;
+            };
             let value = wide(&format!("\"{}\" --minimized", exe.display()));
             // SAFETY: the user's own Run key, a plain text value.
-            let r = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, value.as_ptr().cast(), (value.len() * 2) as u32) };
+            let r = unsafe {
+                RegSetKeyValueW(
+                    HKEY_CURRENT_USER,
+                    key.as_ptr(),
+                    name.as_ptr(),
+                    REG_SZ,
+                    value.as_ptr().cast(),
+                    (value.len() * 2) as u32,
+                )
+            };
             if r != 0 {
                 self.call("set", json!(["startAtLogin", false]));
                 self.engine.set_login_trouble("Windows didn't let Lantern Link add itself to the programs that start with Windows, so it won't start by itself.");
@@ -1308,18 +1699,131 @@ impl App {
 
     /// A Windows list to pick from, under the box at `r`. Returns the
     /// position picked.
+    fn tray_data(&self) -> NOTIFYICONDATAW {
+        // SAFETY: a plain struct, all zeros is its empty value.
+        let mut d: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+        d.size = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        d.hwnd = self.hwnd;
+        d.id = 1;
+        d
+    }
+
+    /// Put Lantern Link's icon in the tray (again, after Explorer restarts).
+    fn tray_add(&mut self) {
+        let mut d = self.tray_data();
+        d.flags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        d.callback = WM_APP_TRAY;
+        d.icon = self.icon;
+        copy_wide(&mut d.tip, "Lantern Link");
+        // SAFETY: our own icon data.
+        self.tray_on = unsafe { Shell_NotifyIconW(NIM_ADD, &d) } != 0;
+    }
+
+    fn tray_remove(&mut self) {
+        if self.tray_on {
+            let d = self.tray_data();
+            // SAFETY: our own icon.
+            unsafe { Shell_NotifyIconW(NIM_DELETE, &d) };
+            self.tray_on = false;
+        }
+    }
+
+    /// Hide the window; Lantern Link keeps running in the tray. The first
+    /// time, Windows shows a short notice saying so.
+    fn hide_to_tray(&mut self) {
+        // SAFETY: our own window and icon.
+        unsafe {
+            if GetFocus() != self.hwnd {
+                SetFocus(self.hwnd);
+            }
+            ShowWindow(self.hwnd, SW_HIDE);
+            if !self.told_tray {
+                self.told_tray = true;
+                let mut d = self.tray_data();
+                d.flags = NIF_INFO;
+                d.info_flags = NIIF_INFO;
+                copy_wide(&mut d.info_title, "Lantern Link is still running");
+                copy_wide(
+                    &mut d.info,
+                    "It keeps sending and playing sound. Click its icon here to open it, or right-click it to quit.",
+                );
+                Shell_NotifyIconW(NIM_MODIFY, &d);
+            }
+        }
+    }
+
+    fn show_window(&mut self) {
+        // SAFETY: our own window.
+        unsafe {
+            ShowWindow(self.hwnd, SW_SHOW);
+            if IsIconic(self.hwnd) != 0 {
+                ShowWindow(self.hwnd, SW_RESTORE);
+            }
+            SetForegroundWindow(self.hwnd);
+        }
+        self.refresh();
+        self.invalidate();
+    }
+
+    fn tray_menu(&mut self) {
+        // SAFETY: a menu made, shown and freed here; the window comes to the
+        // front first so the menu closes when clicked away from.
+        let got = unsafe {
+            let m = CreatePopupMenu();
+            AppendMenuW(m, MF_STRING, 1, wide("Open Lantern Link").as_ptr());
+            AppendMenuW(m, MF_SEPARATOR, 0, null());
+            AppendMenuW(m, MF_STRING, 2, wide("Quit Lantern Link").as_ptr());
+            let mut pt = POINT { x: 0, y: 0 };
+            GetCursorPos(&mut pt);
+            SetForegroundWindow(self.hwnd);
+            let got = TrackPopupMenu(
+                m,
+                TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                pt.x,
+                pt.y,
+                0,
+                self.hwnd,
+                null(),
+            );
+            PostMessageW(self.hwnd, 0, 0, 0);
+            DestroyMenu(m);
+            got
+        };
+        match got {
+            1 => self.show_window(),
+            // SAFETY: our own window; closing it for real ends Lantern Link.
+            2 => unsafe {
+                DestroyWindow(self.hwnd);
+            },
+            _ => {}
+        }
+    }
+
     fn menu(&self, r: RectF, items: &[(String, bool, bool)]) -> Option<usize> {
         // SAFETY: a menu made, shown and freed here.
         unsafe {
             let m = CreatePopupMenu();
             for (i, (label, checked, enabled)) in items.iter().enumerate() {
                 let w = wide(label);
-                let flags = MF_STRING | if *checked { MF_CHECKED } else { 0 } | if *enabled { 0 } else { MF_GRAYED };
+                let flags = MF_STRING
+                    | if *checked { MF_CHECKED } else { 0 }
+                    | if *enabled { 0 } else { MF_GRAYED };
                 AppendMenuW(m, flags, i + 1, w.as_ptr());
             }
-            let mut pt = POINT { x: (r.x * self.k) as i32, y: (r.bottom() * self.k) as i32 + 2 };
+            let mut pt = POINT {
+                x: (r.x * self.k) as i32,
+                y: (r.bottom() * self.k) as i32 + 2,
+            };
             ClientToScreen(self.hwnd, &mut pt);
-            let got = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, self.hwnd, null());
+            let got = TrackPopupMenu(
+                m,
+                TPM_RETURNCMD | TPM_NONOTIFY,
+                pt.x,
+                pt.y,
+                0,
+                self.hwnd,
+                null(),
+            );
             DestroyMenu(m);
             (got > 0).then(|| got as usize - 1)
         }
@@ -1359,6 +1863,14 @@ impl App {
                 self.refresh();
                 self.sync_login();
             }
+            Act::CloseTray(on) => {
+                self.call("set", json!(["closeToTray", on]));
+                self.refresh();
+            }
+            Act::MinTray(on) => {
+                self.call("set", json!(["minimizeToTray", on]));
+                self.refresh();
+            }
             Act::Rename => {
                 self.go(Page::Settings);
                 self.refresh();
@@ -1376,9 +1888,18 @@ impl App {
                 let cur = self.peer(&id)["mic"].as_u64().unwrap_or(0) as usize;
                 let items: Vec<_> = self.snap["mics"]
                     .as_array()
-                    .map(|a| a.iter().enumerate().map(|(i, m)| (m.as_str().unwrap_or("").to_string(), i == cur, true)).collect())
+                    .map(|a| {
+                        a.iter()
+                            .enumerate()
+                            .map(|(i, m)| (m.as_str().unwrap_or("").to_string(), i == cur, true))
+                            .collect()
+                    })
                     .unwrap_or_default();
-                let items = if items.is_empty() { vec![("No microphones found".to_string(), false, false)] } else { items };
+                let items = if items.is_empty() {
+                    vec![("No microphones found".to_string(), false, false)]
+                } else {
+                    items
+                };
                 if let Some(i) = self.menu(r, &items) {
                     self.call("setMic", json!([id, i]));
                 }
@@ -1387,7 +1908,12 @@ impl App {
                 let cur = self.peer(&id)["output"].as_u64().unwrap_or(0) as usize;
                 let items: Vec<_> = self.snap["outputs"]
                     .as_array()
-                    .map(|a| a.iter().enumerate().map(|(i, m)| (m.as_str().unwrap_or("").to_string(), i == cur, true)).collect())
+                    .map(|a| {
+                        a.iter()
+                            .enumerate()
+                            .map(|(i, m)| (m.as_str().unwrap_or("").to_string(), i == cur, true))
+                            .collect()
+                    })
                     .unwrap_or_default();
                 if let Some(i) = self.menu(r, &items) {
                     self.call("setOutput", json!([id, i]));
@@ -1397,16 +1923,29 @@ impl App {
                 let cur = sv(&self.peer(&id), "app").to_string();
                 let apps: Vec<String> = self.snap["apps"]
                     .as_array()
-                    .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .collect()
+                    })
                     .unwrap_or_default();
-                let mut items: Vec<_> = apps.iter().map(|a| (app_label(a), *a == cur, true)).collect();
+                let mut items: Vec<_> = apps
+                    .iter()
+                    .map(|a| (app_label(a), *a == cur, true))
+                    .collect();
                 if items.is_empty() {
-                    items.push(("No apps are playing sound right now. Start the app, then try again.".into(), false, false));
+                    items.push((
+                        "No apps are playing sound right now. Start the app, then try again."
+                            .into(),
+                        false,
+                        false,
+                    ));
                 }
                 if let Some(i) = self.menu(r, &items)
-                    && let Some(app) = apps.get(i) {
-                        self.call("setApp", json!([id, app]));
-                    }
+                    && let Some(app) = apps.get(i)
+                {
+                    self.call("setApp", json!([id, app]));
+                }
             }
             Act::Pause(id, on) => {
                 self.call("setPaused", json!([id, on]));
@@ -1418,7 +1957,11 @@ impl App {
             }
             Act::Keep => self.confirm = None,
             Act::Info(name) => {
-                self.pinned = if self.pinned.as_deref() == Some(name.as_str()) { None } else { Some(name) };
+                self.pinned = if self.pinned.as_deref() == Some(name.as_str()) {
+                    None
+                } else {
+                    Some(name)
+                };
             }
             Act::Pair(id) => {
                 self.call("startPair", json!([id]));
@@ -1439,7 +1982,10 @@ impl App {
                 if code.is_empty() {
                     return;
                 }
-                let ok = self.call("submitCode", json!([code])).as_bool().unwrap_or(false);
+                let ok = self
+                    .call("submitCode", json!([code]))
+                    .as_bool()
+                    .unwrap_or(false);
                 if !ok && code.len() == 6 {
                     self.set_text(Field::Code, "");
                 }
@@ -1457,7 +2003,11 @@ impl App {
                 }
             }
             Act::CopyReport => {
-                self.report = self.call("reportText", json!([])).as_str().unwrap_or("").to_string();
+                self.report = self
+                    .call("reportText", json!([]))
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
                 if self.copy(&self.report.clone()) {
                     self.copied = Some(("report", Instant::now()));
                 }
@@ -1476,13 +2026,21 @@ impl App {
                 self.call("set", json!(["firstRun", false]));
                 self.refresh();
                 self.sync_login();
-                let p = if sv(&self.snap, "pairState") == "code" { Page::Add } else { Page::Pcs };
+                let p = if sv(&self.snap, "pairState") == "code" {
+                    Page::Add
+                } else {
+                    Page::Pcs
+                };
                 self.page = Page::Settings; // so go() below always moves
                 self.go(p);
             }
             Act::Report => {
                 self.show_report = !self.show_report;
-                self.report = self.call("reportText", json!([])).as_str().unwrap_or("").to_string();
+                self.report = self
+                    .call("reportText", json!([]))
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
                 self.report_at = Instant::now();
             }
             Act::Focus(f) => self.focus(f),
@@ -1544,6 +2102,7 @@ impl App {
                     copied: self.copied.map(|(k, _)| k),
                     addr_err: &self.addr_err,
                     away_err: &self.away_err,
+                    tray_on: self.tray_on,
                 };
                 c.clip(Some(clip));
                 let top = -self.scroll;
@@ -1567,7 +2126,13 @@ impl App {
                 if content > h {
                     let bh = (h * h / content).max(30.0);
                     let by = (self.scroll / (content - h)) * (h - bh);
-                    c.round(RectF::new(w - 6.0, by + 2.0, 4.0, bh - 4.0), 2.0, 0x40ffffff, 0, 0.0);
+                    c.round(
+                        RectF::new(w - 6.0, by + 2.0, 4.0, bh - 4.0),
+                        2.0,
+                        0x40ffffff,
+                        0,
+                        0.0,
+                    );
                 }
                 if !first {
                     c.fill_rect(RectF::new(0.0, 0.0, RAIL_W, h), RAIL);
@@ -1576,18 +2141,35 @@ impl App {
                         c.picture(p, RectF::new((RAIL_W - 36.0) / 2.0, 12.0, 36.0, 36.0));
                     }
                     ctx.clip = RectF::new(0.0, 0.0, w, h);
-                    let nav = [("pcs", "Your PCs", Page::Pcs), ("add", "Add a PC", Page::Add), ("away", "A PC in another home", Page::Away), ("gear", "Settings", Page::Settings)];
+                    let nav = [
+                        ("pcs", "Your PCs", Page::Pcs),
+                        ("add", "Add a PC", Page::Add),
+                        ("away", "A PC in another home", Page::Away),
+                        ("gear", "Settings", Page::Settings),
+                    ];
                     for (i, (icon, label, p)) in nav.into_iter().enumerate() {
                         let r = RectF::new(10.0, 64.0 + i as f32 * 66.0, 56.0, 56.0);
                         let on = self.page == p;
-                        let fill = if on { 0x243fe0ff } else if ctx.hover(r) { 0x0feef0ff } else { 0 };
+                        let fill = if on {
+                            0x243fe0ff
+                        } else if ctx.hover(r) {
+                            0x0feef0ff
+                        } else {
+                            0
+                        };
                         if fill != 0 {
                             c.round(r, 18.0, fill, 0, 0.0);
                         }
                         if on {
                             c.round(RectF::new(0.0, r.y + 15.0, 3.0, 26.0), 1.5, ACCENT, 0, 0.0);
                         }
-                        ctx.icon(icon, r.x + 14.0, r.y + 14.0, 28.0, if on { ACCENT } else { DIM });
+                        ctx.icon(
+                            icon,
+                            r.x + 14.0,
+                            r.y + 14.0,
+                            28.0,
+                            if on { ACCENT } else { DIM },
+                        );
                         ctx.hit(r, Act::Nav(p));
                         if ctx.hover(r) {
                             ctx.bubble = Some((r, label.to_string()));
@@ -1598,7 +2180,11 @@ impl App {
                 if let Some((r, text)) = ctx.bubble.take() {
                     let bw = 320.0_f32.min(w - 24.0);
                     let th = c.measure_wrapped(&text, bw - 24.0, 13.0, Weight::Regular);
-                    let (mut bx, mut by) = if r.x < RAIL_W && !first { (r.right() + 8.0, r.y + 14.0) } else { (r.x - 12.0, r.bottom() + 8.0) };
+                    let (mut bx, mut by) = if r.x < RAIL_W && !first {
+                        (r.right() + 8.0, r.y + 14.0)
+                    } else {
+                        (r.x - 12.0, r.bottom() + 8.0)
+                    };
                     let one = c.measure(&text, 13.0, Weight::Regular) + 24.0;
                     let bw = bw.min(one + 2.0);
                     bx = bx.min(w - bw - 8.0).max(8.0);
@@ -1607,7 +2193,15 @@ impl App {
                     }
                     let br = RectF::new(bx, by, bw, th + 20.0);
                     c.round(br, 10.0, 0xf2161b3a, BORDER, 1.0);
-                    c.text(&text, RectF::new(bx + 12.0, by + 10.0, bw - 24.0, 0.0), 13.0, Weight::Regular, TEXT, Align::Left, true);
+                    c.text(
+                        &text,
+                        RectF::new(bx + 12.0, by + 10.0, bw - 24.0, 0.0),
+                        13.0,
+                        Weight::Regular,
+                        TEXT,
+                        Align::Left,
+                        true,
+                    );
                 }
                 hits = std::mem::take(&mut ctx.hits);
                 fields = std::mem::take(&mut ctx.fields);
@@ -1628,10 +2222,19 @@ impl App {
         let first = b(&self.snap, "firstRun");
         let left = if first { 0.0 } else { RAIL_W };
         for f in FIELDS {
-            let want = fields.iter().find(|(x, _)| *x == f).map(|(_, r)| *r).filter(|r| r.y >= 0.0 && r.bottom() <= h && r.x >= left);
+            let want = fields
+                .iter()
+                .find(|(x, _)| *x == f)
+                .map(|(_, r)| *r)
+                .filter(|r| r.y >= 0.0 && r.bottom() <= h && r.x >= left);
             let at = want.map(|r| {
                 let k = self.k;
-                ((r.x * k).round() as i32, (r.y * k).round() as i32, (r.w * k).round() as i32, (r.h * k).round() as i32)
+                (
+                    (r.x * k).round() as i32,
+                    (r.y * k).round() as i32,
+                    (r.w * k).round() as i32,
+                    (r.h * k).round() as i32,
+                )
             });
             let (hwnd, was) = (self.edits[f as usize].hwnd, self.edits[f as usize].at);
             if was == at {
@@ -1675,10 +2278,44 @@ impl App {
                 }
             }
             let face = wide("Manrope");
-            self.edit_font = CreateFontW(-(14.0 * self.k).round() as i32, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
-            self.code_font = CreateFontW(-(26.0 * self.k).round() as i32, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+            self.edit_font = CreateFontW(
+                -(14.0 * self.k).round() as i32,
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                5,
+                0,
+                face.as_ptr(),
+            );
+            self.code_font = CreateFontW(
+                -(26.0 * self.k).round() as i32,
+                0,
+                0,
+                0,
+                700,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                5,
+                0,
+                face.as_ptr(),
+            );
             for f in FIELDS {
-                let font = if f == Field::Code { self.code_font } else { self.edit_font };
+                let font = if f == Field::Code {
+                    self.code_font
+                } else {
+                    self.edit_font
+                };
                 SendMessageW(self.edit(f), WM_SETFONT, font as usize, 1);
             }
         }
@@ -1723,16 +2360,26 @@ impl App {
             // Names shown in the boxes follow the saved one, but never
             // while being typed in.
             let name = sv(&self.snap, "name").to_string();
-            for (i, f) in [Field::WelcomeName, Field::SettingsName].into_iter().enumerate() {
+            for (i, f) in [Field::WelcomeName, Field::SettingsName]
+                .into_iter()
+                .enumerate()
+            {
                 if !self.name_edited[i] && self.focused_field() != Some(f) {
                     self.set_text(f, &name);
                 }
             }
             if self.show_report && self.report_at.elapsed() > Duration::from_secs(1) {
-                self.report = self.call("reportText", json!([])).as_str().unwrap_or("").to_string();
+                self.report = self
+                    .call("reportText", json!([]))
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
                 self.report_at = Instant::now();
             }
-            if self.copied.is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(2)) {
+            if self
+                .copied
+                .is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(2))
+            {
                 self.copied = None;
             }
         }
@@ -1787,6 +2434,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> is
             }
             WM_ERASEBKGND => 1,
             WM_SIZE => {
+                if w == SIZE_MINIMIZED && app.tray_on && b(&app.snap, "minimizeToTray") {
+                    app.hide_to_tray();
+                    return 0;
+                }
                 app.clamp_scroll();
                 app.invalidate();
                 0
@@ -1797,13 +2448,24 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> is
             }
             WM_GETMINMAXINFO => {
                 let mm = &mut *(l as *mut MINMAXINFO);
-                mm.min_track = POINT { x: (640.0 * app.k) as i32, y: (480.0 * app.k) as i32 };
+                mm.min_track = POINT {
+                    x: (640.0 * app.k) as i32,
+                    y: (480.0 * app.k) as i32,
+                };
                 0
             }
             WM_DPICHANGED => {
                 app.k = lo(w) as f32 / 96.0;
                 let r = &*(l as *const RECT);
-                SetWindowPos(hwnd, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                SetWindowPos(
+                    hwnd,
+                    null_mut(),
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
                 app.make_fonts();
                 app.invalidate();
                 0
@@ -1812,7 +2474,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> is
                 let (x, y) = mouse_xy(l);
                 app.mouse = (x / app.k, y / app.k);
                 if !app.tracking {
-                    let mut t = TRACKMOUSEEVENT { size: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, flags: 2, hwnd, hover_time: 0 };
+                    let mut t = TRACKMOUSEEVENT {
+                        size: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        flags: 2,
+                        hwnd,
+                        hover_time: 0,
+                    };
                     TrackMouseEvent(&mut t);
                     app.tracking = true;
                 }
@@ -1828,7 +2495,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> is
             WM_LBUTTONDOWN => {
                 let (x, y) = mouse_xy(l);
                 let (x, y) = (x / app.k, y / app.k);
-                app.down = app.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(r, _)| *r);
+                app.down = app
+                    .hits
+                    .iter()
+                    .rev()
+                    .find(|(r, _)| r.contains(x, y))
+                    .map(|(r, _)| *r);
                 if app.down.is_none() {
                     app.pinned = None;
                     SetFocus(hwnd);
@@ -1839,11 +2511,17 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> is
             WM_LBUTTONUP => {
                 let (x, y) = mouse_xy(l);
                 let (x, y) = (x / app.k, y / app.k);
-                let hit = app.hits.iter().rev().find(|(r, _)| r.contains(x, y)).cloned();
+                let hit = app
+                    .hits
+                    .iter()
+                    .rev()
+                    .find(|(r, _)| r.contains(x, y))
+                    .cloned();
                 if let (Some((r, a)), Some(d)) = (hit, app.down.take())
-                    && r == d {
-                        app.act(a, r);
-                    }
+                    && r == d
+                {
+                    app.act(a, r);
+                }
                 0
             }
             WM_MOUSEWHEEL => {
@@ -1856,7 +2534,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> is
             WM_SETCURSOR if lo(l as usize) == 1 && w as HWND == hwnd => {
                 let (x, y) = app.mouse;
                 let over = app.hits.iter().any(|(r, _)| r.contains(x, y));
-                SetCursor(LoadCursorW(null_mut(), if over { IDC_HAND } else { IDC_ARROW }));
+                SetCursor(LoadCursorW(
+                    null_mut(),
+                    if over { IDC_HAND } else { IDC_ARROW },
+                ));
                 1
             }
             WM_CTLCOLOREDIT => {
@@ -1875,7 +2556,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> is
                                 Field::WelcomeName => app.name_edited[0] = true,
                                 Field::SettingsName => app.name_edited[1] = true,
                                 // All six digits typed: try the code.
-                                Field::Code if app.get_text(f).len() == 6 => app.act(Act::Submit, RectF::default()),
+                                Field::Code if app.get_text(f).len() == 6 => {
+                                    app.act(Act::Submit, RectF::default())
+                                }
                                 _ => {}
                             }
                         }
@@ -1906,11 +2589,33 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> is
                 0
             }
             WM_CLOSE => {
-                DestroyWindow(hwnd);
+                if app.tray_on && b(&app.snap, "closeToTray") {
+                    app.hide_to_tray();
+                } else {
+                    DestroyWindow(hwnd);
+                }
+                0
+            }
+            WM_APP_TRAY => {
+                match l as u32 {
+                    WM_LBUTTONUP_ | WM_LBUTTONDBLCLK => app.show_window(),
+                    WM_RBUTTONUP | WM_CONTEXTMENU => app.tray_menu(),
+                    _ => {}
+                }
+                0
+            }
+            WM_APP_SHOW => {
+                app.show_window();
                 0
             }
             WM_DESTROY => {
+                app.tray_remove();
                 PostQuitMessage(0);
+                0
+            }
+            _ if m != 0 && m == app.taskbar_created => {
+                app.tray_on = false;
+                app.tray_add();
                 0
             }
             _ => DefWindowProcW(hwnd, m, w, l),
@@ -1956,9 +2661,9 @@ pub fn run() -> i32 {
             let other = FindWindowW(class.as_ptr(), null());
             if !other.is_null() {
                 let mut r = 0usize;
-                SendMessageTimeoutW(other, 0, 0, 0, 2, 1000, &mut r);
-                ShowWindow(other, SW_RESTORE);
-                SetForegroundWindow(other);
+                // The first copy may be hidden in the tray: it shows itself.
+                AllowSetForegroundWindow(-1);
+                SendMessageTimeoutW(other, WM_APP_SHOW, 0, 0, 2, 1000, &mut r);
             }
             return 0;
         }
@@ -1966,8 +2671,10 @@ pub fn run() -> i32 {
             return fail("Lantern Link couldn't start Windows' drawing (GDI+).");
         }
         // The edit boxes use Manrope too.
-        let regular: &'static [u8] = include_bytes!("../../../app/qml/LanternLink/fonts/Manrope-Regular.ttf");
-        let bold: &'static [u8] = include_bytes!("../../../app/qml/LanternLink/fonts/Manrope-Bold.ttf");
+        let regular: &'static [u8] =
+            include_bytes!("../../../app/qml/LanternLink/fonts/Manrope-Regular.ttf");
+        let bold: &'static [u8] =
+            include_bytes!("../../../app/qml/LanternLink/fonts/Manrope-Bold.ttf");
         for f in [regular, bold] {
             let mut n = 0u32;
             AddFontMemResourceEx(f.as_ptr().cast(), f.len() as u32, null_mut(), &mut n);
@@ -1980,12 +2687,18 @@ pub fn run() -> i32 {
     // SAFETY: as above.
     unsafe {
         let inst = GetModuleHandleW(null());
-        let logo = Picture::from_png(include_bytes!("../../../app/qml/LanternLink/images/lantern-link-256.png"));
+        let logo = Picture::from_png(include_bytes!(
+            "../../../app/qml/LanternLink/images/lantern-link-256.png"
+        ));
         // The icon built into the program (resource 1), else one from the logo.
         let mut icon = LoadIconW(inst, 1);
         if icon.is_null() {
             icon = logo.as_ref().map(|p| p.icon()).unwrap_or(null_mut());
         }
+        // The tray's small size (16 at 100%), drawn from the icon's own
+        // small picture rather than shrunk.
+        let small = LoadImageW(inst, 1, 1, GetSystemMetrics(49), GetSystemMetrics(50), 0);
+        let tray_icon = if small.is_null() { icon } else { small };
         let wc = WNDCLASSEXW {
             size: std::mem::size_of::<WNDCLASSEXW>() as u32,
             style: 0,
@@ -2002,12 +2715,33 @@ pub fn run() -> i32 {
         };
         RegisterClassExW(&wc);
         let title = wide("Lantern Link");
-        let hwnd = CreateWindowExW(0, class.as_ptr(), title.as_ptr(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 1000, 720, null_mut(), null_mut(), inst, null_mut());
+        let hwnd = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            title.as_ptr(),
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            1000,
+            720,
+            null_mut(),
+            null_mut(),
+            inst,
+            null_mut(),
+        );
         if hwnd.is_null() {
             return fail("Lantern Link couldn't open its window.");
         }
         let k = window_scale(hwnd);
-        SetWindowPos(hwnd, null_mut(), 0, 0, (1000.0 * k) as i32, (720.0 * k) as i32, 0x2 | SWP_NOZORDER | SWP_NOACTIVATE);
+        SetWindowPos(
+            hwnd,
+            null_mut(),
+            0,
+            0,
+            (1000.0 * k) as i32,
+            (720.0 * k) as i32,
+            0x2 | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
         // A dark title bar, in the rail's color where Windows allows it.
         let dark: i32 = 1;
         DwmSetWindowAttribute(hwnd, 20, (&dark as *const i32).cast(), 4);
@@ -2016,11 +2750,37 @@ pub fn run() -> i32 {
         DwmSetWindowAttribute(hwnd, 35, (&caption as *const u32).cast(), 4);
 
         let edit_class = wide("EDIT");
-        let cues = ["Lantern PC", "Lantern PC", "for example 192.168.0.42", "their address", "6 digits"];
+        let cues = [
+            "Lantern PC",
+            "Lantern PC",
+            "for example 192.168.0.42",
+            "their address",
+            "6 digits",
+        ];
         let mut edits = Vec::new();
         for (i, f) in FIELDS.iter().enumerate() {
-            let style = WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL | if *f == Field::Code { ES_NUMBER | ES_CENTER } else { 0 };
-            let e = CreateWindowExW(0, edit_class.as_ptr(), null(), style, 0, 0, 10, 10, hwnd, (100 + i) as H, inst, null_mut());
+            let style = WS_CHILD
+                | WS_TABSTOP
+                | ES_AUTOHSCROLL
+                | if *f == Field::Code {
+                    ES_NUMBER | ES_CENTER
+                } else {
+                    0
+                };
+            let e = CreateWindowExW(
+                0,
+                edit_class.as_ptr(),
+                null(),
+                style,
+                0,
+                0,
+                10,
+                10,
+                hwnd,
+                (100 + i) as H,
+                inst,
+                null_mut(),
+            );
             let limit = match f {
                 Field::WelcomeName | Field::SettingsName => 40,
                 Field::Code => 6,
@@ -2063,6 +2823,10 @@ pub fn run() -> i32 {
             last_pair: "idle".into(),
             last_tries: 3,
             refocus: None,
+            icon: tray_icon,
+            tray_on: false,
+            told_tray: false,
+            taskbar_created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
             edits,
             edit_font: null_mut(),
             code_font: null_mut(),
@@ -2079,7 +2843,14 @@ pub fn run() -> i32 {
         app.sync_login();
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut *app as *mut App as isize);
         SetTimer(hwnd, 1, TICK_MS, null());
-        ShowWindow(hwnd, if minimized { SW_SHOWMINNOACTIVE } else { SW_SHOWNORMAL });
+        app.tray_add();
+        // Started with Windows: just the tray icon, or minimized where the
+        // tray isn't there.
+        if !minimized {
+            ShowWindow(hwnd, SW_SHOWNORMAL);
+        } else if !app.tray_on {
+            ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+        }
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -2097,6 +2868,43 @@ pub fn run() -> i32 {
 #[link(name = "user32")]
 unsafe extern "system" {
     fn LoadIconW(inst: H, id: usize) -> H;
+    fn RegisterWindowMessageW(name: *const u16) -> u32;
+    fn GetCursorPos(p: *mut POINT) -> i32;
+    fn AllowSetForegroundWindow(pid: i32) -> i32;
+    fn LoadImageW(inst: H, name: usize, kind: u32, w: i32, h: i32, flags: u32) -> H;
+    fn GetSystemMetrics(i: i32) -> i32;
+}
+
+#[link(name = "shell32")]
+unsafe extern "system" {
+    fn Shell_NotifyIconW(msg: u32, data: *const NOTIFYICONDATAW) -> i32;
+}
+
+/// NOTIFYICONDATAW, Windows Vista and newer layout.
+#[repr(C)]
+struct NOTIFYICONDATAW {
+    size: u32,
+    hwnd: HWND,
+    id: u32,
+    flags: u32,
+    callback: u32,
+    icon: H,
+    tip: [u16; 128],
+    state: u32,
+    state_mask: u32,
+    info: [u16; 256],
+    timeout_or_version: u32,
+    info_title: [u16; 64],
+    info_flags: u32,
+    guid: [u8; 16],
+    balloon_icon: H,
+}
+
+/// Text into a fixed Windows text field, cut to fit, always ended.
+fn copy_wide(dst: &mut [u16], text: &str) {
+    let w: Vec<u16> = text.encode_utf16().take(dst.len() - 1).collect();
+    dst[..w.len()].copy_from_slice(&w);
+    dst[w.len()] = 0;
 }
 
 /// The engine's settings for this PC: the same as the Linux app's, with
@@ -2109,7 +2917,9 @@ fn options() -> Options {
         find_at: vec![SocketAddr::from(([255, 255, 255, 255], LINK_PORT))],
         dir,
         make_lock: Box::new(move || {
-            let path = key.as_ref().ok_or_else(|| "Lantern Link couldn't find your settings folder.".to_string())?;
+            let path = key
+                .as_ref()
+                .ok_or_else(|| "Lantern Link couldn't find your settings folder.".to_string())?;
             lantern_lock::key_file::load_or_make(path)
                 .map(|l| Box::new(l) as Box<dyn lantern_link::lock::Lock>)
                 .map_err(|e| {

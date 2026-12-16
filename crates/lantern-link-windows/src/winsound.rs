@@ -181,7 +181,11 @@ fn play(output: String, shared: Arc<Shared>) {
 }
 
 fn listed(list: Result<Vec<(String, String)>, String>) -> Option<Vec<Device>> {
-    let mut v: Vec<Device> = list.ok()?.into_iter().map(|(label, name)| Device { name, label }).collect();
+    let mut v: Vec<Device> = list
+        .ok()?
+        .into_iter()
+        .map(|(label, name)| Device { name, label })
+        .collect();
     v.sort_by_key(|d| d.label.to_lowercase());
     Some(v)
 }
@@ -192,9 +196,22 @@ fn list_devices() -> Option<Devices> {
     let mics = listed(wasapi::mics()).unwrap_or_default();
     let apps = wasapi::sound_apps()
         .into_iter()
-        .map(|exe| Device { label: exe.strip_suffix(".exe").or(exe.strip_suffix(".EXE")).unwrap_or(&exe).to_string(), name: exe })
+        .map(|exe| Device {
+            label: exe
+                .strip_suffix(".exe")
+                .or(exe.strip_suffix(".EXE"))
+                .unwrap_or(&exe)
+                .to_string(),
+            name: exe,
+        })
         .collect();
-    Some(Devices { handles_sound: true, outputs, mics, apps, lantern: false })
+    Some(Devices {
+        handles_sound: true,
+        outputs,
+        mics,
+        apps,
+        lantern: false,
+    })
 }
 
 impl SoundSystem {
@@ -205,7 +222,10 @@ impl SoundSystem {
                 let sources = match kind {
                     // Everything but Lantern Link itself; older Windows
                     // records the whole default output.
-                    InKind::All => vec![Source::AllBut(std::process::id()), Source::Output(String::new())],
+                    InKind::All => vec![
+                        Source::AllBut(std::process::id()),
+                        Source::Output(String::new()),
+                    ],
                     InKind::Mic(id) => vec![Source::Mic(id.clone())],
                     InKind::App(exe) => vec![Source::App(wasapi::find_app(exe)?)],
                     // Lantern Audio's mixes and Link's own devices are Linux only.

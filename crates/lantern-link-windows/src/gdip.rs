@@ -60,7 +60,14 @@ unsafe extern "system" {
     fn GdipSetTextRenderingHint(g: G, hint: i32) -> i32;
     fn GdipSetPixelOffsetMode(g: G, mode: i32) -> i32;
     fn GdipCreateSolidFill(argb: u32, brush: *mut G) -> i32;
-    fn GdipCreateLineBrush(p1: *const PointF, p2: *const PointF, c1: u32, c2: u32, wrap: i32, brush: *mut G) -> i32;
+    fn GdipCreateLineBrush(
+        p1: *const PointF,
+        p2: *const PointF,
+        c1: u32,
+        c2: u32,
+        wrap: i32,
+        brush: *mut G,
+    ) -> i32;
     fn GdipDeleteBrush(b: G) -> i32;
     fn GdipCreatePen1(argb: u32, width: f32, unit: i32, pen: *mut G) -> i32;
     fn GdipDeletePen(p: G) -> i32;
@@ -84,8 +91,19 @@ unsafe extern "system" {
     fn GdipSetStringFormatAlign(f: G, a: i32) -> i32;
     fn GdipSetStringFormatLineAlign(f: G, a: i32) -> i32;
     fn GdipSetStringFormatTrimming(f: G, t: i32) -> i32;
-    fn GdipDrawString(g: G, s: *const u16, len: i32, font: G, r: *const RectF, fmt: G, b: G) -> i32;
-    fn GdipMeasureString(g: G, s: *const u16, len: i32, font: G, r: *const RectF, fmt: G, out: *mut RectF, chars: *mut i32, lines: *mut i32) -> i32;
+    fn GdipDrawString(g: G, s: *const u16, len: i32, font: G, r: *const RectF, fmt: G, b: G)
+    -> i32;
+    fn GdipMeasureString(
+        g: G,
+        s: *const u16,
+        len: i32,
+        font: G,
+        r: *const RectF,
+        fmt: G,
+        out: *mut RectF,
+        chars: *mut i32,
+        lines: *mut i32,
+    ) -> i32;
     fn GdipResetClip(g: G) -> i32;
     fn GdipSetClipRect(g: G, x: f32, y: f32, w: f32, h: f32, mode: i32) -> i32;
     fn GdipScaleWorldTransform(g: G, sx: f32, sy: f32, order: i32) -> i32;
@@ -148,7 +166,12 @@ impl Drop for Picture {
 /// Start GDI+ once for the app.
 pub fn startup() -> bool {
     let mut token = 0usize;
-    let input = StartupInput { version: 1, callback: null_mut(), no_thread: 0, no_codecs: 0 };
+    let input = StartupInput {
+        version: 1,
+        callback: null_mut(),
+        no_thread: 0,
+        no_codecs: 0,
+    };
     // SAFETY: the documented start-up, once.
     unsafe { GdiplusStartup(&mut token, &input, null_mut()) == 0 }
 }
@@ -178,10 +201,22 @@ unsafe impl Send for Fonts {}
 impl Fonts {
     pub fn load() -> Fonts {
         let files: [(Weight, &'static [u8]); 4] = [
-            (Weight::Regular, include_bytes!("../../../app/qml/LanternLink/fonts/Manrope-Regular.ttf")),
-            (Weight::Medium, include_bytes!("../../../app/qml/LanternLink/fonts/Manrope-Medium.ttf")),
-            (Weight::SemiBold, include_bytes!("../../../app/qml/LanternLink/fonts/Manrope-SemiBold.ttf")),
-            (Weight::Bold, include_bytes!("../../../app/qml/LanternLink/fonts/Manrope-Bold.ttf")),
+            (
+                Weight::Regular,
+                include_bytes!("../../../app/qml/LanternLink/fonts/Manrope-Regular.ttf"),
+            ),
+            (
+                Weight::Medium,
+                include_bytes!("../../../app/qml/LanternLink/fonts/Manrope-Medium.ttf"),
+            ),
+            (
+                Weight::SemiBold,
+                include_bytes!("../../../app/qml/LanternLink/fonts/Manrope-SemiBold.ttf"),
+            ),
+            (
+                Weight::Bold,
+                include_bytes!("../../../app/qml/LanternLink/fonts/Manrope-Bold.ttf"),
+            ),
         ];
         let mut families = Vec::new();
         let mut coll = null_mut();
@@ -193,7 +228,12 @@ impl Fonts {
                 GdipPrivateAddMemoryFont(coll, data.as_ptr().cast(), data.len() as i32);
                 let _ = w;
             }
-            for (w, name) in [(Weight::Regular, "Manrope"), (Weight::Medium, "Manrope Medium"), (Weight::SemiBold, "Manrope SemiBold"), (Weight::Bold, "Manrope")] {
+            for (w, name) in [
+                (Weight::Regular, "Manrope"),
+                (Weight::Medium, "Manrope Medium"),
+                (Weight::SemiBold, "Manrope SemiBold"),
+                (Weight::Bold, "Manrope"),
+            ] {
                 let mut n = wide(name);
                 n.push(0);
                 let mut fam = null_mut();
@@ -309,7 +349,13 @@ impl<'a> Canvas<'a> {
     /// A straight-line blend from `c1` at the top left to `c2` at the
     /// bottom right.
     pub fn gradient(&self, r: RectF, c1: u32, c2: u32) {
-        let (p1, p2) = (PointF { x: r.x, y: r.y }, PointF { x: r.right() + 1.0, y: r.bottom() + 1.0 });
+        let (p1, p2) = (
+            PointF { x: r.x, y: r.y },
+            PointF {
+                x: r.right() + 1.0,
+                y: r.bottom() + 1.0,
+            },
+        );
         let mut b = null_mut();
         // SAFETY: made, used once, freed.
         unsafe {
@@ -323,7 +369,14 @@ impl<'a> Canvas<'a> {
     pub fn dot(&self, cx: f32, cy: f32, radius: f32, argb: u32) {
         // SAFETY: a live brush and graphics.
         self.with_brush(argb, |b| unsafe {
-            GdipFillEllipse(self.g, b, cx - radius, cy - radius, radius * 2.0, radius * 2.0);
+            GdipFillEllipse(
+                self.g,
+                b,
+                cx - radius,
+                cy - radius,
+                radius * 2.0,
+                radius * 2.0,
+            );
         });
     }
 
@@ -375,10 +428,16 @@ impl<'a> Canvas<'a> {
                 GdipCreatePath(if l.even_odd { 0 } else { 1 }, &mut p);
                 for f in &l.figures {
                     let mut pts = Vec::with_capacity(1 + f.curves.len() * 3);
-                    pts.push(PointF { x: x + f.start.0 * k, y: y + f.start.1 * k });
+                    pts.push(PointF {
+                        x: x + f.start.0 * k,
+                        y: y + f.start.1 * k,
+                    });
                     for c in &f.curves {
                         for i in 0..3 {
-                            pts.push(PointF { x: x + c[i * 2] * k, y: y + c[i * 2 + 1] * k });
+                            pts.push(PointF {
+                                x: x + c[i * 2] * k,
+                                y: y + c[i * 2 + 1] * k,
+                            });
                         }
                     }
                     GdipStartPathFigure(p);
@@ -401,11 +460,14 @@ impl<'a> Canvas<'a> {
         // SAFETY: a new format, freed by the caller. Flag 0x1000: no wrapping.
         unsafe {
             GdipCreateStringFormat(if wrap { 0 } else { 0x1000 }, 0, &mut f);
-            GdipSetStringFormatAlign(f, match align {
-                Align::Left => 0,
-                Align::Center => 1,
-                Align::Right => 2,
-            });
+            GdipSetStringFormatAlign(
+                f,
+                match align {
+                    Align::Left => 0,
+                    Align::Center => 1,
+                    Align::Right => 2,
+                },
+            );
             GdipSetStringFormatLineAlign(f, if middle { 1 } else { 0 });
             // Cut long text with "..." at the end of a word or character.
             GdipSetStringFormatTrimming(f, if wrap { 1 } else { 3 });
@@ -416,7 +478,16 @@ impl<'a> Canvas<'a> {
     /// Text in a box: one line, or wrapped when `wrap` is true. Returns the
     /// height it took.
     #[allow(clippy::too_many_arguments)]
-    pub fn text(&self, s: &str, r: RectF, size: f32, w: Weight, argb: u32, align: Align, wrap: bool) -> f32 {
+    pub fn text(
+        &self,
+        s: &str,
+        r: RectF,
+        size: f32,
+        w: Weight,
+        argb: u32,
+        align: Align,
+        wrap: bool,
+    ) -> f32 {
         if s.is_empty() {
             return 0.0;
         }
@@ -426,9 +497,29 @@ impl<'a> Canvas<'a> {
         let mut used = RectF::default();
         // SAFETY: the font, format and brush live through these calls.
         unsafe {
-            let layout = RectF { h: if wrap { 10_000.0 } else { r.h }, ..r };
-            GdipMeasureString(self.g, ws.as_ptr(), ws.len() as i32, font, &layout, fmt, &mut used, null_mut(), null_mut());
-            let draw = if wrap { RectF { h: used.h.max(1.0) + 2.0, ..r } } else { r };
+            let layout = RectF {
+                h: if wrap { 10_000.0 } else { r.h },
+                ..r
+            };
+            GdipMeasureString(
+                self.g,
+                ws.as_ptr(),
+                ws.len() as i32,
+                font,
+                &layout,
+                fmt,
+                &mut used,
+                null_mut(),
+                null_mut(),
+            );
+            let draw = if wrap {
+                RectF {
+                    h: used.h.max(1.0) + 2.0,
+                    ..r
+                }
+            } else {
+                r
+            };
             self.with_brush(argb, |b| {
                 GdipDrawString(self.g, ws.as_ptr(), ws.len() as i32, font, &draw, fmt, b);
             });
@@ -450,7 +541,17 @@ impl<'a> Canvas<'a> {
         // SAFETY: as in `text`.
         unsafe {
             let layout = RectF::new(0.0, 0.0, 10_000.0, 1000.0);
-            GdipMeasureString(self.g, ws.as_ptr(), ws.len() as i32, font, &layout, fmt, &mut used, null_mut(), null_mut());
+            GdipMeasureString(
+                self.g,
+                ws.as_ptr(),
+                ws.len() as i32,
+                font,
+                &layout,
+                fmt,
+                &mut used,
+                null_mut(),
+                null_mut(),
+            );
             GdipDeleteStringFormat(fmt);
             GdipDeleteFont(font);
         }
@@ -469,7 +570,17 @@ impl<'a> Canvas<'a> {
         // SAFETY: as in `text`.
         unsafe {
             let layout = RectF::new(0.0, 0.0, width, 10_000.0);
-            GdipMeasureString(self.g, ws.as_ptr(), ws.len() as i32, font, &layout, fmt, &mut used, null_mut(), null_mut());
+            GdipMeasureString(
+                self.g,
+                ws.as_ptr(),
+                ws.len() as i32,
+                font,
+                &layout,
+                fmt,
+                &mut used,
+                null_mut(),
+                null_mut(),
+            );
             GdipDeleteStringFormat(fmt);
             GdipDeleteFont(font);
         }

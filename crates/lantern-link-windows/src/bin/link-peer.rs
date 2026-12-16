@@ -18,10 +18,10 @@ fn main() {
 #[cfg(not(windows))]
 mod peer {
     use lantern_link::link_api::{BLOCK_SAMPLES, BLOCK_US, RATE};
+    use lantern_link::lock::Lock;
     use lantern_link_windows::engine::{Engine, Options};
     use lantern_link_windows::router::RouterLook;
     use lantern_link_windows::sound::{Devices, InKind, SoundIn, SoundOut, SoundSystem};
-    use lantern_link::lock::Lock;
     use serde_json::{Value, json};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -70,7 +70,8 @@ mod peer {
                     ups += 1;
                 }
                 *last = *s;
-                h.peak.fetch_max(u64::from(s.unsigned_abs()), Ordering::Relaxed);
+                h.peak
+                    .fetch_max(u64::from(s.unsigned_abs()), Ordering::Relaxed);
             }
             h.crossings.fetch_add(ups, Ordering::Relaxed);
         }
@@ -78,7 +79,9 @@ mod peer {
 
     fn arg(name: &str) -> Option<String> {
         let a: Vec<String> = std::env::args().collect();
-        a.iter().position(|x| x == name).and_then(|i| a.get(i + 1).cloned())
+        a.iter()
+            .position(|x| x == name)
+            .and_then(|i| a.get(i + 1).cloned())
     }
 
     pub fn run() {
@@ -102,10 +105,21 @@ mod peer {
             }),
             sound: SoundSystem {
                 open_in: Box::new(|_k: &InKind| {
-                    Some(Box::new(Tone { t: 0, phase: 0.0, since: Instant::now() }) as Box<dyn SoundIn>)
+                    Some(Box::new(Tone {
+                        t: 0,
+                        phase: 0.0,
+                        since: Instant::now(),
+                    }) as Box<dyn SoundIn>)
                 }),
-                open_out: Box::new(move |_n, _l| Some(Box::new(Count(h_out.clone())) as Box<dyn SoundOut>)),
-                list: Box::new(|| Some(Devices { handles_sound: true, ..Default::default() })),
+                open_out: Box::new(move |_n, _l| {
+                    Some(Box::new(Count(h_out.clone())) as Box<dyn SoundOut>)
+                }),
+                list: Box::new(|| {
+                    Some(Devices {
+                        handles_sound: true,
+                        ..Default::default()
+                    })
+                }),
                 works: true,
             },
             router: RouterLook::Off,
@@ -124,7 +138,10 @@ mod peer {
             std::thread::sleep(Duration::from_millis(200));
             let s: Value = e.snapshot();
             if !asked && start.elapsed() > Duration::from_secs(2) {
-                let r = e.call("connectTo", &[json!(connect.clone().unwrap()), json!(false)]);
+                let r = e.call(
+                    "connectTo",
+                    &[json!(connect.clone().unwrap()), json!(false)],
+                );
                 println!("connectTo -> {r}");
                 asked = true;
             }
@@ -139,7 +156,10 @@ mod peer {
             for p in s["peers"].as_array().cloned().unwrap_or_default() {
                 let id = p["id"].as_str().unwrap_or("").to_string();
                 if !id.is_empty() && moded.insert(id.clone()) {
-                    println!("set mode {mode} -> {}", e.call("setMode", &[json!(id), json!(mode)]));
+                    println!(
+                        "set mode {mode} -> {}",
+                        e.call("setMode", &[json!(id), json!(mode)])
+                    );
                 }
             }
             let secs = start.elapsed().as_secs();
@@ -151,7 +171,12 @@ mod peer {
                     .cloned()
                     .unwrap_or_default()
                     .iter()
-                    .map(|p| format!("{} online={} mode={} delay={}", p["name"], p["online"], p["mode"], p["delayMs"]))
+                    .map(|p| {
+                        format!(
+                            "{} online={} mode={} delay={}",
+                            p["name"], p["online"], p["mode"], p["delayMs"]
+                        )
+                    })
                     .collect();
                 let frames = n / 2;
                 let hz = if frames > 0 {

@@ -81,14 +81,27 @@ fn parse_opts() -> Opts {
     };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
-        let mut val = |name: &str| args.next().unwrap_or_else(|| usage(&format!("{name} needs a value")));
+        let mut val = |name: &str| {
+            args.next()
+                .unwrap_or_else(|| usage(&format!("{name} needs a value")))
+        };
         match a.as_str() {
             "--list" => o.list = true,
             "--output" => o.device = val("--output"),
             "--connect" => o.connect = Some(val("--connect")),
             "--tone" => o.tone = true,
-            "--seconds" => o.seconds = Some(val("--seconds").parse().unwrap_or_else(|_| usage("--seconds needs a number"))),
-            "--port" => o.port = val("--port").parse().unwrap_or_else(|_| usage("--port needs a number")),
+            "--seconds" => {
+                o.seconds = Some(
+                    val("--seconds")
+                        .parse()
+                        .unwrap_or_else(|_| usage("--seconds needs a number")),
+                )
+            }
+            "--port" => {
+                o.port = val("--port")
+                    .parse()
+                    .unwrap_or_else(|_| usage("--port needs a number"))
+            }
             "--code-from" => o.code_from = Some(val("--code-from").into()),
             "--save-wav" => o.save_wav = Some(val("--save-wav").into()),
             "--no-find" => o.no_find = true,
@@ -145,7 +158,13 @@ fn start_capture(device: String) -> Receiver<Msg> {
                     continue;
                 }
             };
-            if tx.send(Msg::Started { name: lb.name.clone(), format: lb.format.describe() }).is_err() {
+            if tx
+                .send(Msg::Started {
+                    name: lb.name.clone(),
+                    format: lb.format.describe(),
+                })
+                .is_err()
+            {
                 return;
             }
             let mut conv = Converter::new(lb.format);
@@ -194,12 +213,16 @@ fn start_capture(device: String) -> Receiver<Msg> {
 #[cfg(not(windows))]
 fn start_capture(_device: String) -> Receiver<Msg> {
     let (tx, rx) = channel();
-    let _ = tx.send(Msg::Problem("Recording what the PC plays only works on Windows. Use --tone here.".into()));
+    let _ = tx.send(Msg::Problem(
+        "Recording what the PC plays only works on Windows. Use --tone here.".into(),
+    ));
     rx
 }
 
 fn pc_name() -> String {
-    let n = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default();
+    let n = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_default();
     let n = clean_name(&n);
     if n.is_empty() { "Windows PC".into() } else { n }
 }
@@ -215,7 +238,10 @@ mod winbits {
         fn SetConsoleTitleW(title: *const u16) -> i32;
     }
     pub fn setup() {
-        let title: Vec<u16> = "Lantern Link for Windows (test)".encode_utf16().chain([0]).collect();
+        let title: Vec<u16> = "Lantern Link for Windows (test)"
+            .encode_utf16()
+            .chain([0])
+            .collect();
         // SAFETY: plain calls for this process: 1 ms timer steps so the
         // short waits are short, and the window's title.
         unsafe {
@@ -290,7 +316,10 @@ fn run(o: &Opts) -> i32 {
     };
     let broadcast = SocketAddr::from(([255, 255, 255, 255], net::LINK_PORT));
 
-    println!("This PC is \"{}\". Its addresses on the home network:", link.pc_name());
+    println!(
+        "This PC is \"{}\". Its addresses on the home network:",
+        link.pc_name()
+    );
     match net::home_address() {
         Some(a) => println!("  {a}"),
         None => println!("  (none found)"),
@@ -302,7 +331,11 @@ fn run(o: &Opts) -> i32 {
     flush();
 
     let lines = typed_lines();
-    let mut source: Option<Receiver<Msg>> = if o.tone { None } else { Some(start_capture(o.device.clone())) };
+    let mut source: Option<Receiver<Msg>> = if o.tone {
+        None
+    } else {
+        Some(start_capture(o.device.clone()))
+    };
     let mut pacer: Option<Pacer> = None;
     let started = Instant::now();
     let mut last_find: Option<Instant> = None;
@@ -317,7 +350,9 @@ fn run(o: &Opts) -> i32 {
     let mut code_file_used = false;
 
     loop {
-        if o.seconds.is_some_and(|s| started.elapsed() >= Duration::from_secs(s)) {
+        if o.seconds
+            .is_some_and(|s| started.elapsed() >= Duration::from_secs(s))
+        {
             break;
         }
         // Say hello on the home network, and to the typed address.
@@ -340,7 +375,10 @@ fn run(o: &Opts) -> i32 {
                     }
                 }
                 LinkEvent::PairingAsked(id) => {
-                    let name = link.peer(id).map(|p| clean_name(&p.name)).unwrap_or_default();
+                    let name = link
+                        .peer(id)
+                        .map(|p| clean_name(&p.name))
+                        .unwrap_or_default();
                     println!("\"{name}\" wants to pair. Type the code it shows, then press Enter:");
                     flush();
                     awaiting = Some(id);
@@ -360,8 +398,14 @@ fn run(o: &Opts) -> i32 {
                     let locked = link.sound_locked(id).unwrap_or(true);
                     println!(
                         "Paired with \"{}\". The sound is {}. Sending once that PC is set to receive it.",
-                        link.peer(id).map(|p| clean_name(&p.name)).unwrap_or_default(),
-                        if locked { "locked (encrypted)" } else { "NOT locked (both PCs turned locking off)" }
+                        link.peer(id)
+                            .map(|p| clean_name(&p.name))
+                            .unwrap_or_default(),
+                        if locked {
+                            "locked (encrypted)"
+                        } else {
+                            "NOT locked (both PCs turned locking off)"
+                        }
                     );
                     println!("Press Enter to stop.");
                     flush();
@@ -387,7 +431,10 @@ fn run(o: &Opts) -> i32 {
         // The code, typed or (developers' tests) from a file.
         if let Some(id) = awaiting {
             let typed = match (&o.code_from, code_file_used) {
-                (Some(f), false) => std::fs::read_to_string(f).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+                (Some(f), false) => std::fs::read_to_string(f)
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
                 _ => lines.try_recv().ok(),
             };
             if let Some(code) = typed {
@@ -431,7 +478,11 @@ fn run(o: &Opts) -> i32 {
         }
         if let Some(id) = peer {
             for samples in blocks {
-                let b = Block { seq, sent_us: link.clock(), samples };
+                let b = Block {
+                    seq,
+                    sent_us: link.clock(),
+                    samples,
+                };
                 seq = seq.wrapping_add(1);
                 let (l, r) = b.peaks();
                 peak = (peak.0.max(l), peak.1.max(r));
@@ -449,7 +500,13 @@ fn run(o: &Opts) -> i32 {
             if last_print.elapsed() >= Duration::from_secs(5) {
                 last_print = Instant::now();
                 let wants = link.peer_wants_sound(id);
-                let lvl = |x: f32| if x <= 0.0 { "-inf".to_string() } else { format!("{:.0}", 20.0 * x.log10()) };
+                let lvl = |x: f32| {
+                    if x <= 0.0 {
+                        "-inf".to_string()
+                    } else {
+                        format!("{:.0}", 20.0 * x.log10())
+                    }
+                };
                 match link.remote_stats(id) {
                     Some(r) if wants => println!(
                         "Sending (level L {} dB, R {} dB). The Linux PC got {} blocks, {} lost, delay {:.0} ms (worst {:.0}), round trip {:.0} ms.",
@@ -461,8 +518,14 @@ fn run(o: &Opts) -> i32 {
                         r.delay_ms_max,
                         r.round_trip_ms
                     ),
-                    _ if wants => println!("Sending (level L {} dB, R {} dB).", lvl(peak.0), lvl(peak.1)),
-                    _ => println!("Paired, waiting: the Linux PC isn't set to receive from this PC yet."),
+                    _ if wants => println!(
+                        "Sending (level L {} dB, R {} dB).",
+                        lvl(peak.0),
+                        lvl(peak.1)
+                    ),
+                    _ => println!(
+                        "Paired, waiting: the Linux PC isn't set to receive from this PC yet."
+                    ),
                 }
                 flush();
                 peak = (0.0, 0.0);

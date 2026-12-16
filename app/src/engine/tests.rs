@@ -742,6 +742,8 @@ fn the_report_holds_no_names_addresses_or_codes() {
     assert!(r.contains("Paired PCs: 1"), "{r}");
 }
 
+// Windows keeps %APPDATA% private to the user by itself.
+#[cfg(unix)]
 #[test]
 fn files_are_private() {
     use std::os::unix::fs::PermissionsExt;
@@ -1463,6 +1465,10 @@ fn a_pc_that_doesnt_play_the_sound_is_sent_none() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "uses loopback addresses 127.0.0.2 and 127.0.0.3, which Wine can't bind"
+)]
 fn an_address_typed_without_a_port_gets_the_apps_own_port() {
     assert!(has_port("192.168.0.42:47801"));
     assert!(has_port("[::1]:47801"));
@@ -1569,8 +1575,18 @@ fn a_failed_save_says_why() {
     std::fs::create_dir_all(dir.join("settings.json").join("x")).unwrap();
     e.call("set", &[json!("style"), json!("console")]);
     let t = snap_trouble(&e);
-    assert!(t.contains("couldn't save your changes"), "{t}");
+    // Windows calls writing over a folder "access denied".
+    let why = if cfg!(windows) {
+        "isn't allowed to save"
+    } else {
+        "couldn't save your changes"
+    };
+    assert!(t.contains(why), "{t}");
     assert!(!t.contains("free space") && !t.contains("full"), "{t}");
+    // Windows people are pointed to their own folder, not Linux's.
+    if cfg!(windows) {
+        assert!(!t.contains(".config") && t.contains("AppData"), "{t}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
