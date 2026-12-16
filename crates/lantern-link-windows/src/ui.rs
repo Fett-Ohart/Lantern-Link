@@ -1,0 +1,2128 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lantern Link contributors
+//! The Windows window: the same pages and words as the Linux window
+//! (app/qml/LanternLink), in the Midnight look, drawn with GDI+. Each
+//! frame is laid out from the engine's snapshot; clicks run the same
+//! engine commands the Linux window runs (docs/APP-WINDOW.md). Text boxes
+//! are Windows' own, so typing, pasting and screen readers work as usual.
+
+#![allow(non_snake_case, clippy::upper_case_acronyms)]
+
+use crate::engine::{Engine, Options};
+use crate::gdip::{self, Align, Canvas, Fonts, Picture, RectF, Weight};
+use crate::icons::{self, Icon};
+use crate::router::RouterLook;
+use crate::settings::config_dir;
+use crate::sound::SoundSystem;
+use lantern_link::net::LINK_PORT;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::net::SocketAddr;
+use std::ptr::{null, null_mut};
+use std::time::{Duration, Instant};
+
+type HWND = *mut c_void;
+type H = *mut c_void;
+type WNDPROC = unsafe extern "system" fn(HWND, u32, usize, isize) -> isize;
+
+#[repr(C)]
+struct WNDCLASSEXW {
+    size: u32,
+    style: u32,
+    proc_: WNDPROC,
+    cls_extra: i32,
+    wnd_extra: i32,
+    instance: H,
+    icon: H,
+    cursor: H,
+    background: H,
+    menu_name: *const u16,
+    class_name: *const u16,
+    icon_sm: H,
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct POINT {
+    x: i32,
+    y: i32,
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct RECT {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[repr(C)]
+struct MSG {
+    hwnd: HWND,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+    time: u32,
+    pt: POINT,
+    private: u32,
+}
+
+#[repr(C)]
+struct PAINTSTRUCT {
+    hdc: H,
+    erase: i32,
+    rc: RECT,
+    restore: i32,
+    inc_update: i32,
+    reserved: [u8; 32],
+}
+
+#[repr(C)]
+struct MINMAXINFO {
+    reserved: POINT,
+    max_size: POINT,
+    max_position: POINT,
+    min_track: POINT,
+    max_track: POINT,
+}
+
+#[repr(C)]
+struct TRACKMOUSEEVENT {
+    size: u32,
+    flags: u32,
+    hwnd: HWND,
+    hover_time: u32,
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn RegisterClassExW(c: *const WNDCLASSEXW) -> u16;
+    fn CreateWindowExW(ex: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: HWND, menu: H, inst: H, param: *mut c_void) -> HWND;
+    fn DefWindowProcW(h: HWND, m: u32, w: usize, l: isize) -> isize;
+    fn CallWindowProcW(p: WNDPROC, h: HWND, m: u32, w: usize, l: isize) -> isize;
+    fn GetMessageW(m: *mut MSG, h: HWND, a: u32, b: u32) -> i32;
+    fn TranslateMessage(m: *const MSG) -> i32;
+    fn DispatchMessageW(m: *const MSG) -> isize;
+    fn PostQuitMessage(code: i32);
+    fn ShowWindow(h: HWND, cmd: i32) -> i32;
+    fn IsWindowVisible(h: HWND) -> i32;
+    fn IsIconic(h: HWND) -> i32;
+    fn BeginPaint(h: HWND, p: *mut PAINTSTRUCT) -> H;
+    fn EndPaint(h: HWND, p: *const PAINTSTRUCT) -> i32;
+    fn GetClientRect(h: HWND, r: *mut RECT) -> i32;
+    fn InvalidateRect(h: HWND, r: *const RECT, erase: i32) -> i32;
+    fn SetTimer(h: HWND, id: usize, ms: u32, f: *const c_void) -> usize;
+    fn LoadCursorW(inst: H, id: usize) -> H;
+    fn SetCursor(c: H) -> H;
+    fn GetWindowLongPtrW(h: HWND, i: i32) -> isize;
+    fn SetWindowLongPtrW(h: HWND, i: i32, v: isize) -> isize;
+    fn SetWindowPos(h: HWND, after: HWND, x: i32, y: i32, w: i32, hh: i32, flags: u32) -> i32;
+    fn SendMessageW(h: HWND, m: u32, w: usize, l: isize) -> isize;
+    fn PostMessageW(h: HWND, m: u32, w: usize, l: isize) -> i32;
+    fn GetWindowTextW(h: HWND, s: *mut u16, n: i32) -> i32;
+    fn GetWindowTextLengthW(h: HWND) -> i32;
+    fn SetWindowTextW(h: HWND, s: *const u16) -> i32;
+    fn SetFocus(h: HWND) -> HWND;
+    fn GetFocus() -> HWND;
+    fn GetParent(h: HWND) -> HWND;
+    fn GetDlgCtrlID(h: HWND) -> i32;
+    fn CreatePopupMenu() -> H;
+    fn AppendMenuW(m: H, flags: u32, id: usize, text: *const u16) -> i32;
+    fn TrackPopupMenu(m: H, flags: u32, x: i32, y: i32, r: i32, h: HWND, rc: *const RECT) -> i32;
+    fn DestroyMenu(m: H) -> i32;
+    fn ClientToScreen(h: HWND, p: *mut POINT) -> i32;
+    fn OpenClipboard(h: HWND) -> i32;
+    fn EmptyClipboard() -> i32;
+    fn SetClipboardData(fmt: u32, mem: H) -> H;
+    fn CloseClipboard() -> i32;
+    fn FlashWindow(h: HWND, invert: i32) -> i32;
+    fn SetForegroundWindow(h: HWND) -> i32;
+    fn FindWindowW(class: *const u16, name: *const u16) -> HWND;
+    fn DestroyWindow(h: HWND) -> i32;
+    fn GetDC(h: HWND) -> H;
+    fn ReleaseDC(h: HWND, dc: H) -> i32;
+    fn SendMessageTimeoutW(h: HWND, m: u32, w: usize, l: isize, f: u32, t: u32, r: *mut usize) -> isize;
+    fn TrackMouseEvent(t: *mut TRACKMOUSEEVENT) -> i32;
+    fn MessageBoxW(h: HWND, text: *const u16, cap: *const u16, t: u32) -> i32;
+}
+
+#[link(name = "gdi32")]
+unsafe extern "system" {
+    fn CreateCompatibleDC(dc: H) -> H;
+    fn CreateCompatibleBitmap(dc: H, w: i32, h: i32) -> H;
+    fn SelectObject(dc: H, o: H) -> H;
+    fn BitBlt(d: H, x: i32, y: i32, w: i32, h: i32, s: H, sx: i32, sy: i32, rop: u32) -> i32;
+    fn DeleteDC(dc: H) -> i32;
+    fn DeleteObject(o: H) -> i32;
+    fn CreateSolidBrush(c: u32) -> H;
+    fn SetTextColor(dc: H, c: u32) -> u32;
+    fn SetBkColor(dc: H, c: u32) -> u32;
+    fn CreateFontW(h: i32, w: i32, esc: i32, or: i32, weight: i32, it: u32, ul: u32, so: u32, cs: u32, op: u32, cp: u32, q: u32, pf: u32, face: *const u16) -> H;
+    fn AddFontMemResourceEx(data: *const c_void, len: u32, res: *mut c_void, n: *mut u32) -> H;
+    fn GetDeviceCaps(dc: H, i: i32) -> i32;
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetModuleHandleW(n: *const u16) -> H;
+    fn CreateMutexW(a: *const c_void, own: i32, name: *const u16) -> H;
+    fn GetLastError() -> u32;
+    fn GlobalAlloc(f: u32, n: usize) -> H;
+    fn GlobalLock(h: H) -> *mut c_void;
+    fn GlobalUnlock(h: H) -> i32;
+    fn GlobalFree(h: H) -> H;
+    fn LoadLibraryW(n: *const u16) -> H;
+    fn GetProcAddress(m: H, n: *const u8) -> *const c_void;
+}
+
+#[link(name = "dwmapi")]
+unsafe extern "system" {
+    fn DwmSetWindowAttribute(h: HWND, a: u32, v: *const c_void, n: u32) -> i32;
+}
+
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn RegSetKeyValueW(k: isize, sub: *const u16, name: *const u16, ty: u32, data: *const c_void, n: u32) -> i32;
+    fn RegDeleteKeyValueW(k: isize, sub: *const u16, name: *const u16) -> i32;
+}
+
+const WM_DESTROY: u32 = 0x2;
+const WM_SIZE: u32 = 0x5;
+const WM_PAINT: u32 = 0xF;
+const WM_CLOSE: u32 = 0x10;
+const WM_ERASEBKGND: u32 = 0x14;
+const WM_SETCURSOR: u32 = 0x20;
+const WM_GETMINMAXINFO: u32 = 0x24;
+const WM_SETFONT: u32 = 0x30;
+const WM_KEYDOWN: u32 = 0x100;
+const WM_CHAR: u32 = 0x102;
+const WM_COMMAND: u32 = 0x111;
+const WM_TIMER: u32 = 0x113;
+const WM_CTLCOLOREDIT: u32 = 0x133;
+const WM_MOUSEMOVE: u32 = 0x200;
+const WM_LBUTTONDOWN: u32 = 0x201;
+const WM_LBUTTONUP: u32 = 0x202;
+const WM_MOUSEWHEEL: u32 = 0x20A;
+const WM_MOUSELEAVE: u32 = 0x2A3;
+const WM_DPICHANGED: u32 = 0x2E0;
+const WM_APP_ENTER: u32 = 0x8001;
+const EM_SETSEL: u32 = 0xB1;
+const EM_SETLIMITTEXT: u32 = 0xC5;
+const EM_SETCUEBANNER: u32 = 0x1501;
+const EN_SETFOCUS: u16 = 0x100;
+const EN_KILLFOCUS: u16 = 0x200;
+const EN_CHANGE: u16 = 0x300;
+const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
+const WS_CLIPCHILDREN: u32 = 0x0200_0000;
+const WS_CHILD: u32 = 0x4000_0000;
+const WS_TABSTOP: u32 = 0x0001_0000;
+const ES_CENTER: u32 = 0x1;
+const ES_AUTOHSCROLL: u32 = 0x80;
+const ES_NUMBER: u32 = 0x2000;
+const CW_USEDEFAULT: i32 = 0x8000_0000u32 as i32;
+const GWLP_USERDATA: i32 = -21;
+const GWLP_WNDPROC: i32 = -4;
+const SW_HIDE: i32 = 0;
+const SW_SHOWMINNOACTIVE: i32 = 7;
+const SW_SHOWNA: i32 = 8;
+const SW_RESTORE: i32 = 9;
+const SW_SHOWNORMAL: i32 = 1;
+const IDC_ARROW: usize = 32512;
+const IDC_HAND: usize = 32649;
+const MF_STRING: u32 = 0;
+const MF_GRAYED: u32 = 1;
+const MF_CHECKED: u32 = 8;
+const TPM_RETURNCMD: u32 = 0x100;
+const TPM_NONOTIFY: u32 = 0x80;
+const SRCCOPY: u32 = 0x00CC_0020;
+const SWP_NOZORDER: u32 = 0x4;
+const SWP_NOACTIVATE: u32 = 0x10;
+const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as i32 as isize;
+const REG_SZ: u32 = 1;
+const VK_RETURN: usize = 0x0D;
+
+/// The window's class name, also how a second copy finds the first.
+const CLASS: &str = "LanternLinkWindow";
+const TICK_MS: u32 = 50;
+
+// Midnight (app/qml/LanternLink/style/Theme.qml), as ARGB.
+const BG: u32 = 0xff0b1024;
+const BG2: u32 = 0xff1a0f3d;
+const RAIL: u32 = 0xff0a0d1e;
+const PANEL: u32 = 0x12ffffff;
+const WELL: u32 = 0x08ffffff;
+const BORDER: u32 = 0x22ffffff;
+const TEXT: u32 = 0xffeef0ff;
+const DIM: u32 = 0xffa6acd6;
+const ACCENT: u32 = 0xff3fe0ff;
+const ON_ACCENT: u32 = 0xff0b1024;
+const TRACK: u32 = 0x55000000;
+const METER_LO: u32 = 0xff3fe0ff;
+const METER_HI: u32 = 0xffff5fd2;
+const CAP: u32 = 0xffffffff;
+const OK: u32 = 0xff4dffb5;
+const WARN: u32 = 0xffffb547;
+/// Text boxes are Windows' own and need a solid color behind them.
+const FIELD: u32 = 0xff151a38;
+const RADIUS: f32 = 16.0;
+const RAIL_W: f32 = 76.0;
+const LABEL_W: f32 = 84.0;
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// ARGB to a Windows COLORREF (0x00BBGGRR).
+fn colorref(argb: u32) -> u32 {
+    ((argb & 0xff) << 16) | (argb & 0xff00) | ((argb >> 16) & 0xff)
+}
+
+fn lo(v: usize) -> u16 {
+    (v & 0xffff) as u16
+}
+
+fn hi(v: usize) -> u16 {
+    ((v >> 16) & 0xffff) as u16
+}
+
+fn mouse_xy(l: isize) -> (f32, f32) {
+    ((l & 0xffff) as i16 as f32, ((l >> 16) & 0xffff) as i16 as f32)
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Page {
+    Pcs,
+    Add,
+    Away,
+    Settings,
+}
+
+/// The text boxes, in a fixed order (their control ids are 100 + this).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Field {
+    WelcomeName = 0,
+    SettingsName = 1,
+    Address = 2,
+    Theirs = 3,
+    Code = 4,
+}
+
+const FIELDS: [Field; 5] = [Field::WelcomeName, Field::SettingsName, Field::Address, Field::Theirs, Field::Code];
+
+#[derive(Clone, Debug)]
+enum Act {
+    Nav(Page),
+    Home(bool),
+    Lock(bool),
+    Away(bool),
+    Login(bool),
+    Rename,
+    AddPc,
+    Mode(String, String),
+    Source(String, String),
+    Mic(String),
+    Output(String),
+    App(String),
+    Pause(String, bool),
+    Remove(String),
+    RemoveYes(String),
+    Keep,
+    Info(String),
+    Pair(String),
+    Connect,
+    Cancel,
+    Submit,
+    Next(bool),
+    ToggleAddress,
+    CopyAddress,
+    CopyReport,
+    ConnectTheirs,
+    GetStarted,
+    Report,
+    Focus(Field),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tone {
+    Plain,
+    Ok,
+    Warn,
+}
+
+/// A PC's name as shown; a missing one reads "the other PC".
+fn pc_name(v: &Value) -> String {
+    match v.as_str() {
+        Some(s) if !s.is_empty() => s.to_string(),
+        _ => "the other PC".into(),
+    }
+}
+
+/// Minutes and seconds left, as 4:05.
+fn clock(secs: i64) -> String {
+    let s = secs.max(0);
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// "Spotify.exe" shows as "Spotify".
+fn app_label(exe: &str) -> String {
+    let l = exe.len();
+    if l > 4 && exe[l - 4..].eq_ignore_ascii_case(".exe") {
+        exe[..l - 4].to_string()
+    } else {
+        exe.to_string()
+    }
+}
+
+fn sv<'v>(v: &'v Value, k: &str) -> &'v str {
+    v[k].as_str().unwrap_or("")
+}
+
+fn b(v: &Value, k: &str) -> bool {
+    v[k].as_bool().unwrap_or(false)
+}
+
+/// One frame's layout and drawing. Everything is laid out twice where a
+/// box's height depends on what's inside it: once to measure, once to draw.
+struct Ctx<'a> {
+    c: &'a Canvas<'a>,
+    draw: bool,
+    icons: &'a HashMap<String, Icon>,
+    mouse: (f32, f32),
+    /// The part of the window the page shows in; clicks count only there.
+    clip: RectF,
+    focused: Option<Field>,
+    pinned: Option<&'a str>,
+    hits: Vec<(RectF, Act)>,
+    fields: Vec<(Field, RectF)>,
+    bubble: Option<(RectF, String)>,
+}
+
+impl Ctx<'_> {
+    fn hover(&self, r: RectF) -> bool {
+        self.draw && r.contains(self.mouse.0, self.mouse.1) && self.clip.contains(self.mouse.0, self.mouse.1)
+    }
+
+    fn hit(&mut self, r: RectF, a: Act) {
+        if self.draw {
+            self.hits.push((r, a));
+        }
+    }
+
+    fn icon(&self, name: &str, x: f32, y: f32, size: f32, color: u32) {
+        if self.draw
+            && let Some(i) = self.icons.get(name) {
+                self.c.icon(i, x, y, size, color);
+            }
+    }
+
+    fn width(&self, t: &str, size: f32, w: Weight) -> f32 {
+        self.c.measure(t, size, w)
+    }
+
+    /// Wrapped text; returns its height.
+    #[allow(clippy::too_many_arguments)]
+    fn text(&self, t: &str, x: f32, y: f32, w: f32, size: f32, wt: Weight, color: u32) -> f32 {
+        if self.draw {
+            self.c.text(t, RectF::new(x, y, w, 0.0), size, wt, color, Align::Left, true)
+        } else {
+            self.c.measure_wrapped(t, w, size, wt)
+        }
+    }
+
+    /// One line, cut with "..." when too long.
+    #[allow(clippy::too_many_arguments)]
+    fn line(&self, t: &str, x: f32, y: f32, w: f32, h: f32, size: f32, wt: Weight, color: u32, a: Align) {
+        if self.draw {
+            self.c.text(t, RectF::new(x, y, w, h), size, wt, color, a, false);
+        }
+    }
+
+    /// A line of explanation with an optional small icon in front.
+    #[allow(clippy::too_many_arguments)]
+    fn note(&self, t: &str, icon: &str, tone: Tone, x: f32, y: f32, w: f32, size: f32) -> f32 {
+        if t.is_empty() {
+            return 0.0;
+        }
+        let ink = match tone {
+            Tone::Ok => OK,
+            Tone::Warn => WARN,
+            Tone::Plain => DIM,
+        };
+        let tx = if icon.is_empty() { x } else { x + 28.0 };
+        self.icon(icon, x, y, 20.0, ink);
+        let h = self.text(t, tx, y + if icon.is_empty() { 0.0 } else { 1.0 }, w - (tx - x), size, Weight::Regular, ink);
+        if icon.is_empty() { h } else { h.max(20.0) }
+    }
+
+    /// A rounded button; returns its width.
+    #[allow(clippy::too_many_arguments)]
+    fn pill(&mut self, label: &str, icon: &str, primary: bool, x: f32, y: f32, h: f32, a: Act) -> f32 {
+        let tw = self.width(label, 13.0, Weight::SemiBold);
+        let w = tw + 32.0 + if icon.is_empty() { 0.0 } else { 24.0 };
+        if self.draw {
+            let r = RectF::new(x, y, w, h);
+            let hov = self.hover(r);
+            let (fill, border, ink) = if primary {
+                (if hov { 0xff7aeaff } else { ACCENT }, ACCENT, ON_ACCENT)
+            } else {
+                (if hov { 0x22ffffff } else { PANEL }, BORDER, TEXT)
+            };
+            self.c.round(r, 18.0_f32.min(RADIUS), fill, border, 1.0);
+            let mut cx = x + 16.0;
+            if !icon.is_empty() {
+                self.icon(icon, cx, y + (h - 16.0) / 2.0, 16.0, ink);
+                cx += 24.0;
+            }
+            self.line(label, cx, y, tw + 4.0, h, 13.0, Weight::SemiBold, ink, Align::Left);
+            self.hit(r, a);
+        }
+        w
+    }
+
+    /// A row of pills where one is picked. Returns its height and where
+    /// its last row ends.
+    #[allow(clippy::too_many_arguments)]
+    fn choice(&mut self, opts: &[(&str, &str)], value: &str, x: f32, y: f32, maxw: f32, mk: &dyn Fn(&str) -> Act) -> (f32, f32) {
+        let (mut cx, mut cy) = (x, y);
+        for (k, l) in opts {
+            let w = self.width(l, 13.0, Weight::SemiBold) + 32.0;
+            if cx > x && cx + w > x + maxw {
+                cx = x;
+                cy += 44.0;
+            }
+            if self.draw {
+                let r = RectF::new(cx, cy, w, 36.0);
+                let on = *k == value;
+                let fill = if on { ACCENT } else if self.hover(r) { PANEL } else { WELL };
+                self.c.round(r, RADIUS, fill, if on { ACCENT } else { BORDER }, 1.0);
+                self.line(l, cx, cy, w, 36.0, 13.0, Weight::SemiBold, if on { ON_ACCENT } else { TEXT }, Align::Center);
+                if !on {
+                    self.hit(r, mk(k));
+                }
+            }
+            cx += w + 8.0;
+        }
+        (cy + 36.0 - y, cx - 8.0)
+    }
+
+    /// The small (?) beside something most people won't know. Pointing at
+    /// it or clicking it shows the explanation.
+    fn info(&mut self, name: &str, text: &str, x: f32, y: f32) -> f32 {
+        if self.draw {
+            let r = RectF::new(x, y, 18.0, 18.0);
+            let big = RectF::new(x - 3.0, y - 3.0, 24.0, 24.0);
+            let open = self.pinned == Some(name) || self.hover(big);
+            self.c.round(r, 9.0, if open { 0x22ffffff } else { 0 }, if open { ACCENT } else { DIM }, 1.4);
+            self.line("?", x, y - 1.0, 18.0, 19.0, 12.0, Weight::Bold, if open { ACCENT } else { DIM }, Align::Center);
+            self.hit(big, Act::Info(name.to_string()));
+            if open {
+                self.bubble = Some((r, text.to_string()));
+            }
+        }
+        24.0
+    }
+
+    /// An on/off switch with its label. Returns its width.
+    fn toggle(&mut self, label: &str, on: bool, x: f32, y: f32, a: Act, help: Option<(&str, &str)>) -> f32 {
+        let lw = self.width(label, 14.0, Weight::Regular);
+        if self.draw {
+            let t = RectF::new(x, y + 1.0, 40.0, 22.0);
+            self.c.round(t, 11.0, if on { ACCENT } else { TRACK }, BORDER, 1.0);
+            self.c.dot(if on { x + 29.0 } else { x + 11.0 }, y + 12.0, 8.0, if on { ON_ACCENT } else { CAP });
+            self.line(label, x + 50.0, y, lw + 4.0, 24.0, 14.0, Weight::Regular, TEXT, Align::Left);
+            self.hit(RectF::new(x, y, 54.0 + lw, 24.0), a);
+        }
+        let mut w = 50.0 + lw;
+        if let Some((name, text)) = help {
+            w += 10.0 + self.info(name, text, x + w + 10.0, y + 3.0);
+        }
+        w
+    }
+
+    /// A box that opens a list to pick from. Returns its width.
+    fn pick(&mut self, label: &str, x: f32, y: f32, maxw: f32, a: Act) -> f32 {
+        let w = (self.width(label, 13.0, Weight::Regular) + 24.0 + 30.0).clamp(180.0_f32.min(maxw), maxw);
+        if self.draw {
+            let r = RectF::new(x, y, w, 34.0);
+            self.c.round(r, 10.0, if self.hover(r) { PANEL } else { WELL }, BORDER, 1.0);
+            self.line(label, x + 12.0, y, w - 12.0 - 30.0, 34.0, 13.0, Weight::Regular, TEXT, Align::Left);
+            // The arrow points down: Solar's "chev" points right, so draw
+            // a small one by hand.
+            let (cx, cy) = (x + w - 18.0, y + 17.0);
+            self.c.dot(cx - 4.0, cy - 2.0, 1.4, DIM);
+            self.c.dot(cx - 2.0, cy, 1.4, DIM);
+            self.c.dot(cx, cy + 2.0, 1.6, DIM);
+            self.c.dot(cx + 2.0, cy, 1.4, DIM);
+            self.c.dot(cx + 4.0, cy - 2.0, 1.4, DIM);
+            self.hit(r, a);
+        }
+        w
+    }
+
+    /// A place for one of Windows' own text boxes.
+    fn field(&mut self, f: Field, x: f32, y: f32, w: f32, h: f32) {
+        if self.draw {
+            let r = RectF::new(x, y, w, h);
+            let focus = self.focused == Some(f);
+            self.c.round(r, 10.0, FIELD, if focus { ACCENT } else { BORDER }, if focus { 1.6 } else { 1.0 });
+            let eh = if f == Field::Code { 34.0 } else { 20.0 };
+            self.fields.push((f, RectF::new(x + 12.0, y + (h - eh) / 2.0, w - 24.0, eh)));
+            self.hit(r, Act::Focus(f));
+        }
+    }
+
+    fn meter(&self, x: f32, y: f32, w: f32, l: f32, r: f32) {
+        if !self.draw {
+            return;
+        }
+        for (i, v) in [l, r].into_iter().enumerate() {
+            let by = y + i as f32 * 9.0;
+            self.c.round(RectF::new(x, by, w, 5.0), 2.5, TRACK, 0, 0.0);
+            let fw = w * v.clamp(0.0, 1.0);
+            if fw > 0.5 {
+                self.c.gradient(RectF::new(x, by, fw, 5.0), METER_LO, METER_HI);
+            }
+        }
+    }
+
+    /// A rounded panel around what `f` lays out at (x, y) in width w.
+    fn card(&mut self, x: f32, y: f32, w: f32, f: &mut dyn FnMut(&mut Ctx, f32, f32, f32) -> f32) -> f32 {
+        let pad = 20.0;
+        let was = self.draw;
+        self.draw = false;
+        let h = f(self, x + pad, y + pad, w - 2.0 * pad);
+        self.draw = was;
+        if was {
+            let r = RectF::new(x, y, w, h + 2.0 * pad);
+            self.c.round(r, RADIUS, PANEL, BORDER, 1.0);
+            // The soft light line along the top of Midnight's glass panels.
+            self.c.fill_rect(RectF::new(x + RADIUS, y + 1.0, w - 2.0 * RADIUS, 1.0), 0x26ffffff);
+            f(self, x + pad, y + pad, w - 2.0 * pad);
+        }
+        h + 2.0 * pad
+    }
+}
+
+/// What the pages are drawn from this frame.
+struct View<'a> {
+    s: &'a Value,
+    levels: &'a Value,
+    confirm: Option<&'a str>,
+    show_address: bool,
+    show_report: bool,
+    report: &'a str,
+    copied: Option<&'a str>,
+    addr_err: &'a str,
+    away_err: &'a str,
+}
+
+fn page_head(c: &mut Ctx, title: &str, sub: &str, x: f32, y: f32, w: f32) -> f32 {
+    c.line(title, x, y, w, 34.0, 24.0, Weight::Bold, TEXT, Align::Left);
+    let mut h = 38.0;
+    if !sub.is_empty() {
+        h += c.text(sub, x, y + h, w, 14.0, Weight::Regular, DIM);
+    }
+    h + 20.0
+}
+
+fn welcome(c: &mut Ctx, v: &View, logo: Option<&Picture>, x0: f32, y0: f32, avail: f32) -> f32 {
+    let w = (avail - 64.0).min(620.0);
+    let x = x0 + (avail - w) / 2.0;
+    let mut y = y0 + 36.0;
+    if let (Some(p), true) = (logo, c.draw) {
+        c.c.picture(p, RectF::new(x + (w - 96.0) / 2.0, y, 96.0, 96.0));
+    }
+    y += 96.0 + 18.0;
+    c.line("Welcome to Lantern Link", x, y, w, 40.0, 30.0, Weight::Bold, TEXT, Align::Center);
+    y += 40.0 + 18.0;
+    let sub = "Send sound between your PCs, privately and with very little delay. It works with any sound: a game, music, a microphone or a whole PC. No special gear needed.";
+    let sh = c.c.measure_wrapped(sub, w, 15.0, Weight::Regular);
+    if c.draw {
+        c.c.text(sub, RectF::new(x, y, w, 0.0), 15.0, Weight::Regular, DIM, Align::Center, true);
+    }
+    y += sh + 18.0;
+    let s = v.s;
+    y += c.card(x, y, w, &mut |c, x, y, w| {
+        let mut cy = y;
+        let nw = c.width("Name this PC", 14.0, Weight::Bold);
+        c.line("Name this PC", x, cy, nw + 4.0, 24.0, 14.0, Weight::Bold, TEXT, Align::Left);
+        c.info("welcome-name", "Your other PCs see this name, so you can tell them apart. Lantern Link never sends your computer's own name, because it can hold your real name.", x + nw + 10.0, cy + 3.0);
+        cy += 24.0 + 16.0;
+        c.field(Field::WelcomeName, x, cy, w, 40.0);
+        cy += 40.0 + 16.0;
+        c.toggle("Link with my PCs at home", b(s, "homeOn"), x, cy, Act::Home(!b(s, "homeOn")), None);
+        cy += 24.0 + 16.0;
+        c.toggle("Start with Windows", b(s, "startAtLogin"), x, cy, Act::Login(!b(s, "startAtLogin")), None);
+        cy += 24.0 + 16.0;
+        let note = "Windows will ask once if Lantern Link may use your network. Tick \"Private networks\" (your home) only, then press Allow access.";
+        let was = c.draw;
+        c.draw = false;
+        let nh = c.note(note, "shield", Tone::Plain, x + 12.0, cy + 10.0, w - 24.0, 13.0);
+        c.draw = was;
+        if c.draw {
+            c.c.round(RectF::new(x, cy, w, nh + 20.0), 10.0, WELL, 0, 0.0);
+        }
+        c.note(note, "shield", Tone::Plain, x + 12.0, cy + 10.0, w - 24.0, 13.0);
+        cy += nh + 20.0;
+        cy - y
+    }) + 18.0;
+    let bw = c.width("Get started", 13.0, Weight::SemiBold) + 32.0;
+    c.pill("Get started", "", true, x + (w - bw) / 2.0, y, 44.0, Act::GetStarted);
+    y += 44.0 + 18.0;
+    c.line("Free and open source. Made for Lantern Audio, works on its own. Not made by or linked to Beacn.", x, y, w, 20.0, 12.0, Weight::Regular, DIM, Align::Center);
+    y + 20.0 + 60.0 - y0
+}
+
+fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
+    let s = v.s;
+    let id = s_of(p, "id");
+    let name = pc_name(&p["name"]);
+    let online = b(p, "online");
+    let paused = b(p, "paused");
+    let mode = match s_of(p, "mode") {
+        "" => "off".to_string(),
+        m => m.to_string(),
+    };
+    let away = b(p, "away");
+    let sending = mode == "send" || mode == "both";
+    let receiving = mode == "receive" || mode == "both";
+    let source = match s_of(p, "source") {
+        m @ ("all" | "apps" | "mic") => m.to_string(),
+        _ => "all".into(),
+    };
+    let kind_off = if away { !b(s, "awayOn") } else { !b(s, "homeOn") };
+    let lv = |i: usize| v.levels[&id][i].as_f64().unwrap_or(0.0) as f32;
+    c.card(x, y, w, &mut |c, x, y, w| {
+        let mut cy = y;
+        let metered = online && !paused && mode != "off";
+        let mw = if metered { (w / 4.0).clamp(80.0, 200.0) } else { 0.0 };
+        c.icon("pcs", x, cy, 26.0, if online { ACCENT } else { 0xb3a6acd6 });
+        c.line(&name, x + 38.0, cy, w - 38.0 - mw - 20.0, 26.0, 16.0, Weight::Bold, TEXT, Align::Left);
+        if metered {
+            c.meter(x + w - mw, cy + 8.0, mw, lv(0), lv(1));
+        }
+        cy += 28.0;
+        let state = if !online {
+            if kind_off {
+                if away { "Off · linking with a PC in another home is off" } else { "Off · linking with my PCs at home is off" }
+            } else {
+                "Not on right now · reconnects by itself"
+            }
+        } else if paused {
+            "Paused"
+        } else {
+            "● Connected"
+        };
+        let sw = c.width(state, 13.0, Weight::Regular);
+        c.line(state, x + 38.0, cy, (w - 38.0).min(sw + 4.0), 20.0, 13.0, Weight::Regular, if online && !paused { OK } else { DIM }, Align::Left);
+        if online && !paused {
+            let locked = p["locked"].as_bool().unwrap_or(b(s, "lockOn") || away);
+            let lock = format!(
+                "  {}{} · delay {} ms",
+                if locked { "Locked" } else { "Not locked" },
+                if away { " · over the internet" } else { "" },
+                p["delayMs"].as_i64().unwrap_or(0)
+            );
+            c.line(&lock, x + 38.0 + sw, cy, (w - 38.0 - sw).max(0.0), 20.0, 13.0, Weight::Regular, DIM, Align::Left);
+        }
+        cy += 20.0 + 14.0;
+        let lx = x + LABEL_W + 8.0;
+        if online {
+            c.line("This PC", x, cy, LABEL_W, 36.0, 13.0, Weight::Regular, DIM, Align::Left);
+            let modes = [("send", "Sends to it"), ("receive", "Receives from it"), ("both", "Both"), ("off", "Off")];
+            let pid = id.to_string();
+            let (h, ex) = c.choice(&modes, &mode, lx, cy, w - LABEL_W - 8.0 - 32.0, &|k| Act::Mode(pid.clone(), k.into()));
+            let help = format!("Pick whether this PC sends its sound to {name}, plays the sound it sends, or both at once. Off keeps the pairing, but no sound goes either way.");
+            c.info(&format!("direction:{id}"), &help, ex + 8.0, cy + h - 27.0);
+            cy += h + 14.0;
+            if sending {
+                c.line("Send", x, cy, LABEL_W, 36.0, 13.0, Weight::Regular, DIM, Align::Left);
+                let sources = [("all", "Everything you hear"), ("apps", "One app"), ("mic", "A microphone")];
+                let (h, ex) = c.choice(&sources, &source, lx, cy, w - LABEL_W - 8.0 - 32.0, &|k| Act::Source(pid.clone(), k.into()));
+                c.info(&format!("source:{id}"), "Everything you hear sends what plays on your speakers. One app sends only the app you pick. A microphone sends one input, like a mic or a capture card.", ex + 8.0, cy + h - 27.0);
+                cy += h + 10.0;
+                let note = match source.as_str() {
+                    "apps" => "Sends only the app you pick, like a game or a music player. Lantern Link remembers it and sends it whenever it plays. Needs Windows 10 (version 2004) or newer.",
+                    "mic" => "Sends one input, such as a microphone or a capture card.",
+                    _ => "Sends whatever plays on this PC's speakers or headphones.",
+                };
+                cy += c.note(note, "", Tone::Plain, lx, cy, (w - LABEL_W - 8.0).min(600.0), 13.0) + 10.0;
+                if source == "mic" {
+                    let mics = s["mics"].as_array().cloned().unwrap_or_default();
+                    let i = p["mic"].as_u64().unwrap_or(0) as usize;
+                    let label = mics.get(i).and_then(|m| m.as_str()).map(str::to_string).unwrap_or_else(|| "No microphones found".into());
+                    c.pick(&label, lx, cy, w - LABEL_W - 8.0, Act::Mic(pid.clone()));
+                    cy += 34.0 + 10.0;
+                }
+                if source == "apps" {
+                    let app = s_of(p, "app");
+                    let playing = s["apps"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(app)));
+                    let label = if app.is_empty() {
+                        "Pick an app".to_string()
+                    } else if playing {
+                        app_label(app)
+                    } else {
+                        format!("{} (not playing right now)", app_label(app))
+                    };
+                    c.pick(&label, lx, cy, w - LABEL_W - 8.0, Act::App(pid.clone()));
+                    cy += 34.0 + 10.0;
+                }
+                cy += 4.0;
+            }
+            if receiving {
+                c.line("Plays on", x, cy, LABEL_W, 34.0, 13.0, Weight::Regular, DIM, Align::Left);
+                let outs = s["outputs"].as_array().cloned().unwrap_or_default();
+                let i = p["output"].as_u64().unwrap_or(0) as usize;
+                let label = outs.get(i).and_then(|m| m.as_str()).unwrap_or("Default speakers").to_string();
+                c.pick(&label, lx, cy, w - LABEL_W - 8.0, Act::Output(pid.clone()));
+                cy += 34.0 + 8.0;
+                cy += c.note("Pick where this PC plays the sound. For OBS, pick a virtual cable.", "", Tone::Plain, lx, cy, (w - LABEL_W - 8.0).min(600.0), 13.0) + 14.0;
+            }
+        }
+        let mut bx = lx;
+        if online {
+            bx += c.pill(if paused { "Resume" } else { "Pause" }, if paused { "play" } else { "pause" }, false, bx, cy, 36.0, Act::Pause(id.to_string(), !paused)) + 8.0;
+        }
+        c.pill("Remove", "remove", false, bx, cy, 36.0, Act::Remove(id.to_string()));
+        cy += 36.0;
+        if v.confirm == Some(id) {
+            cy += 10.0;
+            cy += c.text(&format!("Remove {name}? You'd need a new code to pair again."), lx, cy, w - LABEL_W - 8.0, 13.0, Weight::Regular, TEXT) + 10.0;
+            let rw = c.pill("Remove", "", true, lx, cy, 36.0, Act::RemoveYes(id.to_string()));
+            c.pill("Keep it", "", false, lx + rw + 10.0, cy, 36.0, Act::Keep);
+            cy += 36.0;
+        }
+        cy - y
+    })
+}
+
+fn s_of<'v>(v: &'v Value, k: &str) -> &'v str {
+    sv(v, k)
+}
+
+fn pcs_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
+    let s = v.s;
+    let mut y = y0 + page_head(c, "Your PCs", "Send sound between your PCs. You pair each PC once with a code.", x, y0, w);
+    let tw = c.toggle("Link with my PCs at home", b(s, "homeOn"), x, y + 4.0, Act::Home(!b(s, "homeOn")), None);
+    let this = format!("This PC: {}", pc_name(&s["name"]));
+    let rw = c.width("Rename", 13.0, Weight::SemiBold) + 32.0;
+    let thw = c.width(&this, 13.0, Weight::Regular).min(w - rw - 20.0);
+    let (rx, ry) = if tw + 18.0 + thw + 10.0 + rw <= w { (x + tw + 18.0, y) } else { (x, y + 32.0 + 18.0) };
+    c.line(&this, rx, ry, thw + 2.0, 32.0, 13.0, Weight::Regular, DIM, Align::Left);
+    c.pill("Rename", "", false, rx + thw + 10.0, ry, 32.0, Act::Rename);
+    y = ry + 32.0 + 18.0;
+    let trouble = sv(s, "trouble");
+    if !trouble.is_empty() {
+        y += c.note(trouble, "warn", Tone::Warn, x, y, w, 13.0) + 18.0;
+    }
+    if s["soundWorks"] == json!(false) {
+        y += c.note("Lantern Link can't reach this PC's sound, so no sound can move. Your PCs stay paired.", "warn", Tone::Warn, x, y, w, 13.0) + 18.0;
+    }
+    let peers = s["peers"].as_array().cloned().unwrap_or_default();
+    for p in &peers {
+        y += peer_card(c, v, p, x, y, w) + 18.0;
+    }
+    if peers.is_empty() {
+        y += c.card(x, y, w, &mut |c, x, y, w| {
+            let mut cy = y;
+            c.line("No PCs paired yet", x, cy, w, 24.0, 16.0, Weight::Bold, TEXT, Align::Left);
+            cy += 24.0 + 12.0;
+            cy += c.note("Open Lantern Link on your other PC, then pair the two with a six-digit code.", "", Tone::Plain, x, cy, w, 13.0) + 12.0;
+            c.pill("Add a PC", "add", true, x, cy, 36.0, Act::AddPc);
+            cy + 36.0 - y
+        }) + 18.0;
+    }
+    let lock = b(s, "lockOn");
+    c.toggle(
+        "Lock the sound (recommended)",
+        lock,
+        x,
+        y,
+        Act::Lock(!lock),
+        Some(("lock", "Locked sound can only be heard by the PCs you paired with. Leave it on unless you're asked to turn it off to find a problem.")),
+    );
+    y += 24.0 + 8.0;
+    let note = if lock {
+        "Only the PCs you paired with can hear the sound. Pairing and keys are always locked."
+    } else {
+        "Sound to a PC at home goes unlocked once that PC turns this off too. Pairing and keys are still locked, and sound over the internet is always locked. Turn this back on when you're done."
+    };
+    y += c.note(note, "", if lock { Tone::Plain } else { Tone::Warn }, x, y, w.min(640.0), 13.0);
+    y + 40.0 - y0
+}
+
+fn add_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
+    let s = v.s;
+    let step = sv(s, "pairState").to_string();
+    let with = pc_name(&s["pairWith"]);
+    let left = clock(s["secondsLeft"].as_i64().unwrap_or(300));
+    let err = sv(s, "pairError").to_string();
+    let mut y = y0 + page_head(c, "Add a PC", "Pair once with a six-digit code. After that, your PCs find each other by themselves.", x, y0, w);
+    match step.as_str() {
+        "showing" => {
+            let code = sv(s, "shownCode").to_string();
+            let reaching = code.is_empty();
+            y += c.card(x, y, w, &mut |c, x, y, w| {
+                let mut cy = y;
+                cy += c.text(&format!("Pair with {with}"), x, cy, w, 15.0, Weight::Bold, TEXT) + 14.0;
+                let line = if reaching {
+                    format!("Reaching {with}. Check that Lantern Link is open there.")
+                } else {
+                    format!("Type this code on {with}:")
+                };
+                cy += c.text(&line, x, cy, w, 13.0, Weight::Regular, DIM) + 14.0;
+                if !reaching {
+                    let shown = if code.len() == 6 { format!("{} {}", &code[..3], &code[3..]) } else { code.clone() };
+                    c.line(&shown, x, cy, w, 54.0, 40.0, Weight::Bold, ACCENT, Align::Left);
+                    cy += 54.0 + 14.0;
+                    cy += c.note(&format!("The code never travels over the network, so nobody else can listen in. Nothing is paired until it's typed there. It works for {left} more."), "", Tone::Plain, x, cy, w, 13.0) + 14.0;
+                }
+                if !err.is_empty() {
+                    cy += c.note(&err, "warn", Tone::Warn, x, cy, w, 13.0) + 14.0;
+                }
+                c.pill("Cancel", "", false, x, cy, 36.0, Act::Cancel);
+                cy + 36.0 - y
+            });
+        }
+        "code" => {
+            y += c.card(x, y, w, &mut |c, x, y, w| {
+                let mut cy = y;
+                cy += c.text(&format!("{with} wants to pair with this PC"), x, cy, w, 15.0, Weight::Bold, TEXT) + 14.0;
+                cy += c.text(&format!("Type the code shown on {with}:"), x, cy, w, 13.0, Weight::Regular, DIM) + 14.0;
+                c.field(Field::Code, x, cy, 240.0_f32.min(w), 54.0);
+                cy += 54.0 + 14.0;
+                cy += c.note(&format!("If you didn't start pairing on that PC, press Not now. Three wrong tries and the code stops working. It works for {left} more."), "", Tone::Plain, x, cy, w, 13.0) + 14.0;
+                if !err.is_empty() {
+                    cy += c.note(&err, "warn", Tone::Warn, x, cy, w, 13.0) + 14.0;
+                }
+                let pw = c.pill("Pair", "", true, x, cy, 36.0, Act::Submit);
+                c.pill("Not now", "", false, x + pw + 8.0, cy, 36.0, Act::Cancel);
+                cy + 36.0 - y
+            });
+        }
+        "done" | "failed" => {
+            let done = step == "done";
+            y += c.card(x, y, w, &mut |c, x, y, w| {
+                let mut cy = y;
+                c.icon(if done { "ok" } else { "warn" }, x, cy, 32.0, if done { OK } else { WARN });
+                let head = if done { format!("Paired with {with}") } else { "Not paired".into() };
+                c.line(&head, x + 44.0, cy, w - 44.0, 32.0, 20.0, Weight::Bold, TEXT, Align::Left);
+                cy += 32.0 + 12.0;
+                let note = if done {
+                    "Next time, just turn both PCs on. They remember each other and connect by themselves, with no code. Now pick what to send.".to_string()
+                } else {
+                    err.clone()
+                };
+                cy += c.note(&note, "", Tone::Plain, x, cy, w.min(560.0), 13.0) + 12.0;
+                c.pill(if done { "Choose what to send" } else { "Start again" }, "", true, x, cy, 36.0, Act::Next(done));
+                cy + 36.0 - y
+            });
+        }
+        _ => {
+            let home = b(s, "homeOn");
+            let found = if home { s["found"].as_array().cloned().unwrap_or_default() } else { Vec::new() };
+            y += c.card(x, y, w, &mut |c, x, y, w| {
+                let mut cy = y;
+                c.line("PCs found at home", x, cy, w, 22.0, 15.0, Weight::Bold, TEXT, Align::Left);
+                cy += 22.0 + 14.0;
+                if !home {
+                    cy += c.note("Linking with your PCs at home is off, so Lantern Link isn't looking for them. Turn on \"Link with my PCs at home\" in Your PCs.", "", Tone::Warn, x, cy, w, 13.0) + 14.0;
+                }
+                for f in &found {
+                    if c.draw {
+                        c.c.round(RectF::new(x, cy, w, 62.0), 12.0, WELL, 0, 0.0);
+                    }
+                    c.icon("pcs", x + 14.0, cy + 18.0, 26.0, ACCENT);
+                    let pw = c.width("Pair", 13.0, Weight::SemiBold) + 32.0;
+                    c.line(&pc_name(&f["name"]), x + 54.0, cy + 10.0, w - 54.0 - pw - 28.0, 22.0, 15.0, Weight::Bold, TEXT, Align::Left);
+                    c.line("Lantern Link is open on it · not paired yet", x + 54.0, cy + 32.0, w - 54.0 - pw - 28.0, 18.0, 12.0, Weight::Regular, DIM, Align::Left);
+                    c.pill("Pair", "", true, x + w - 14.0 - pw, cy + 13.0, 36.0, Act::Pair(s_of(f, "id").to_string()));
+                    cy += 62.0 + 14.0;
+                }
+                if home {
+                    let lead = if found.is_empty() { "No other PCs found yet." } else { "Don't see it?" };
+                    cy += c.note(&format!("{lead} Open Lantern Link on that PC and check it's on the same home network. Or type its address on your home network:"), "", Tone::Plain, x, cy, w, 13.0) + 14.0;
+                    c.field(Field::Address, x, cy, 260.0_f32.min(w - 110.0), 38.0);
+                    c.pill("Connect", "", false, x + 260.0_f32.min(w - 110.0) + 8.0, cy + 1.0, 36.0, Act::Connect);
+                    cy += 38.0 + 14.0;
+                    if !v.addr_err.is_empty() {
+                        cy += c.note(v.addr_err, "", Tone::Warn, x, cy, w, 13.0) + 14.0;
+                    }
+                }
+                cy - 14.0 - y
+            });
+        }
+    }
+    y + 40.0 - y0
+}
+
+fn away_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
+    let s = v.s;
+    let on = b(s, "awayOn");
+    let router = sv(s, "routerState").to_string();
+    let mut y = y0 + page_head(c, "A PC in another home", "Link with a PC at a friend's place over the internet. PCs at home don't need any of this.", x, y0, w);
+    c.toggle(
+        "Link with a PC in another home",
+        on,
+        x,
+        y,
+        Act::Away(!on),
+        Some(("away", "While this is on, a PC outside your home can reach this one, but only to pair with a code or to connect if already paired. Sound over the internet is always locked. Turning it off closes the way in at once.")),
+    );
+    y += 24.0 + 18.0;
+    let home_on = b(s, "homeOn");
+    let one = |c: &mut Ctx, y: f32, icon: &'static str, tone: Tone, text: &str| -> f32 {
+        let t = text.to_string();
+        c.card(x, y, w, &mut |c, x, y, w| c.note(&t, icon, tone, x, y, w, 14.0)) + 18.0
+    };
+    if !on {
+        y += one(c, y, "home", Tone::Plain, "Off. Nothing outside your home can reach this PC.");
+        return y + 22.0 - y0;
+    }
+    match router.as_str() {
+        "checking" => y += one(c, y, "router", Tone::Plain, "Asking your router to open one way in for Lantern Link..."),
+        "open" => {
+            let addr = sv(s, "publicAddress").to_string();
+            let shown = v.show_address;
+            let copied = v.copied == Some("address");
+            y += c.card(x, y, w, &mut |c, x, y, w| {
+                let mut cy = y;
+                cy += c.note("Your router opened one way in for Lantern Link. It closes when you turn this off.", "router", Tone::Ok, x, cy, w, 14.0) + 12.0;
+                c.line("Your home's internet address", x, cy, w, 20.0, 13.0, Weight::Regular, DIM, Align::Left);
+                cy += 20.0 + 12.0;
+                let (t, size, color) = if shown { (addr.as_str(), 26.0, ACCENT) } else { ("Hidden", 20.0, DIM) };
+                let aw = c.width(t, size, Weight::Bold);
+                c.line(t, x, cy, aw + 4.0, 36.0, size, if shown { Weight::Bold } else { Weight::SemiBold }, color, Align::Left);
+                let mut bx = x + aw + 14.0;
+                bx += c.pill(if shown { "Hide" } else { "Show" }, if shown { "eye-off" } else { "eye" }, false, bx, cy, 36.0, Act::ToggleAddress) + 10.0;
+                c.pill(if copied { "Copied" } else { "Copy" }, if copied { "ok" } else { "copy" }, false, bx, cy, 36.0, Act::CopyAddress);
+                cy += 36.0 + 12.0;
+                cy += c.note("Send it only to people you trust. They type it into Lantern Link on their PC. Their screen then shows a code, and this PC asks you to type it.", "", Tone::Plain, x, cy, w, 13.0);
+                cy - y
+            }) + 18.0;
+        }
+        "refused" => {
+            y += c.card(x, y, w, &mut |c, x, y, w| {
+                let mut cy = y;
+                cy += c.note("Your router didn't open the way in, so PCs in other homes can't reach this one yet.", "router", Tone::Warn, x, cy, w, 14.0) + 10.0;
+                cy += c.note("To fix it, turn on UPnP in your router's settings, or let port 47800 (UDP) through to this PC by hand. Only one of the two PCs needs to be reachable, so if the other home's router opens the way in, you can connect to them below.", "", Tone::Plain, x, cy, w, 13.0);
+                if home_on {
+                    cy += 10.0 + c.note("Linking with your PCs at home still works.", "", Tone::Plain, x, cy + 10.0, w, 13.0);
+                }
+                cy - y
+            }) + 18.0;
+        }
+        "shared" => {
+            y += c.card(x, y, w, &mut |c, x, y, w| {
+                let mut cy = y;
+                cy += c.note("Your internet provider shares one address between many homes.", "away", Tone::Warn, x, cy, w, 14.0) + 10.0;
+                let more = format!(
+                    "That means PCs in other homes can't reach this one, and no router setting can change it. Ask the other home to turn this on and send you their address, then connect to them below.{}",
+                    if home_on { " Linking with your PCs at home still works." } else { "" }
+                );
+                cy += c.note(&more, "", Tone::Plain, x, cy, w, 13.0);
+                cy - y
+            }) + 18.0;
+        }
+        _ => {}
+    }
+    if router != "checking" {
+        y += c.card(x, y, w, &mut |c, x, y, w| {
+            let mut cy = y;
+            c.line("Connect to a PC in another home", x, cy, w, 22.0, 15.0, Weight::Bold, TEXT, Align::Left);
+            cy += 22.0 + 10.0;
+            cy += c.note("Ask them for their home's internet address and type it here. This PC then shows a code for them to type.", "", Tone::Plain, x, cy, w, 13.0) + 10.0;
+            let fw = 240.0_f32.min(w - 110.0);
+            c.field(Field::Theirs, x, cy, fw, 38.0);
+            c.pill("Connect", "", false, x + fw + 8.0, cy + 1.0, 36.0, Act::ConnectTheirs);
+            cy += 38.0;
+            if !v.away_err.is_empty() {
+                cy += 10.0 + c.note(v.away_err, "", Tone::Warn, x, cy + 10.0, w, 13.0);
+            }
+            cy - y
+        }) + 18.0;
+    }
+    y + 22.0 - y0
+}
+
+fn settings_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
+    let s = v.s;
+    let mut y = y0 + page_head(c, "Settings", "", x, y0, w);
+    y += c.card(x, y, w, &mut |c, x, y, w| {
+        let mut cy = y;
+        c.line("This PC's name", x, cy, w, 22.0, 15.0, Weight::Bold, TEXT, Align::Left);
+        cy += 22.0 + 10.0;
+        c.field(Field::SettingsName, x, cy, 300.0_f32.min(w), 38.0);
+        cy += 38.0 + 10.0;
+        cy += c.note("Your other PCs see this name. Your computer's own name is never sent. Leave it empty for \"Lantern PC\".", "", Tone::Plain, x, cy, w, 13.0);
+        cy - y
+    }) + 18.0;
+    y += c.card(x, y, w, &mut |c, x, y, w| {
+        let mut cy = y;
+        c.line("Starting and closing", x, cy, w, 22.0, 15.0, Weight::Bold, TEXT, Align::Left);
+        cy += 22.0 + 12.0;
+        c.toggle("Start with Windows", b(s, "startAtLogin"), x, cy, Act::Login(!b(s, "startAtLogin")), None);
+        cy += 24.0 + 12.0;
+        let trouble = sv(s, "loginTrouble");
+        if !trouble.is_empty() {
+            cy += c.note(trouble, "warn", Tone::Warn, x, cy, w, 13.0) + 12.0;
+        }
+        cy += c.note("It starts minimized. Closing the window quits Lantern Link and stops all sound; minimizing keeps it running.", "", Tone::Plain, x, cy, w, 13.0);
+        cy - y
+    }) + 18.0;
+    let copied = v.copied == Some("report");
+    y += c.card(x, y, w, &mut |c, x, y, w| {
+        let mut cy = y;
+        c.line("Help", x, cy, w, 22.0, 15.0, Weight::Bold, TEXT, Align::Left);
+        cy += 22.0 + 10.0;
+        let rw = c.pill("Report a problem", "bug", false, x, cy, 36.0, Act::Report);
+        c.info("report", "Makes a short report you can read, then copy into a message or a bug report. It holds the app version, your system's name (like Windows), your settings and how many packets were sent or turned away, never addresses, keys, codes or PC names.", x + rw + 10.0, cy + 9.0);
+        cy += 36.0;
+        if v.show_report {
+            cy += 10.0;
+            let was = c.draw;
+            c.draw = false;
+            let th = c.text(v.report, x + 12.0, cy + 10.0, w - 24.0, 12.0, Weight::Regular, TEXT);
+            c.draw = was;
+            if c.draw {
+                c.c.round(RectF::new(x, cy, w, th + 20.0), 10.0, WELL, BORDER, 1.0);
+            }
+            c.text(v.report, x + 12.0, cy + 10.0, w - 24.0, 12.0, Weight::Regular, TEXT);
+            cy += th + 20.0 + 10.0;
+            c.pill(if copied { "Copied" } else { "Copy the report" }, if copied { "ok" } else { "copy" }, false, x, cy, 36.0, Act::CopyReport);
+            cy += 36.0;
+        }
+        cy - y
+    }) + 18.0;
+    let credits = format!(
+        "Lantern Link {} for Windows · free and open source (GPL-3.0-or-later) · made for Lantern Audio and works on its own. Not made by or linked to Beacn. Font: Manrope (SIL Open Font License). Solar icons by 480 Design, CC BY 4.0.",
+        sv(s, "version")
+    );
+    y += c.text(&credits, x, y, w, 12.0, Weight::Regular, DIM);
+    y + 40.0 - y0
+}
+
+struct EditBox {
+    hwnd: HWND,
+    /// Where it was last put, in screen pixels (None: hidden).
+    at: Option<(i32, i32, i32, i32)>,
+}
+
+struct App {
+    engine: Engine,
+    fonts: Fonts,
+    logo: Option<Picture>,
+    icons: HashMap<String, Icon>,
+    hwnd: HWND,
+    k: f32,
+    snap: Value,
+    levels: Value,
+    page: Page,
+    scroll: f32,
+    content_h: f32,
+    hits: Vec<(RectF, Act)>,
+    down: Option<RectF>,
+    mouse: (f32, f32),
+    tracking: bool,
+    pinned: Option<String>,
+    confirm: Option<String>,
+    show_address: bool,
+    show_report: bool,
+    report: String,
+    report_at: Instant,
+    copied: Option<(&'static str, Instant)>,
+    addr_err: String,
+    away_err: String,
+    last_pair: String,
+    last_tries: i64,
+    /// The text box that had the typing when it was hidden for a moment.
+    refocus: Option<Field>,
+    edits: Vec<EditBox>,
+    edit_font: H,
+    code_font: H,
+    edit_brush: H,
+    /// Set while the app changes a box's text itself.
+    quiet: bool,
+    name_edited: [bool; 2],
+    ticks: u64,
+}
+
+impl App {
+    fn call(&self, cmd: &str, args: Value) -> Value {
+        let args = args.as_array().cloned().unwrap_or_default();
+        self.engine.call(cmd, &args)
+    }
+
+    fn refresh(&mut self) {
+        self.snap = self.engine.snapshot();
+    }
+
+    fn invalidate(&self) {
+        // SAFETY: our own window.
+        unsafe { InvalidateRect(self.hwnd, null(), 0) };
+    }
+
+    fn edit(&self, f: Field) -> HWND {
+        self.edits[f as usize].hwnd
+    }
+
+    fn get_text(&self, f: Field) -> String {
+        let h = self.edit(f);
+        // SAFETY: our own text box, read into a buffer of its length.
+        unsafe {
+            let n = GetWindowTextLengthW(h);
+            let mut buf = vec![0u16; n as usize + 1];
+            let got = GetWindowTextW(h, buf.as_mut_ptr(), n + 1);
+            String::from_utf16_lossy(&buf[..got.max(0) as usize])
+        }
+    }
+
+    fn set_text(&mut self, f: Field, t: &str) {
+        if self.get_text(f) == t {
+            return;
+        }
+        self.quiet = true;
+        let w = wide(t);
+        // SAFETY: our own text box.
+        unsafe { SetWindowTextW(self.edit(f), w.as_ptr()) };
+        self.quiet = false;
+    }
+
+    fn focus(&self, f: Field) {
+        // SAFETY: our own text box.
+        unsafe {
+            SetFocus(self.edit(f));
+            SendMessageW(self.edit(f), EM_SETSEL, 0, -1);
+        }
+    }
+
+    fn focused_field(&self) -> Option<Field> {
+        // SAFETY: plain question.
+        let f = unsafe { GetFocus() };
+        FIELDS.iter().copied().find(|x| self.edit(*x) == f && !f.is_null())
+    }
+
+    /// Save a name the person typed (like the Linux window, only a name
+    /// that was typed is saved, with line breaks turned into spaces).
+    fn commit_name(&mut self, f: Field) {
+        let i = if f == Field::WelcomeName { 0 } else { 1 };
+        if !self.name_edited[i] {
+            return;
+        }
+        let t: String = self
+            .get_text(f)
+            .chars()
+            .map(|c| if c.is_control() || c == '\u{2028}' || c == '\u{2029}' { ' ' } else { c })
+            .collect();
+        let n = self.call("rename", json!([t]));
+        self.name_edited[i] = false;
+        self.refresh();
+        self.set_text(f, n.as_str().unwrap_or(""));
+    }
+
+    fn go(&mut self, p: Page) {
+        if p == self.page {
+            return;
+        }
+        self.refocus = None;
+        // Leaving a page tidies it, as the Linux window does.
+        match self.page {
+            Page::Add => {
+                let st = sv(&self.snap, "pairState");
+                if st == "done" || st == "failed" {
+                    self.call("cancelPair", json!([]));
+                }
+                self.set_text(Field::Address, "");
+                self.addr_err.clear();
+            }
+            Page::Away => {
+                self.show_address = false;
+                self.away_err.clear();
+                self.set_text(Field::Theirs, "");
+            }
+            Page::Settings => self.show_report = false,
+            Page::Pcs => {}
+        }
+        self.confirm = None;
+        self.pinned = None;
+        self.page = p;
+        self.scroll = 0.0;
+        // SAFETY: our own window; focus leaves any text box on the old page.
+        unsafe { SetFocus(self.hwnd) };
+    }
+
+    /// "Start with Windows" is an entry under the user's own Run key,
+    /// written once the welcome page is done and kept pointing at this
+    /// copy of the program. If it can't be written, the switch goes off
+    /// and the reason shows.
+    fn sync_login(&mut self) {
+        let want = b(&self.snap, "startAtLogin") && !b(&self.snap, "firstRun");
+        let key = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+        let name = wide("Lantern Link");
+        if want {
+            let Ok(exe) = std::env::current_exe() else { return };
+            let value = wide(&format!("\"{}\" --minimized", exe.display()));
+            // SAFETY: the user's own Run key, a plain text value.
+            let r = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, value.as_ptr().cast(), (value.len() * 2) as u32) };
+            if r != 0 {
+                self.call("set", json!(["startAtLogin", false]));
+                self.engine.set_login_trouble("Windows didn't let Lantern Link add itself to the programs that start with Windows, so it won't start by itself.");
+            } else {
+                self.engine.set_login_trouble("");
+            }
+        } else {
+            // SAFETY: as above; a missing value is fine.
+            unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) };
+        }
+        self.refresh();
+    }
+
+    fn copy(&self, text: &str) -> bool {
+        let w = wide(text);
+        // SAFETY: the clipboard's documented use: a moveable block handed
+        // over to the clipboard, which then owns it.
+        unsafe {
+            if OpenClipboard(self.hwnd) == 0 {
+                return false;
+            }
+            EmptyClipboard();
+            let mem = GlobalAlloc(2, w.len() * 2);
+            let mut ok = false;
+            if !mem.is_null() {
+                let p = GlobalLock(mem) as *mut u16;
+                if !p.is_null() {
+                    std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
+                    GlobalUnlock(mem);
+                    ok = !SetClipboardData(13, mem).is_null();
+                }
+                if !ok {
+                    GlobalFree(mem);
+                }
+            }
+            CloseClipboard();
+            ok
+        }
+    }
+
+    /// A Windows list to pick from, under the box at `r`. Returns the
+    /// position picked.
+    fn menu(&self, r: RectF, items: &[(String, bool, bool)]) -> Option<usize> {
+        // SAFETY: a menu made, shown and freed here.
+        unsafe {
+            let m = CreatePopupMenu();
+            for (i, (label, checked, enabled)) in items.iter().enumerate() {
+                let w = wide(label);
+                let flags = MF_STRING | if *checked { MF_CHECKED } else { 0 } | if *enabled { 0 } else { MF_GRAYED };
+                AppendMenuW(m, flags, i + 1, w.as_ptr());
+            }
+            let mut pt = POINT { x: (r.x * self.k) as i32, y: (r.bottom() * self.k) as i32 + 2 };
+            ClientToScreen(self.hwnd, &mut pt);
+            let got = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, self.hwnd, null());
+            DestroyMenu(m);
+            (got > 0).then(|| got as usize - 1)
+        }
+    }
+
+    fn peer(&self, id: &str) -> Value {
+        self.snap["peers"]
+            .as_array()
+            .and_then(|a| a.iter().find(|p| sv(p, "id") == id).cloned())
+            .unwrap_or(Value::Null)
+    }
+
+    fn act(&mut self, a: Act, r: RectF) {
+        if !matches!(a, Act::Info(_)) {
+            self.pinned = None;
+        }
+        if !matches!(a, Act::Focus(_)) {
+            // SAFETY: our own window; a click elsewhere leaves the text box
+            // (which saves a name being typed).
+            unsafe { SetFocus(self.hwnd) };
+        }
+        match a {
+            Act::Nav(p) => self.go(p),
+            Act::Home(on) => {
+                self.call("setHome", json!([on]));
+            }
+            Act::Lock(on) => {
+                self.call("setLock", json!([on]));
+            }
+            Act::Away(on) => {
+                self.call("setAway", json!([on]));
+                self.show_address = false;
+                self.away_err.clear();
+            }
+            Act::Login(on) => {
+                self.call("set", json!(["startAtLogin", on]));
+                self.refresh();
+                self.sync_login();
+            }
+            Act::Rename => {
+                self.go(Page::Settings);
+                self.refresh();
+                self.paint_now();
+                self.focus(Field::SettingsName);
+            }
+            Act::AddPc => self.go(Page::Add),
+            Act::Mode(id, k) => {
+                self.call("setMode", json!([id, k]));
+            }
+            Act::Source(id, k) => {
+                self.call("setSource", json!([id, k]));
+            }
+            Act::Mic(id) => {
+                let cur = self.peer(&id)["mic"].as_u64().unwrap_or(0) as usize;
+                let items: Vec<_> = self.snap["mics"]
+                    .as_array()
+                    .map(|a| a.iter().enumerate().map(|(i, m)| (m.as_str().unwrap_or("").to_string(), i == cur, true)).collect())
+                    .unwrap_or_default();
+                let items = if items.is_empty() { vec![("No microphones found".to_string(), false, false)] } else { items };
+                if let Some(i) = self.menu(r, &items) {
+                    self.call("setMic", json!([id, i]));
+                }
+            }
+            Act::Output(id) => {
+                let cur = self.peer(&id)["output"].as_u64().unwrap_or(0) as usize;
+                let items: Vec<_> = self.snap["outputs"]
+                    .as_array()
+                    .map(|a| a.iter().enumerate().map(|(i, m)| (m.as_str().unwrap_or("").to_string(), i == cur, true)).collect())
+                    .unwrap_or_default();
+                if let Some(i) = self.menu(r, &items) {
+                    self.call("setOutput", json!([id, i]));
+                }
+            }
+            Act::App(id) => {
+                let cur = sv(&self.peer(&id), "app").to_string();
+                let apps: Vec<String> = self.snap["apps"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                    .unwrap_or_default();
+                let mut items: Vec<_> = apps.iter().map(|a| (app_label(a), *a == cur, true)).collect();
+                if items.is_empty() {
+                    items.push(("No apps are playing sound right now. Start the app, then try again.".into(), false, false));
+                }
+                if let Some(i) = self.menu(r, &items)
+                    && let Some(app) = apps.get(i) {
+                        self.call("setApp", json!([id, app]));
+                    }
+            }
+            Act::Pause(id, on) => {
+                self.call("setPaused", json!([id, on]));
+            }
+            Act::Remove(id) => self.confirm = Some(id),
+            Act::RemoveYes(id) => {
+                self.confirm = None;
+                self.call("remove", json!([id]));
+            }
+            Act::Keep => self.confirm = None,
+            Act::Info(name) => {
+                self.pinned = if self.pinned.as_deref() == Some(name.as_str()) { None } else { Some(name) };
+            }
+            Act::Pair(id) => {
+                self.call("startPair", json!([id]));
+            }
+            Act::Connect => {
+                let t = self.get_text(Field::Address);
+                let err = self.call("connectTo", json!([t, false]));
+                self.addr_err = err.as_str().unwrap_or("").to_string();
+                if self.addr_err.is_empty() {
+                    self.set_text(Field::Address, "");
+                }
+            }
+            Act::Cancel => {
+                self.call("cancelPair", json!([]));
+            }
+            Act::Submit => {
+                let code = self.get_text(Field::Code);
+                if code.is_empty() {
+                    return;
+                }
+                let ok = self.call("submitCode", json!([code])).as_bool().unwrap_or(false);
+                if !ok && code.len() == 6 {
+                    self.set_text(Field::Code, "");
+                }
+            }
+            Act::Next(done) => {
+                self.call("cancelPair", json!([]));
+                if done {
+                    self.go(Page::Pcs);
+                }
+            }
+            Act::ToggleAddress => self.show_address = !self.show_address,
+            Act::CopyAddress => {
+                if self.copy(sv(&self.snap, "publicAddress")) {
+                    self.copied = Some(("address", Instant::now()));
+                }
+            }
+            Act::CopyReport => {
+                self.report = self.call("reportText", json!([])).as_str().unwrap_or("").to_string();
+                if self.copy(&self.report.clone()) {
+                    self.copied = Some(("report", Instant::now()));
+                }
+            }
+            Act::ConnectTheirs => {
+                let t = self.get_text(Field::Theirs);
+                let err = self.call("connectTo", json!([t, true]));
+                self.away_err = err.as_str().unwrap_or("").to_string();
+                if self.away_err.is_empty() {
+                    self.set_text(Field::Theirs, "");
+                    self.go(Page::Add);
+                }
+            }
+            Act::GetStarted => {
+                self.commit_name(Field::WelcomeName);
+                self.call("set", json!(["firstRun", false]));
+                self.refresh();
+                self.sync_login();
+                let p = if sv(&self.snap, "pairState") == "code" { Page::Add } else { Page::Pcs };
+                self.page = Page::Settings; // so go() below always moves
+                self.go(p);
+            }
+            Act::Report => {
+                self.show_report = !self.show_report;
+                self.report = self.call("reportText", json!([])).as_str().unwrap_or("").to_string();
+                self.report_at = Instant::now();
+            }
+            Act::Focus(f) => self.focus(f),
+        }
+        self.refresh();
+        self.invalidate();
+    }
+
+    fn paint_now(&mut self) {
+        // SAFETY: our own window: draw at once (used before moving focus
+        // to a text box that only exists once its page is drawn).
+        unsafe {
+            let dc = GetDC(self.hwnd);
+            self.paint(dc);
+            ReleaseDC(self.hwnd, dc);
+        }
+    }
+
+    fn paint(&mut self, hdc: H) {
+        let mut rc = RECT::default();
+        // SAFETY: our own window; a back buffer made and freed here, so the
+        // window never flickers.
+        unsafe {
+            GetClientRect(self.hwnd, &mut rc);
+            let (pw, ph) = (rc.right.max(1), rc.bottom.max(1));
+            let mem = CreateCompatibleDC(hdc);
+            let bmp = CreateCompatibleBitmap(hdc, pw, ph);
+            let old = SelectObject(mem, bmp);
+            let k = self.k;
+            let (w, h) = (pw as f32 / k, ph as f32 / k);
+            let mut hits = Vec::new();
+            let mut fields = Vec::new();
+            if let Some(c) = Canvas::on_hdc(mem, &self.fonts) {
+                c.scale(k);
+                c.gradient(RectF::new(0.0, 0.0, w, h), BG, BG2);
+                let first = b(&self.snap, "firstRun");
+                let left = if first { 0.0 } else { RAIL_W };
+                let clip = RectF::new(left, 0.0, w - left, h);
+                let mut ctx = Ctx {
+                    c: &c,
+                    draw: true,
+                    icons: &self.icons,
+                    mouse: self.mouse,
+                    clip,
+                    focused: self.focused_field(),
+                    pinned: self.pinned.as_deref(),
+                    hits: Vec::new(),
+                    fields: Vec::new(),
+                    bubble: None,
+                };
+                let report = self.report.clone();
+                let view = View {
+                    s: &self.snap,
+                    levels: &self.levels,
+                    confirm: self.confirm.as_deref(),
+                    show_address: self.show_address,
+                    show_report: self.show_report,
+                    report: &report,
+                    copied: self.copied.map(|(k, _)| k),
+                    addr_err: &self.addr_err,
+                    away_err: &self.away_err,
+                };
+                c.clip(Some(clip));
+                let top = -self.scroll;
+                let content = if first {
+                    welcome(&mut ctx, &view, self.logo.as_ref(), 0.0, top, w)
+                } else {
+                    let x = left + 32.0;
+                    let cw = (w - left - 64.0).min(900.0);
+                    let y = top + 28.0;
+                    let h = match self.page {
+                        Page::Pcs => pcs_page(&mut ctx, &view, x, y, cw),
+                        Page::Add => add_page(&mut ctx, &view, x, y, cw),
+                        Page::Away => away_page(&mut ctx, &view, x, y, cw),
+                        Page::Settings => settings_page(&mut ctx, &view, x, y, cw),
+                    };
+                    h + 28.0
+                };
+                c.clip(None);
+                // A thin bar shows where the page is when it's taller than
+                // the window.
+                if content > h {
+                    let bh = (h * h / content).max(30.0);
+                    let by = (self.scroll / (content - h)) * (h - bh);
+                    c.round(RectF::new(w - 6.0, by + 2.0, 4.0, bh - 4.0), 2.0, 0x40ffffff, 0, 0.0);
+                }
+                if !first {
+                    c.fill_rect(RectF::new(0.0, 0.0, RAIL_W, h), RAIL);
+                    c.fill_rect(RectF::new(RAIL_W - 1.0, 0.0, 1.0, h), 0x18ffffff);
+                    if let Some(p) = &self.logo {
+                        c.picture(p, RectF::new((RAIL_W - 36.0) / 2.0, 12.0, 36.0, 36.0));
+                    }
+                    ctx.clip = RectF::new(0.0, 0.0, w, h);
+                    let nav = [("pcs", "Your PCs", Page::Pcs), ("add", "Add a PC", Page::Add), ("away", "A PC in another home", Page::Away), ("gear", "Settings", Page::Settings)];
+                    for (i, (icon, label, p)) in nav.into_iter().enumerate() {
+                        let r = RectF::new(10.0, 64.0 + i as f32 * 66.0, 56.0, 56.0);
+                        let on = self.page == p;
+                        let fill = if on { 0x243fe0ff } else if ctx.hover(r) { 0x0feef0ff } else { 0 };
+                        if fill != 0 {
+                            c.round(r, 18.0, fill, 0, 0.0);
+                        }
+                        if on {
+                            c.round(RectF::new(0.0, r.y + 15.0, 3.0, 26.0), 1.5, ACCENT, 0, 0.0);
+                        }
+                        ctx.icon(icon, r.x + 14.0, r.y + 14.0, 28.0, if on { ACCENT } else { DIM });
+                        ctx.hit(r, Act::Nav(p));
+                        if ctx.hover(r) {
+                            ctx.bubble = Some((r, label.to_string()));
+                        }
+                    }
+                }
+                // The open (?) explanation, or a page's name by the rail.
+                if let Some((r, text)) = ctx.bubble.take() {
+                    let bw = 320.0_f32.min(w - 24.0);
+                    let th = c.measure_wrapped(&text, bw - 24.0, 13.0, Weight::Regular);
+                    let (mut bx, mut by) = if r.x < RAIL_W && !first { (r.right() + 8.0, r.y + 14.0) } else { (r.x - 12.0, r.bottom() + 8.0) };
+                    let one = c.measure(&text, 13.0, Weight::Regular) + 24.0;
+                    let bw = bw.min(one + 2.0);
+                    bx = bx.min(w - bw - 8.0).max(8.0);
+                    if by + th + 20.0 > h - 8.0 {
+                        by = r.y - th - 28.0;
+                    }
+                    let br = RectF::new(bx, by, bw, th + 20.0);
+                    c.round(br, 10.0, 0xf2161b3a, BORDER, 1.0);
+                    c.text(&text, RectF::new(bx + 12.0, by + 10.0, bw - 24.0, 0.0), 13.0, Weight::Regular, TEXT, Align::Left, true);
+                }
+                hits = std::mem::take(&mut ctx.hits);
+                fields = std::mem::take(&mut ctx.fields);
+                self.content_h = content;
+            }
+            BitBlt(hdc, 0, 0, pw, ph, mem, 0, 0, SRCCOPY);
+            SelectObject(mem, old);
+            DeleteObject(bmp);
+            DeleteDC(mem);
+            self.hits = hits;
+            self.place_edits(&fields, h);
+        }
+    }
+
+    /// Put Windows' text boxes where this frame drew their places, and
+    /// hide the ones not on the page (or partly scrolled out of view).
+    fn place_edits(&mut self, fields: &[(Field, RectF)], h: f32) {
+        let first = b(&self.snap, "firstRun");
+        let left = if first { 0.0 } else { RAIL_W };
+        for f in FIELDS {
+            let want = fields.iter().find(|(x, _)| *x == f).map(|(_, r)| *r).filter(|r| r.y >= 0.0 && r.bottom() <= h && r.x >= left);
+            let at = want.map(|r| {
+                let k = self.k;
+                ((r.x * k).round() as i32, (r.y * k).round() as i32, (r.w * k).round() as i32, (r.h * k).round() as i32)
+            });
+            let (hwnd, was) = (self.edits[f as usize].hwnd, self.edits[f as usize].at);
+            if was == at {
+                continue;
+            }
+            // SAFETY: our own text boxes.
+            unsafe {
+                match at {
+                    Some((x, y, w, hh)) => {
+                        SetWindowPos(hwnd, null_mut(), x, y, w, hh, SWP_NOZORDER | SWP_NOACTIVATE);
+                        if was.is_none() {
+                            ShowWindow(hwnd, SW_SHOWNA);
+                            // A box hidden for a moment while typed in
+                            // (the page redrawn as it changed) gets the
+                            // typing back.
+                            if self.refocus == Some(f) {
+                                SetFocus(hwnd);
+                                self.refocus = None;
+                            }
+                        }
+                    }
+                    None => {
+                        if GetFocus() == hwnd {
+                            SetFocus(self.hwnd);
+                            self.refocus = Some(f);
+                        }
+                        ShowWindow(hwnd, SW_HIDE);
+                    }
+                }
+            }
+            self.edits[f as usize].at = at;
+        }
+    }
+
+    fn make_fonts(&mut self) {
+        // SAFETY: fonts made here and freed when replaced.
+        unsafe {
+            for f in [self.edit_font, self.code_font] {
+                if !f.is_null() {
+                    DeleteObject(f);
+                }
+            }
+            let face = wide("Manrope");
+            self.edit_font = CreateFontW(-(14.0 * self.k).round() as i32, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+            self.code_font = CreateFontW(-(26.0 * self.k).round() as i32, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+            for f in FIELDS {
+                let font = if f == Field::Code { self.code_font } else { self.edit_font };
+                SendMessageW(self.edit(f), WM_SETFONT, font as usize, 1);
+            }
+        }
+        for e in &mut self.edits {
+            e.at = None;
+        }
+    }
+
+    fn tick(&mut self) {
+        self.ticks += 1;
+        self.levels = self.engine.levels();
+        if self.ticks.is_multiple_of(2) {
+            self.refresh();
+            let st = sv(&self.snap, "pairState").to_string();
+            let tries = self.snap["triesLeft"].as_i64().unwrap_or(3);
+            // Another PC asked to pair: show where to type its code, and
+            // ask for attention.
+            if st == "code" && self.last_pair != "code" {
+                if !b(&self.snap, "firstRun") {
+                    self.go(Page::Add);
+                }
+                self.set_text(Field::Code, "");
+                // SAFETY: our own window.
+                unsafe {
+                    if IsIconic(self.hwnd) != 0 {
+                        ShowWindow(self.hwnd, SW_RESTORE);
+                    }
+                    FlashWindow(self.hwnd, 1);
+                }
+                self.paint_now();
+                self.focus(Field::Code);
+            }
+            // A try was used up: the box empties for the next one.
+            if st == "code" && tries < self.last_tries {
+                self.set_text(Field::Code, "");
+                if self.page == Page::Add {
+                    self.focus(Field::Code);
+                }
+            }
+            self.last_pair = st;
+            self.last_tries = tries;
+            // Names shown in the boxes follow the saved one, but never
+            // while being typed in.
+            let name = sv(&self.snap, "name").to_string();
+            for (i, f) in [Field::WelcomeName, Field::SettingsName].into_iter().enumerate() {
+                if !self.name_edited[i] && self.focused_field() != Some(f) {
+                    self.set_text(f, &name);
+                }
+            }
+            if self.show_report && self.report_at.elapsed() > Duration::from_secs(1) {
+                self.report = self.call("reportText", json!([])).as_str().unwrap_or("").to_string();
+                self.report_at = Instant::now();
+            }
+            if self.copied.is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(2)) {
+                self.copied = None;
+            }
+        }
+        // SAFETY: plain questions about our own window.
+        let shown = unsafe { IsWindowVisible(self.hwnd) != 0 && IsIconic(self.hwnd) == 0 };
+        if shown {
+            self.invalidate();
+        }
+    }
+
+    fn clamp_scroll(&mut self) {
+        let mut rc = RECT::default();
+        // SAFETY: our own window.
+        unsafe { GetClientRect(self.hwnd, &mut rc) };
+        let h = rc.bottom as f32 / self.k;
+        self.scroll = self.scroll.min((self.content_h - h).max(0.0)).max(0.0);
+    }
+}
+
+/// Text boxes pass Enter to the window (Connect, Pair), and don't beep.
+unsafe extern "system" fn edit_proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
+    // SAFETY: the old procedure was kept in the box's user data.
+    unsafe {
+        let old: WNDPROC = std::mem::transmute(GetWindowLongPtrW(h, GWLP_USERDATA));
+        if m == WM_KEYDOWN && w == VK_RETURN {
+            PostMessageW(GetParent(h), WM_APP_ENTER, GetDlgCtrlID(h) as usize, 0);
+            return 0;
+        }
+        if m == WM_CHAR && (w == 13 || w == 10) {
+            return 0;
+        }
+        CallWindowProcW(old, h, m, w, l)
+    }
+}
+
+unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> isize {
+    // SAFETY: the App lives in the window's user data from WM_CREATE until
+    // WM_DESTROY; messages come on this one thread.
+    unsafe {
+        let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut App;
+        if p.is_null() {
+            return DefWindowProcW(hwnd, m, w, l);
+        }
+        let app = &mut *p;
+        match m {
+            WM_PAINT => {
+                let mut ps: PAINTSTRUCT = std::mem::zeroed();
+                let dc = BeginPaint(hwnd, &mut ps);
+                app.paint(dc);
+                EndPaint(hwnd, &ps);
+                0
+            }
+            WM_ERASEBKGND => 1,
+            WM_SIZE => {
+                app.clamp_scroll();
+                app.invalidate();
+                0
+            }
+            WM_TIMER => {
+                app.tick();
+                0
+            }
+            WM_GETMINMAXINFO => {
+                let mm = &mut *(l as *mut MINMAXINFO);
+                mm.min_track = POINT { x: (640.0 * app.k) as i32, y: (480.0 * app.k) as i32 };
+                0
+            }
+            WM_DPICHANGED => {
+                app.k = lo(w) as f32 / 96.0;
+                let r = &*(l as *const RECT);
+                SetWindowPos(hwnd, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                app.make_fonts();
+                app.invalidate();
+                0
+            }
+            WM_MOUSEMOVE => {
+                let (x, y) = mouse_xy(l);
+                app.mouse = (x / app.k, y / app.k);
+                if !app.tracking {
+                    let mut t = TRACKMOUSEEVENT { size: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, flags: 2, hwnd, hover_time: 0 };
+                    TrackMouseEvent(&mut t);
+                    app.tracking = true;
+                }
+                app.invalidate();
+                0
+            }
+            WM_MOUSELEAVE => {
+                app.tracking = false;
+                app.mouse = (-1.0, -1.0);
+                app.invalidate();
+                0
+            }
+            WM_LBUTTONDOWN => {
+                let (x, y) = mouse_xy(l);
+                let (x, y) = (x / app.k, y / app.k);
+                app.down = app.hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(r, _)| *r);
+                if app.down.is_none() {
+                    app.pinned = None;
+                    SetFocus(hwnd);
+                    app.invalidate();
+                }
+                0
+            }
+            WM_LBUTTONUP => {
+                let (x, y) = mouse_xy(l);
+                let (x, y) = (x / app.k, y / app.k);
+                let hit = app.hits.iter().rev().find(|(r, _)| r.contains(x, y)).cloned();
+                if let (Some((r, a)), Some(d)) = (hit, app.down.take())
+                    && r == d {
+                        app.act(a, r);
+                    }
+                0
+            }
+            WM_MOUSEWHEEL => {
+                let delta = hi(w) as i16 as f32 / 120.0;
+                app.scroll -= delta * 60.0;
+                app.clamp_scroll();
+                app.invalidate();
+                0
+            }
+            WM_SETCURSOR if lo(l as usize) == 1 && w as HWND == hwnd => {
+                let (x, y) = app.mouse;
+                let over = app.hits.iter().any(|(r, _)| r.contains(x, y));
+                SetCursor(LoadCursorW(null_mut(), if over { IDC_HAND } else { IDC_ARROW }));
+                1
+            }
+            WM_CTLCOLOREDIT => {
+                SetTextColor(w as H, colorref(TEXT));
+                SetBkColor(w as H, colorref(FIELD));
+                app.edit_brush as isize
+            }
+            WM_COMMAND => {
+                let id = lo(w) as usize;
+                let code = hi(w);
+                if (100..105).contains(&id) {
+                    let f = FIELDS[id - 100];
+                    match code {
+                        EN_CHANGE if !app.quiet => {
+                            match f {
+                                Field::WelcomeName => app.name_edited[0] = true,
+                                Field::SettingsName => app.name_edited[1] = true,
+                                // All six digits typed: try the code.
+                                Field::Code if app.get_text(f).len() == 6 => app.act(Act::Submit, RectF::default()),
+                                _ => {}
+                            }
+                        }
+                        EN_KILLFOCUS => {
+                            if f == Field::WelcomeName || f == Field::SettingsName {
+                                app.commit_name(f);
+                            }
+                            app.invalidate();
+                        }
+                        EN_SETFOCUS => app.invalidate(),
+                        _ => {}
+                    }
+                }
+                0
+            }
+            WM_APP_ENTER => {
+                let f = FIELDS.get(w.wrapping_sub(100)).copied();
+                match f {
+                    Some(Field::Address) => app.act(Act::Connect, RectF::default()),
+                    Some(Field::Theirs) => app.act(Act::ConnectTheirs, RectF::default()),
+                    Some(Field::Code) => app.act(Act::Submit, RectF::default()),
+                    Some(f @ (Field::WelcomeName | Field::SettingsName)) => {
+                        app.commit_name(f);
+                        SetFocus(hwnd);
+                    }
+                    None => {}
+                }
+                0
+            }
+            WM_CLOSE => {
+                DestroyWindow(hwnd);
+                0
+            }
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                0
+            }
+            _ => DefWindowProcW(hwnd, m, w, l),
+        }
+    }
+}
+
+/// The screen's scale for this window (1.0 at 100%).
+fn window_scale(hwnd: HWND) -> f32 {
+    // SAFETY: GetDpiForWindow is looked up, since Windows before 10 lacks it.
+    unsafe {
+        let user = LoadLibraryW(wide("user32.dll").as_ptr());
+        let f = GetProcAddress(user, c"GetDpiForWindow".as_ptr().cast());
+        let dpi = if f.is_null() {
+            let dc = GetDC(null_mut());
+            let d = GetDeviceCaps(dc, 88);
+            ReleaseDC(null_mut(), dc);
+            d as u32
+        } else {
+            let f: extern "system" fn(HWND) -> u32 = std::mem::transmute(f);
+            f(hwnd)
+        };
+        if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
+    }
+}
+
+fn fail(text: &str) -> i32 {
+    let t = wide(text);
+    let c = wide("Lantern Link");
+    // SAFETY: a plain message box.
+    unsafe { MessageBoxW(null_mut(), t.as_ptr(), c.as_ptr(), 0x10) };
+    1
+}
+
+/// Lantern Link for Windows: one copy at a time, the engine, the window.
+pub fn run() -> i32 {
+    let class = wide(CLASS);
+    // SAFETY: plain Win32 start-up on the main thread.
+    unsafe {
+        // A second copy brings the first one forward and ends.
+        let mutex = CreateMutexW(null(), 0, wide("Local\\LanternLinkForWindows").as_ptr());
+        if !mutex.is_null() && GetLastError() == 183 {
+            let other = FindWindowW(class.as_ptr(), null());
+            if !other.is_null() {
+                let mut r = 0usize;
+                SendMessageTimeoutW(other, 0, 0, 0, 2, 1000, &mut r);
+                ShowWindow(other, SW_RESTORE);
+                SetForegroundWindow(other);
+            }
+            return 0;
+        }
+        if !gdip::startup() {
+            return fail("Lantern Link couldn't start Windows' drawing (GDI+).");
+        }
+        // The edit boxes use Manrope too.
+        let regular: &'static [u8] = include_bytes!("../../../app/qml/LanternLink/fonts/Manrope-Regular.ttf");
+        let bold: &'static [u8] = include_bytes!("../../../app/qml/LanternLink/fonts/Manrope-Bold.ttf");
+        for f in [regular, bold] {
+            let mut n = 0u32;
+            AddFontMemResourceEx(f.as_ptr().cast(), f.len() as u32, null_mut(), &mut n);
+        }
+    }
+
+    let engine = Engine::start(options());
+    let minimized = std::env::args().any(|a| a == "--minimized");
+
+    // SAFETY: as above.
+    unsafe {
+        let inst = GetModuleHandleW(null());
+        let logo = Picture::from_png(include_bytes!("../../../app/qml/LanternLink/images/lantern-link-256.png"));
+        // The icon built into the program (resource 1), else one from the logo.
+        let mut icon = LoadIconW(inst, 1);
+        if icon.is_null() {
+            icon = logo.as_ref().map(|p| p.icon()).unwrap_or(null_mut());
+        }
+        let wc = WNDCLASSEXW {
+            size: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: 0,
+            proc_: wnd_proc,
+            cls_extra: 0,
+            wnd_extra: 0,
+            instance: inst,
+            icon,
+            cursor: LoadCursorW(null_mut(), IDC_ARROW),
+            background: null_mut(),
+            menu_name: null(),
+            class_name: class.as_ptr(),
+            icon_sm: icon,
+        };
+        RegisterClassExW(&wc);
+        let title = wide("Lantern Link");
+        let hwnd = CreateWindowExW(0, class.as_ptr(), title.as_ptr(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 1000, 720, null_mut(), null_mut(), inst, null_mut());
+        if hwnd.is_null() {
+            return fail("Lantern Link couldn't open its window.");
+        }
+        let k = window_scale(hwnd);
+        SetWindowPos(hwnd, null_mut(), 0, 0, (1000.0 * k) as i32, (720.0 * k) as i32, 0x2 | SWP_NOZORDER | SWP_NOACTIVATE);
+        // A dark title bar, in the rail's color where Windows allows it.
+        let dark: i32 = 1;
+        DwmSetWindowAttribute(hwnd, 20, (&dark as *const i32).cast(), 4);
+        DwmSetWindowAttribute(hwnd, 19, (&dark as *const i32).cast(), 4);
+        let caption: u32 = colorref(RAIL);
+        DwmSetWindowAttribute(hwnd, 35, (&caption as *const u32).cast(), 4);
+
+        let edit_class = wide("EDIT");
+        let cues = ["Lantern PC", "Lantern PC", "for example 192.168.0.42", "their address", "6 digits"];
+        let mut edits = Vec::new();
+        for (i, f) in FIELDS.iter().enumerate() {
+            let style = WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL | if *f == Field::Code { ES_NUMBER | ES_CENTER } else { 0 };
+            let e = CreateWindowExW(0, edit_class.as_ptr(), null(), style, 0, 0, 10, 10, hwnd, (100 + i) as H, inst, null_mut());
+            let limit = match f {
+                Field::WelcomeName | Field::SettingsName => 40,
+                Field::Code => 6,
+                _ => 255,
+            };
+            SendMessageW(e, EM_SETLIMITTEXT, limit, 0);
+            let cue = wide(cues[i]);
+            SendMessageW(e, EM_SETCUEBANNER, 0, cue.as_ptr() as isize);
+            let old = SetWindowLongPtrW(e, GWLP_WNDPROC, edit_proc as *const () as usize as isize);
+            SetWindowLongPtrW(e, GWLP_USERDATA, old);
+            edits.push(EditBox { hwnd: e, at: None });
+        }
+
+        let fonts = Fonts::load();
+        let mut app = Box::new(App {
+            snap: engine.snapshot(),
+            levels: json!({}),
+            engine,
+            fonts,
+            logo,
+            icons: icons::all(),
+            hwnd,
+            k,
+            page: Page::Pcs,
+            scroll: 0.0,
+            content_h: 0.0,
+            hits: Vec::new(),
+            down: None,
+            mouse: (-1.0, -1.0),
+            tracking: false,
+            pinned: None,
+            confirm: None,
+            show_address: false,
+            show_report: false,
+            report: String::new(),
+            report_at: Instant::now(),
+            copied: None,
+            addr_err: String::new(),
+            away_err: String::new(),
+            last_pair: "idle".into(),
+            last_tries: 3,
+            refocus: None,
+            edits,
+            edit_font: null_mut(),
+            code_font: null_mut(),
+            edit_brush: CreateSolidBrush(colorref(FIELD)),
+            quiet: false,
+            name_edited: [false; 2],
+            ticks: 0,
+        });
+        app.make_fonts();
+        let name = sv(&app.snap, "name").to_string();
+        app.set_text(Field::WelcomeName, &name);
+        app.set_text(Field::SettingsName, &name);
+        // Keep the login entry pointing at this copy (it may have moved).
+        app.sync_login();
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut *app as *mut App as isize);
+        SetTimer(hwnd, 1, TICK_MS, null());
+        ShowWindow(hwnd, if minimized { SW_SHOWMINNOACTIVE } else { SW_SHOWNORMAL });
+
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        // Dropping the app stops the engine, which closes the router's
+        // opening and Link's port.
+        drop(app);
+        msg.wparam as i32
+    }
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn LoadIconW(inst: H, id: usize) -> H;
+}
+
+/// The engine's settings for this PC: the same as the Linux app's, with
+/// Windows' own sound.
+fn options() -> Options {
+    let dir = config_dir();
+    let key = dir.as_ref().map(|d| d.join("link-key"));
+    Options {
+        bind: format!("0.0.0.0:{LINK_PORT}"),
+        find_at: vec![SocketAddr::from(([255, 255, 255, 255], LINK_PORT))],
+        dir,
+        make_lock: Box::new(move || {
+            let path = key.as_ref().ok_or_else(|| "Lantern Link couldn't find your settings folder.".to_string())?;
+            lantern_lock::key_file::load_or_make(path)
+                .map(|l| Box::new(l) as Box<dyn lantern_link::lock::Lock>)
+                .map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::InvalidData {
+                        "This PC's Link key is damaged, so Lantern Link isn't connecting. Nothing was sent. Fixing it means a new key and pairing your PCs again, so Lantern Link won't do that by itself.".to_string()
+                    } else {
+                        "Lantern Link couldn't read or save this PC's key in your settings folder, so it isn't connecting. Nothing was sent. Check that your drive has free space.".to_string()
+                    }
+                })
+        }),
+        sound: SoundSystem::windows(),
+        router: RouterLook::Home,
+        router_port: LINK_PORT,
+        plat: "windows",
+    }
+}

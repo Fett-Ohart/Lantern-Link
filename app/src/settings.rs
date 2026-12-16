@@ -27,8 +27,16 @@ pub const NAME_MAX: usize = 40;
 
 /// Lantern Link's folder for settings and keys.
 pub fn config_dir() -> Option<PathBuf> {
+    // On Windows: %APPDATA%\Lantern Link, which only this Windows user can
+    // open.
+    #[cfg(windows)]
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())?
+        .join("Lantern Link");
     // Only whole paths: a relative one would put the keys wherever
     // Lantern Link happened to be started.
+    #[cfg(not(windows))]
     let base = match std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
@@ -38,8 +46,9 @@ pub fn config_dir() -> Option<PathBuf> {
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())?
             .join(".config"),
-    };
-    Some(base.join("lantern-link"))
+    }
+    .join("lantern-link");
+    Some(base)
 }
 
 /// A PC name as kept and shown: no control or invisible direction
@@ -182,6 +191,9 @@ pub struct SavedPc {
     pub mix: String,
     /// Windows only: the output's name.
     pub output: String,
+    /// Windows only: the one app to send (its program file, like
+    /// "Spotify.exe"), when the source is "apps".
+    pub app: String,
     pub paused: bool,
 }
 
@@ -197,6 +209,7 @@ impl SavedPc {
             mic: String::new(),
             mix: "stream".into(),
             output: String::new(),
+            app: String::new(),
             paused: false,
         }
     }
@@ -321,6 +334,7 @@ pub fn load_pcs(path: &Path) -> Vec<SavedPc> {
         }
         pc.mic = device_name(&it["mic"]);
         pc.output = device_name(&it["output"]);
+        pc.app = device_name(&it["app"]);
         pc.paused = match &it["paused"] {
             Value::Null => false,
             v => v.as_bool().unwrap_or(true),
@@ -338,7 +352,7 @@ pub fn pcs_json(pcs: &[SavedPc]) -> Value {
             .take(MAX_SAVED)
             .map(|p| {
                 json!({ "key": hex(&p.key), "name": p.name, "address": p.address, "away": p.away, "mode": p.mode.key(),
-                        "source": p.source, "mic": p.mic, "mix": p.mix, "output": p.output, "paused": p.paused })
+                        "source": p.source, "mic": p.mic, "mix": p.mix, "output": p.output, "app": p.app, "paused": p.paused })
             })
             .collect(),
     )

@@ -1,8 +1,9 @@
 [package]
 name = "lantern-link-windows"
-version = "0.0.1"
+version = "0.1.0"
 edition = "2024"
-description = "Lantern Link for Windows (rough test build): sends what this PC plays to a Linux PC running Lantern Link"
+build = "build.rs"
+description = "Lantern Link for Windows: send live sound between your PCs, with no driver"
 license = "GPL-3.0-or-later"
 authors = ["Lantern Link contributors (see AUTHORS)"]
 publish = false
@@ -11,8 +12,16 @@ publish = false
 name = "lantern-link-windows"
 path = "src/main.rs"
 
+[[bin]]
+name = "link-console"
+path = "src/bin/link-console.rs"
+
 # No new outside libraries: Windows' own sound system (WASAPI) is reached
 # through its system calls directly, like the test app's waveOut code.
+[dev-dependencies]
+# The shared engine's checks use the core's pretend router.
+lantern-link = { path = "../lantern-link", features = ["test-router"] }
+
 [features]
 # Developers' Wine check only: records a pretend output's monitor through
 # Wine's recording side, because Wine 9 can't do loopback. Never shipped.
@@ -21,3 +30,5 @@ wine-check = []
 [dependencies]
 lantern-link = { path = "../lantern-link" }
 lantern-lock = { path = "../lantern-lock" }
+# Already used by the Linux app (vendored with it); the shared engine needs it.
+serde_json = "1"

@@ -985,7 +985,12 @@ impl State {
     /// What to read for one PC this PC sends to.
     fn in_kind(&self, pc: &SavedPc) -> Option<InKind> {
         match pc.source.as_str() {
-            "apps" if self.plat != "windows" => {
+            // Windows: one app's sound. Nothing is sent until an app is
+            // picked, rather than everything you hear.
+            "apps" if self.plat == "windows" => {
+                (!pc.app.is_empty()).then(|| InKind::App(pc.app.clone()))
+            }
+            "apps" => {
                 let id = pc.id();
                 Some(InKind::Apps(
                     format!("lantern_link.to.{}", hex(&id.0[..4])),
@@ -1113,13 +1118,18 @@ impl State {
             let keep_apps = kind
                 .clone()
                 .filter(|k| matches!(k, InKind::Apps(..)) && self.kind_on(pc.away));
-            let keep_out = (pc.mode.receives() && self.kind_on(pc.away) && self.plat != "windows")
-                .then(|| {
+            // Linux: received sound gets a device of its own. Windows: it
+            // plays on the output picked ("" is Windows' default).
+            let keep_out = (pc.mode.receives() && self.kind_on(pc.away)).then(|| {
+                if self.plat == "windows" {
+                    (pc.output.clone(), format!("Lantern Link: from {}", pc.name))
+                } else {
                     (
                         format!("lantern_link.from.{}", hex(&pc.id().0[..4])),
                         format!("Lantern Link: from {}", pc.name),
                     )
-                });
+                }
+            });
             plans.push(Plan {
                 id: pc.id(),
                 sends: kind.filter(|_| live && wanted),
@@ -1334,6 +1344,14 @@ impl State {
     fn snapshot(&self) -> Value {
         let now = self.now();
         let router = self.router_info();
+        // Windows: 0 is the default output, then each output listed.
+        let output_index = |name: &str| {
+            self.devices
+                .outputs
+                .iter()
+                .position(|o| o.name == name)
+                .map_or(0, |i| i + 1)
+        };
         let mic_index = |name: &str| {
             self.devices
                 .mics
@@ -1357,7 +1375,7 @@ impl State {
                 };
                 let locked = self.link.as_ref().and_then(|l| l.sound_locked(id)).unwrap_or(true);
                 json!({ "id": hex(&id.0), "name": p.name, "online": online, "locked": locked, "paused": p.paused, "mode": p.mode.key(), "source": p.source,
-                        "mic": mic_index(&p.mic), "mix": p.mix, "output": 0, "delayMs": delay, "away": p.away })
+                        "mic": mic_index(&p.mic), "mix": p.mix, "output": output_index(&p.output), "app": p.app, "delayMs": delay, "away": p.away })
             })
             .collect();
         let found: Vec<Value> = self
@@ -1386,7 +1404,14 @@ impl State {
             "peers": peers,
             "found": found,
             "mics": self.devices.mics.iter().map(|m| m.label.clone()).collect::<Vec<_>>(),
-            "outputs": Vec::<String>::new(),
+            "outputs": if self.plat == "windows" {
+                std::iter::once("Default speakers".to_string())
+                    .chain(self.devices.outputs.iter().map(|o| o.label.clone()))
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            },
+            "apps": self.devices.apps.iter().map(|a| a.name.clone()).collect::<Vec<_>>(),
             "pairState": self.pair.key(),
             "shownCode": if reaching { String::new() } else { self.pair.code.clone() },
             "pairWith": if self.pair.with.is_empty() { "the other PC".to_string() } else { self.pair.with.clone() },
@@ -1444,10 +1469,13 @@ impl State {
                 "no, it couldn't start"
             }
         );
-        let sound = match (self.sound.works, self.list_answered) {
-            (false, _) => "PipeWire not found",
-            (true, false) => "PipeWire found but not answering or not handling sound",
-            (true, true) => "PipeWire found",
+        let sound = match (self.plat, self.sound.works, self.list_answered) {
+            ("windows", false, _) => "Windows sound not reached",
+            ("windows", true, false) => "Windows sound found but not answering",
+            ("windows", true, true) => "Windows sound found",
+            (_, false, _) => "PipeWire not found",
+            (_, true, false) => "PipeWire found but not answering or not handling sound",
+            (_, true, true) => "PipeWire found",
         };
         s += &format!("Sound: {sound}\n");
         s += &format!("Paired PCs: {}, connected: {online}\n", self.saved.len());
@@ -1567,6 +1595,33 @@ fn same_place(a: SocketAddr, b: SocketAddr) -> bool {
 }
 
 /// The system's name and version, like "Linux Mint 22.1" or "SteamOS".
+/// Windows' own version, from its build number (Windows 11 still calls
+/// itself "Windows 10" in the product name, so that isn't used).
+#[cfg(windows)]
+fn system_name() -> String {
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegGetValueW(key: isize, sub: *const u16, value: *const u16, flags: u32, kind: *mut u32, data: *mut u16, size: *mut u32) -> i32;
+    }
+    const HKEY_LOCAL_MACHINE: isize = 0x8000_0002_u32 as i32 as isize;
+    const RRF_RT_REG_SZ: u32 = 0x2;
+    let w = |t: &str| t.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (sub, val) = (w("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"), w("CurrentBuild"));
+    let mut buf = [0u16; 32];
+    let mut size = (buf.len() * 2) as u32;
+    // SAFETY: a plain read of one short registry value into our buffer.
+    let ok = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, sub.as_ptr(), val.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr(), &mut size) } == 0;
+    let build: Option<u32> = ok
+        .then(|| String::from_utf16_lossy(&buf[..(size as usize / 2).min(buf.len())]))
+        .and_then(|t| t.trim_end_matches('\0').trim().parse().ok());
+    match build {
+        Some(b) if b >= 22000 => format!("Windows 11 (build {b})"),
+        Some(b) => format!("Windows 10 (build {b})"),
+        None => "Windows".into(),
+    }
+}
+
+#[cfg(not(windows))]
 fn system_name() -> String {
     std::fs::read_to_string("/etc/os-release")
         .ok()
@@ -1830,7 +1885,7 @@ impl Engine {
                 "setSource" => {
                     let src = arg_str(args, 1);
                     let windows = s.plat == "windows";
-                    if !SOURCES.contains(&src.as_str()) || (src == "lantern" && (!s.devices.lantern || windows)) || (src == "apps" && windows) {
+                    if !SOURCES.contains(&src.as_str()) || (src == "lantern" && (!s.devices.lantern || windows)) {
                         return json!(false);
                     }
                     change(s, &|p, _| {
@@ -1859,7 +1914,38 @@ impl Engine {
                     })
                 }
                 // No outputs to pick on Linux: received sound has its own device.
-                "setOutput" => json!(false),
+                "setOutput" if s.plat != "windows" => json!(false),
+                "setOutput" => {
+                    let Some(i) = arg_index(args, 1) else { return json!(false) };
+                    let r = change(s, &|p, d| {
+                        p.output = match i {
+                            0 => String::new(),
+                            _ => match d.outputs.get(i - 1) {
+                                Some(o) => o.name.clone(),
+                                None => return false,
+                            },
+                        };
+                        true
+                    });
+                    // Open it again on the new output.
+                    if let Some(id) = id_of(s, 0) {
+                        s.outs.remove(&id);
+                    }
+                    r
+                }
+                // Windows: the one app to send, by its program file.
+                "setApp" if s.plat != "windows" => json!(false),
+                "setApp" => {
+                    let app = arg_str(args, 1);
+                    let app: String = app.chars().filter(|c| !c.is_control()).take(200).collect();
+                    if app.is_empty() {
+                        return json!(false);
+                    }
+                    change(s, &|p, _| {
+                        p.app = app.clone();
+                        true
+                    })
+                }
                 "setPaused" => {
                     let on = arg_bool(args, 1);
                     change(s, &|p, _| {
@@ -2050,5 +2136,7 @@ impl Drop for Engine {
     }
 }
 
+// Named by path so Windows, which shares this file, finds it too.
 #[cfg(test)]
+#[path = "engine/tests.rs"]
 mod tests;

@@ -85,6 +85,7 @@ fn pretend_sound(heard: Arc<Heard>) -> SoundSystem {
                 ],
                 lantern: false,
                 handles_sound: true,
+                ..Default::default()
             })
         }),
         works: true,
@@ -113,6 +114,34 @@ fn engine_at(
     router_port: u16,
     bind: &str,
 ) -> Engine {
+    engine_full(
+        dir,
+        pretend_sound(heard),
+        router,
+        router_port,
+        "linux",
+        bind,
+    )
+}
+
+fn engine_on(
+    dir: &Path,
+    sound: SoundSystem,
+    router: RouterLook,
+    router_port: u16,
+    plat: &'static str,
+) -> Engine {
+    engine_full(dir, sound, router, router_port, plat, "127.0.0.1:0")
+}
+
+fn engine_full(
+    dir: &Path,
+    sound: SoundSystem,
+    router: RouterLook,
+    router_port: u16,
+    plat: &'static str,
+    bind: &str,
+) -> Engine {
     let key = dir.join("link-key");
     Engine::start(Options {
         bind: bind.into(),
@@ -123,10 +152,10 @@ fn engine_at(
                 .map(|l| Box::new(l) as Box<dyn Lock>)
                 .map_err(|e| e.to_string())
         }),
-        sound: pretend_sound(heard),
+        sound,
         router,
         router_port,
-        plat: "linux",
+        plat,
     })
 }
 
@@ -1067,6 +1096,7 @@ fn a_mix_only_pc_gets_nothing_before_the_device_list() {
                 mics: vec![],
                 lantern: true,
                 handles_sound: true,
+                ..Default::default()
             })
         });
         s
@@ -1753,4 +1783,119 @@ fn a_way_in_another_pc_took_survives_a_quick_flip_and_off() {
     drop(e);
     let m = router.state.lock().unwrap().mappings.clone();
     assert_eq!(m, vec![(47921, "192.168.0.42".to_string(), 3600)]);
+}
+
+/// Windows' pretend devices: one output besides the default, one app
+/// playing sound.
+fn windows_sound(heard: Arc<Heard>) -> SoundSystem {
+    let mut s = pretend_sound(heard);
+    s.list = Box::new(|| {
+        Some(Devices {
+            handles_sound: true,
+            outputs: vec![Device {
+                name: "{out-1}".into(),
+                label: "Headphones".into(),
+            }],
+            apps: vec![Device {
+                name: "Spotify.exe".into(),
+                label: "Spotify".into(),
+            }],
+            ..Default::default()
+        })
+    });
+    s
+}
+
+#[test]
+fn on_windows_sound_plays_on_the_output_picked_and_one_app_can_be_sent() {
+    let a = {
+        let dir = folder("win-a");
+        let heard = Arc::new(Heard::default());
+        let e = engine_on(
+            &dir,
+            windows_sound(heard.clone()),
+            RouterLook::Off,
+            0,
+            "windows",
+        );
+        assert_eq!(e.call("rename", &[json!("Desk PC")]), json!("Desk PC"));
+        assert_eq!(
+            e.call("set", &[json!("firstRun"), json!(false)]),
+            json!(true)
+        );
+        Pc { e, heard, dir }
+    };
+    let b = pc("win-b", "Stream PC");
+    let (aa, ba) = (addr(&a), addr(&b));
+    a.e.set_find_at(vec![ba]);
+    b.e.set_find_at(vec![aa]);
+    pair(&a, &b);
+    let id = snap(&a)["peers"][0]["id"].as_str().unwrap().to_string();
+    // Received sound plays on Windows' default output at first.
+    wait_for("sound to play on Windows", 15, || {
+        a.heard.played.load(Ordering::Relaxed) > 48_000
+    });
+    let opened = |name: &str| {
+        a.heard
+            .opened_out
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(n, l)| n == name && l == "Lantern Link: from Stream PC")
+    };
+    assert!(opened(""), "the default output first");
+    wait_for("the device list", 10, || {
+        snap(&a)["outputs"].as_array().unwrap().len() == 2
+    });
+    let s = snap(&a);
+    assert_eq!(s["outputs"], json!(["Default speakers", "Headphones"]));
+    assert_eq!(s["apps"], json!(["Spotify.exe"]));
+    assert_eq!(s["peers"][0]["output"], 0);
+    // Picking an output opens it there.
+    assert_eq!(a.e.call("setOutput", &[json!(id), json!(1)]), json!(true));
+    assert_eq!(snap(&a)["peers"][0]["output"], 1);
+    wait_for("the picked output to open", 10, || opened("{out-1}"));
+    assert_eq!(a.e.call("setOutput", &[json!(id), json!(5)]), json!(false));
+    // One app: nothing is sent until an app is picked.
+    assert_eq!(
+        a.e.call("setSource", &[json!(id), json!("apps")]),
+        json!(true)
+    );
+    std::thread::sleep(Duration::from_millis(600));
+    let app_opened = || {
+        a.heard
+            .opened_in
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|k| matches!(k, InKind::App(_)))
+    };
+    assert!(!app_opened(), "no app is opened before one is picked");
+    assert_eq!(
+        a.e.call("setApp", &[json!(id), json!("Spotify.exe")]),
+        json!(true)
+    );
+    wait_for("the app to open", 10, || {
+        a.heard
+            .opened_in
+            .lock()
+            .unwrap()
+            .contains(&InKind::App("Spotify.exe".into()))
+    });
+    assert_eq!(snap(&a)["peers"][0]["app"], "Spotify.exe");
+    assert_eq!(
+        a.e.call("setSource", &[json!(id), json!("lantern")]),
+        json!(false)
+    );
+    assert_eq!(a.e.call("setApp", &[json!(id), json!("")]), json!(false));
+    // Both are kept.
+    let saved = std::fs::read_to_string(a.dir.join("pcs.json")).unwrap();
+    assert!(saved.contains("Spotify.exe") && saved.contains("{out-1}"));
+    // Linux has neither.
+    let bid = snap(&b)["peers"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        b.e.call("setApp", &[json!(bid), json!("x.exe")]),
+        json!(false)
+    );
+    assert_eq!(b.e.call("setOutput", &[json!(bid), json!(0)]), json!(false));
 }

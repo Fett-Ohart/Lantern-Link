@@ -4,7 +4,9 @@
 //! tests run with pretend sound. `SoundSystem::pipewire` is the real one
 //! (cpp/pw_link_sound.cpp).
 
+#[cfg(not(windows))]
 use lantern_link::link_api::BLOCK_SAMPLES;
+#[cfg(not(windows))]
 use std::ffi::{CStr, CString, c_char, c_void};
 
 /// What to read for sending.
@@ -19,6 +21,8 @@ pub enum InKind {
     /// A sound device of our own, "Lantern Link: to <PC>", for apps to play
     /// into: device name and the name shown.
     Apps(String, String),
+    /// Windows: one app's sound, by its program file ("Spotify.exe").
+    App(String),
 }
 
 /// Sound read in Link's 5 ms blocks.
@@ -54,6 +58,10 @@ pub struct Devices {
     /// PipeWire has sound devices of its own. Where PulseAudio does the
     /// sound (Linux Mint 21, say), PipeWire runs for video only and has none.
     pub handles_sound: bool,
+    /// Windows: the outputs received sound can play on.
+    pub outputs: Vec<Device>,
+    /// Windows: the apps playing sound now (name: program file).
+    pub apps: Vec<Device>,
 }
 
 type OpenIn = Box<dyn FnMut(&InKind) -> Option<Box<dyn SoundIn>> + Send>;
@@ -79,6 +87,7 @@ pub fn lantern_mix_node(mix: &str) -> &'static str {
     }
 }
 
+#[cfg(not(windows))]
 unsafe extern "C" {
     fn ll_capture_new(target: *const c_char, capture_sink: i32) -> *mut c_void;
     fn ll_sink_new(node_name: *const c_char, description: *const c_char) -> *mut c_void;
@@ -92,14 +101,17 @@ unsafe extern "C" {
     fn ll_sound_works() -> i32;
 }
 
+#[cfg(not(windows))]
 /// One PipeWire stream, closed when dropped.
 struct Pw(*mut c_void);
 
+#[cfg(not(windows))]
 // SAFETY: the C++ side guards each stream's store with a mutex and runs
 // PipeWire on the stream's own loop thread; the handle is only freed once,
 // by Drop.
 unsafe impl Send for Pw {}
 
+#[cfg(not(windows))]
 impl Drop for Pw {
     fn drop(&mut self) {
         // SAFETY: a live handle from ll_*_new, freed exactly once.
@@ -107,6 +119,7 @@ impl Drop for Pw {
     }
 }
 
+#[cfg(not(windows))]
 impl SoundIn for Pw {
     fn take_block(&mut self) -> Option<Vec<i16>> {
         let mut out = vec![0i16; BLOCK_SAMPLES];
@@ -120,6 +133,7 @@ impl SoundIn for Pw {
     }
 }
 
+#[cfg(not(windows))]
 impl SoundOut for Pw {
     fn push(&mut self, samples: &[i16]) {
         // SAFETY: the slice is valid for its length.
@@ -131,14 +145,17 @@ impl SoundOut for Pw {
     }
 }
 
+#[cfg(not(windows))]
 fn c(text: &str) -> CString {
     CString::new(text.replace('\0', "")).unwrap_or_default()
 }
 
+#[cfg(not(windows))]
 fn wrap(h: *mut c_void) -> Option<Pw> {
     (!h.is_null()).then_some(Pw(h))
 }
 
+#[cfg(not(windows))]
 /// Read PipeWire's device list (one "class, name, label" line each).
 fn pipewire_devices() -> Option<Devices> {
     // SAFETY: returns a C string we own, or null.
@@ -190,6 +207,7 @@ pub fn parse_devices(text: &str) -> Devices {
     d
 }
 
+#[cfg(not(windows))]
 impl SoundSystem {
     /// The real one: PipeWire.
     pub fn pipewire() -> SoundSystem {
@@ -204,6 +222,8 @@ impl SoundSystem {
                         InKind::Apps(name, label) => {
                             ll_sink_new(c(name).as_ptr(), c(label).as_ptr())
                         }
+                        // Only on Windows.
+                        InKind::App(_) => std::ptr::null_mut(),
                     }
                 };
                 wrap(h).map(|s| Box::new(s) as Box<dyn SoundIn>)

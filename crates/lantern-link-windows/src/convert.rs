@@ -181,6 +181,83 @@ pub fn wav_bytes(samples: &[i16]) -> Vec<u8> {
     v
 }
 
+/// Link's sound (48,000 a second, left and right, 16-bit) made ready for
+/// an output that wants another rate, channel count or sample kind. The
+/// other direction from `Converter`.
+pub struct Spreader {
+    fmt: Format,
+    /// Link frames per output frame.
+    step: f64,
+    pos: f64,
+    held: std::collections::VecDeque<(f32, f32)>,
+}
+
+impl Spreader {
+    pub fn new(fmt: Format) -> Spreader {
+        Spreader { fmt, step: RATE as f64 / fmt.rate.max(1) as f64, pos: 0.0, held: Default::default() }
+    }
+
+    /// Add Link sound (left, right, left, right ...).
+    pub fn push(&mut self, samples: &[i16]) {
+        for f in samples.chunks_exact(2) {
+            self.held.push_back((f[0] as f32 / 32768.0, f[1] as f32 / 32768.0));
+        }
+    }
+
+    /// How much Link sound is waiting, in Link frames.
+    pub fn waiting(&self) -> usize {
+        self.held.len()
+    }
+
+    /// Keep at most `frames` Link frames waiting, dropping the oldest, so a
+    /// player that fell behind catches up instead of lagging more and more.
+    pub fn keep_newest(&mut self, frames: usize) {
+        while self.held.len() > frames.max(2) {
+            self.held.pop_front();
+        }
+    }
+
+    fn put(&self, out: &mut Vec<u8>, x: f32) {
+        let x = x.clamp(-1.0, 1.0);
+        match self.fmt.kind {
+            SampleKind::F32 => out.extend_from_slice(&x.to_le_bytes()),
+            SampleKind::I16 => out.extend_from_slice(&((x * 32767.0).round() as i16).to_le_bytes()),
+            SampleKind::I24 => out.extend_from_slice(&(((x * 8_388_607.0).round() as i32).to_le_bytes())[..3]),
+            SampleKind::I32 => out.extend_from_slice(&(((x as f64) * 2_147_483_647.0).round() as i32).to_le_bytes()),
+        }
+    }
+
+    /// Up to `frames` frames in the output's own shape, and how many there
+    /// are. Left and right go to the first two channels (both halves to a
+    /// single channel); any other channels stay silent.
+    pub fn take(&mut self, frames: usize) -> (Vec<u8>, usize) {
+        let n = self.fmt.channels as usize;
+        let mut out = Vec::with_capacity(frames * self.fmt.bytes_per_frame());
+        let mut made = 0;
+        while made < frames && (self.pos as usize) + 1 < self.held.len() {
+            let i = self.pos as usize;
+            let t = (self.pos - i as f64) as f32;
+            let (a, b) = (self.held[i], self.held[i + 1]);
+            let (l, r) = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+            for c in 0..n {
+                let x = match (n, c) {
+                    (1, _) => (l + r) * 0.5,
+                    (_, 0) => l,
+                    (_, 1) => r,
+                    _ => 0.0,
+                };
+                self.put(&mut out, x);
+            }
+            made += 1;
+            self.pos += self.step;
+        }
+        let used = (self.pos as usize).min(self.held.len());
+        self.held.drain(..used);
+        self.pos -= used as f64;
+        (out, made)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,5 +347,40 @@ mod tests {
             n += 1;
         }
         assert_eq!(n, 19); // 100 ms is 20 blocks; one frame is held back.
+    }
+
+    #[test]
+    fn link_sound_is_spread_to_the_output_shape() {
+        // 48 kHz stereo to 44.1 kHz, six channels, float: count, pitch,
+        // and the extra channels silent.
+        let fmt = Format { rate: 44_100, channels: 6, kind: SampleKind::F32 };
+        let mut sp = Spreader::new(fmt);
+        let mut link = Vec::new();
+        for i in 0..48_000 {
+            let x = (i as f64 * 2.0 * std::f64::consts::PI * 1000.0 / 48_000.0).sin();
+            link.push((x * 16000.0) as i16);
+            link.push(0);
+        }
+        sp.push(&link);
+        let (bytes, frames) = sp.take(100_000);
+        assert!((44_090..=44_100).contains(&frames), "{frames}");
+        assert_eq!(bytes.len(), frames * 24);
+        let ch = |f: usize, c: usize| {
+            let o = f * 24 + c * 4;
+            f32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]])
+        };
+        let crossings = (1..frames).filter(|&f| ch(f - 1, 0) < 0.0 && ch(f, 0) >= 0.0).count();
+        assert!((995..=1001).contains(&crossings), "{crossings}");
+        assert!((0..frames).all(|f| ch(f, 1) == 0.0 && ch(f, 2) == 0.0 && ch(f, 5) == 0.0));
+        // Mono gets both halves; 16-bit stays exact at the same rate.
+        let mut m = Spreader::new(Format { rate: 48_000, channels: 1, kind: SampleKind::I16 });
+        m.push(&[1000, 3000, 1000, 3000, 1000, 3000]);
+        let (b, n) = m.take(10);
+        assert_eq!(n, 2);
+        assert_eq!(i16::from_le_bytes([b[0], b[1]]), 2000);
+        // Falling behind drops the oldest.
+        m.push(&[0; 2000]);
+        m.keep_newest(100);
+        assert_eq!(m.waiting(), 100);
     }
 }
