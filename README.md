@@ -4,9 +4,10 @@
 
 # Lantern Link
 
-Lantern Link sends live sound from one of your PCs to another over your own
-network, with very little delay. Pair two PCs once with a six-digit code and
-they remember each other. The sound between them is locked (encrypted) by
+Lantern Link sends live sound from one of your PCs to another, with very
+little delay: across your home network, or over the internet to a PC in
+another home. Pair two PCs once with a six-digit code and they remember
+each other. The sound between them is locked (encrypted) by
 default, and it goes straight from one PC to the other, never through a
 server.
 
@@ -17,6 +18,7 @@ can use it to:
 - play a desktop's sound on a laptop in another room
 - bring sound from a second PC into a recording or podcast setup
 - listen to one PC through the headphones plugged into another
+- send sound to a friend's or a second home's PC over the internet
 
 > **Early, not released yet.** There is no download yet. The first version
 > of Lantern Link is being built and tested inside
@@ -32,6 +34,28 @@ default Midnight look. They are not screenshots of a finished app.
 | Pair a PC | Your PCs |
 | --- | --- |
 | <img src="assets/screens/pairing.png" alt="Mock-up: one PC shows a six-digit code and the other PC types it in to pair"> | <img src="assets/screens/connected.png" alt="Mock-up: a list of paired PCs, each with what it sends or receives, its delay and a locked sign"> |
+
+## Linking with a PC in another home
+
+At home, Lantern Link needs no setup: both PCs only have to be on the same
+network. To link with a PC somewhere else over the internet, one of the two
+PCs has to be reachable from outside on UDP port 47800:
+
+- **Router with UPnP on:** most home routers have an automatic setting
+  called UPnP. When it's on, Lantern Link asks the router to open that one
+  port to this one PC while you're linked, and closes it again afterwards.
+  Nothing else on the PC is opened.
+- **Router with UPnP off:** you can open the port by hand in the router's
+  settings ("port forwarding": UDP port 47800 to this PC). Lantern Link
+  shows how, and how to undo it.
+- **Shared internet address:** some internet providers share one address
+  between several homes (called carrier-grade NAT), or there's a second
+  router in front of yours. Then nothing from outside can reach that PC, and
+  Lantern Link says so. The other PC can often be the reachable one instead.
+
+Only one of the two PCs needs to be reachable. Over the internet the sound
+is always locked. Linking two homes is built but hasn't been tested between
+two real homes yet.
 
 ## How it works
 
