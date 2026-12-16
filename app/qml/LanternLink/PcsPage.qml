@@ -29,8 +29,9 @@ Page {
     Note {
         objectName: "pcs:nosound"; width: pg.contentW; tone: "warn"; icon: "warn"
         visible: pg.link ? pg.link.soundWorks === false : false
-        text: pg.windows ? "Lantern Link can't reach this PC's sound, so no sound can move. Your PCs stay paired."
-                         : "Lantern Link can't reach this PC's sound system (PipeWire), so no sound can move. Your PCs stay paired."
+        text: (pg.windows ? "Lantern Link can't reach this PC's sound, so no sound can move."
+                          : "Lantern Link can't reach this PC's sound system (PipeWire), so no sound can move.")
+              + (pg.link && pg.link.peers.length > 0 ? " Your PCs stay paired." : "")
     }
 
     // One card per paired PC. The list is updated in place, so a change to one

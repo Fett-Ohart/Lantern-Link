@@ -49,6 +49,8 @@ ApplicationWindow {
         if (nav && nav.visible) nav.forceActiveFocus()
     }
     onPageChanged: { Qt.callLater(dropHiddenFocus); Qt.callLater(focusRail) }
+    // Something may have been hidden while another window was in front.
+    onActiveChanged: if (active) Qt.callLater(dropHiddenFocus)
     Connections {
         target: window.link
         ignoreUnknownSignals: true

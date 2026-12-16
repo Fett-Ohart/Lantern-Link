@@ -115,7 +115,7 @@ Card {
                     value: pc.source
                     onPicked: (v) => pc.link.setSource(pc.pid, v)
                 }
-                Info { name: "source"; anchors.verticalCenter: parent.verticalCenter; text: "Everything you hear sends what plays on your speakers." + (pc.appsOffered ? " Apps you choose sends only the apps you point at Lantern Link." : "") + " A microphone sends one input, like a mic or a capture card." }
+                Info { name: "source"; anchors.verticalCenter: parent.verticalCenter; text: "Everything you hear sends all the sound that plays on this PC." + (pc.appsOffered ? " Apps you choose sends only the apps you point at Lantern Link." : "") + " A microphone sends one input, like a mic or a capture card." + (pc.lanternOffered ? " A Lantern Audio mix sends one of Lantern Audio's mixes, like what your stream hears." : "") }
             }
             Note {
                 x: pc.labelW + 8; width: Math.min(600, parent.width - x)

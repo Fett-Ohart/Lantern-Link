@@ -208,9 +208,13 @@ struct State {
     login_trouble: String,
     /// The last save failed (a full or read-only home folder).
     unsaved_settings: bool,
-    /// The settings folder may not be opened by this account.
-    folder_blocked: bool,
     unsaved_pcs: bool,
+    /// Why the last save failed.
+    save_error: Option<std::io::ErrorKind>,
+    /// Saved files this account may not open (left by running Lantern Link
+    /// with sudo once). They're never saved over, so nothing in them is
+    /// lost, and they're read again once they can be opened.
+    blocked: Blocked,
     last_save_try: u64,
     /// Test helper: pretend time has moved on by this much.
     skew_us: u64,
@@ -235,24 +239,33 @@ impl State {
 
     fn save_settings(&mut self) {
         if let Some(d) = &self.dir {
-            let ok = write_private(&d.join("settings.json"), &self.settings.to_json()).is_ok();
-            self.unsaved_settings = !ok;
-            self.saved_ok(ok, "settings couldn't be saved");
+            let r = if self.blocked.settings {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            } else {
+                write_private(&d.join("settings.json"), &self.settings.to_json())
+            };
+            self.unsaved_settings = r.is_err();
+            self.saved_ok(r, "settings couldn't be saved");
         }
     }
 
     fn save_pcs(&mut self) {
         if let Some(d) = &self.dir {
-            let ok = write_private(&d.join("pcs.json"), &pcs_json(&self.saved)).is_ok();
-            self.unsaved_pcs = !ok;
-            self.saved_ok(ok, "paired PCs couldn't be saved");
+            let r = if self.blocked.pcs {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            } else {
+                write_private(&d.join("pcs.json"), &pcs_json(&self.saved))
+            };
+            self.unsaved_pcs = r.is_err();
+            self.saved_ok(r, "paired PCs couldn't be saved");
         }
     }
 
-    fn saved_ok(&mut self, ok: bool, problem: &'static str) {
+    fn saved_ok(&mut self, r: std::io::Result<()>, problem: &'static str) {
         self.last_save_try = self.now().max(1);
-        if !ok {
+        if let Err(e) = r {
             self.last_problem = problem;
+            self.save_error = Some(e.kind());
         }
     }
 
@@ -264,15 +277,45 @@ impl State {
     }
 
     fn save_again(&mut self) {
-        if !self.save_failed() || self.now().saturating_sub(self.last_save_try) < SAVE_AGAIN_US {
+        if !(self.save_failed() || self.blocked.any())
+            || self.now().saturating_sub(self.last_save_try) < SAVE_AGAIN_US
+        {
             return;
         }
+        self.last_save_try = self.now().max(1);
+        self.read_unblocked();
         if self.unsaved_settings {
             self.save_settings();
         }
         if self.unsaved_pcs {
             self.save_pcs();
         }
+    }
+
+    /// A saved file that couldn't be opened can be now (its owner was fixed
+    /// while Lantern Link was open): read it, so what's in it is used, not
+    /// written over. Changes made meanwhile to settings are dropped; PCs
+    /// paired meanwhile are kept.
+    fn read_unblocked(&mut self) {
+        let Some(d) = self.dir.clone() else { return };
+        let now = Blocked::check(&d);
+        if self.blocked.settings && !now.settings {
+            self.settings = Settings::load(&d.join("settings.json"));
+            self.unsaved_settings = false;
+            self.restart_without_switched_off();
+        }
+        if self.blocked.pcs && !now.pcs {
+            let mut pcs = load_pcs(&d.join("pcs.json"));
+            for p in &self.saved {
+                if !pcs.iter().any(|o| o.key == p.key) && pcs.len() < MAX_SAVED {
+                    pcs.push(p.clone());
+                }
+            }
+            self.unsaved_pcs = pcs != self.saved;
+            self.saved = pcs;
+            self.restart_without_switched_off();
+        }
+        self.blocked = now;
     }
 
     fn saved_mut(&mut self, id: LinkId) -> Option<&mut SavedPc> {
@@ -364,7 +407,7 @@ impl State {
                     .is_some_and(|b| b.kind() == std::io::ErrorKind::AddrInUse);
                 let _ = e;
                 self.trouble = if taken {
-                    "Link's network port is already in use. Is Lantern Link already open, maybe for another person signed in on this PC, or is Lantern Audio's Link test on?".into()
+                    "Another program is already using Lantern Link's network port, so this PC can't link. That's usually another copy of Lantern Link (maybe open for another person signed in on this PC), or Lantern Audio with Lantern Link turned on in it. Close that one, and Lantern Link connects by itself.".into()
                 } else {
                     "Lantern Link couldn't start its network connection. It will keep trying."
                         .into()
@@ -507,7 +550,11 @@ impl State {
         let t = text.trim().to_string();
         // Typed without a port: this app's own port, the one every copy that
         // links at home uses (Lantern Audio too).
-        let own_port = self.bind.rsplit(':').next().and_then(|p| p.parse::<u16>().ok());
+        let own_port = self
+            .bind
+            .rsplit(':')
+            .next()
+            .and_then(|p| p.parse::<u16>().ok());
         let default_port = (!has_port(&t)).then_some(own_port).flatten();
         let parse = move |t: &str| {
             let mut a = if away {
@@ -733,7 +780,7 @@ impl State {
         }
         if now >= self.pair.deadline {
             let extra = if self.pair.away {
-                " Its router has to let Link in too."
+                " Over the internet, their router also has to let Lantern Link in (with UPnP on, or the port opened by hand)."
             } else {
                 ""
             };
@@ -948,12 +995,17 @@ impl State {
 
     /// The one problem Your PCs shows, most important first.
     fn shown_trouble(&self) -> String {
-        if self.folder_blocked {
-            FOLDER_BLOCKED.into()
+        use std::io::ErrorKind as K;
+        if self.blocked.any() {
+            self.blocked.text()
         } else if !self.trouble.is_empty() {
             self.trouble.clone()
         } else if self.save_failed() {
-            "Lantern Link couldn't save your changes, so they'll be lost when it closes. Check that your home folder has free space.".into()
+            match self.save_error {
+                Some(K::PermissionDenied | K::ReadOnlyFilesystem) => "Lantern Link isn't allowed to save in its settings folder (lantern-link, inside the .config folder in your home folder), so your changes will be lost when it closes.".into(),
+                Some(K::StorageFull | K::QuotaExceeded) => "Lantern Link couldn't save your changes because your home folder is full, so they'll be lost when it closes. Free up some space and it will save them.".into(),
+                _ => "Lantern Link couldn't save your changes, so they'll be lost when it closes. It will keep trying.".into(),
+            }
         } else {
             self.login_trouble.clone()
         }
@@ -1046,7 +1098,11 @@ impl State {
         }
         // Tell each PC whether this one plays its sound, so a PC set to Off
         // or Sends to it (or paused) gets none sent at all.
-        let wants: Vec<(LinkId, bool)> = self.saved.iter().map(|p| (p.id(), self.wants_sound(p))).collect();
+        let wants: Vec<(LinkId, bool)> = self
+            .saved
+            .iter()
+            .map(|p| (p.id(), self.wants_sound(p)))
+            .collect();
         if let Some(l) = self.link.as_mut() {
             for (id, on) in wants {
                 l.set_wants_sound(id, on);
@@ -1387,6 +1443,7 @@ impl State {
         if !self.last_problem.is_empty() {
             s += &format!("Last problem: {}\n", self.last_problem);
         }
+        s.truncate(s.trim_end().len());
         s
     }
 }
@@ -1421,17 +1478,42 @@ fn address_fits(away: bool, address: &str) -> bool {
                 .is_ok_and(|a| lantern_link::net::allowed(a.ip())))
 }
 
-const FOLDER_BLOCKED: &str = "Lantern Link isn't allowed to open its settings folder (lantern-link in the .config folder in your home folder), so it can't connect or save changes. This usually happens after Lantern Link was run as administrator (with sudo), because the folder then belongs to the administrator.";
+/// Saved files this account may not open.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+struct Blocked {
+    settings: bool,
+    pcs: bool,
+    key: bool,
+}
 
-/// Whether the settings folder, or a file in it, is there but may not be
-/// opened by this account.
-fn folder_blocked(dir: &std::path::Path) -> bool {
-    let denied =
-        |r: std::io::Result<()>| r.is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
-    denied(std::fs::read_dir(dir).map(|_| ()))
-        || ["settings.json", "pcs.json", "link-key"]
-            .iter()
-            .any(|f| denied(std::fs::File::open(dir.join(f)).map(|_| ())))
+impl Blocked {
+    fn check(dir: &std::path::Path) -> Blocked {
+        let denied = |r: std::io::Result<()>| {
+            r.is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+        };
+        let all = denied(std::fs::read_dir(dir).map(|_| ()));
+        let file = |f: &str| all || denied(std::fs::File::open(dir.join(f)).map(|_| ()));
+        Blocked {
+            settings: file("settings.json"),
+            pcs: file("pcs.json"),
+            key: file("link-key"),
+        }
+    }
+
+    fn any(self) -> bool {
+        self.settings || self.pcs || self.key
+    }
+
+    fn text(self) -> String {
+        let what = match (self.key, self.settings || self.pcs) {
+            (true, true) => "so it can't connect, and it won't save changes",
+            (true, false) => "so it can't connect",
+            _ => "so your saved choices or paired PCs don't show, and it won't save changes",
+        };
+        format!(
+            "Lantern Link isn't allowed to open some of its saved files (in the lantern-link folder, inside the .config folder in your home folder), {what} until that's fixed. This usually happens after Lantern Link was run as administrator (with sudo), because the files then belong to the administrator. The files haven't been changed."
+        )
+    }
 }
 
 /// The same PC: the same address, or (over the internet, where a router
@@ -1466,7 +1548,8 @@ fn has_port(t: &str) -> bool {
     if let Some(rest) = t.strip_prefix('[') {
         return rest.contains("]:");
     }
-    t.rsplit_once(':').is_some_and(|(host, _)| !host.contains(':'))
+    t.rsplit_once(':')
+        .is_some_and(|(host, _)| !host.contains(':'))
 }
 
 pub fn check_address(text: &str) -> String {
@@ -1547,8 +1630,12 @@ impl Engine {
         // A settings folder this account may not open (made by running
         // Lantern Link with sudo once): say so, and don't show the welcome
         // page as if everything had been reset.
-        let folder_blocked = opts.dir.as_ref().is_some_and(|d| folder_blocked(d));
-        if folder_blocked {
+        let blocked = opts
+            .dir
+            .as_ref()
+            .map(|d| Blocked::check(d))
+            .unwrap_or_default();
+        if blocked.any() {
             settings.first_run = false;
         }
         let saved = opts
@@ -1606,7 +1693,8 @@ impl Engine {
             list_pending: false,
             login_trouble: String::new(),
             unsaved_settings: false,
-            folder_blocked,
+            blocked,
+            save_error: None,
             unsaved_pcs: false,
             last_save_try: 0,
             skew_us: 0,

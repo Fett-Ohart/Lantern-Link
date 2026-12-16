@@ -100,7 +100,7 @@ pub fn run() -> i32 {
         // every later start quietly hands over to.
         eprintln!(
             "Lantern Link couldn't open its window. A part of Qt it needs may be missing \
-             (QtQuick Controls). The messages above say which."
+             (Qt Quick Controls). The messages above say which."
         );
         1
     } else {

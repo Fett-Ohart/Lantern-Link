@@ -749,7 +749,7 @@ fn a_taken_port_is_explained() {
     e.call("set", &[json!("firstRun"), json!(false)]);
     e.call("setAway", &[json!(true)]);
     wait_for("the trouble to be shown", 5, || {
-        snap_trouble(&e).contains("already in use")
+        snap_trouble(&e).contains("already using")
     });
     // The router isn't asked to open anything for a copy without its port.
     std::thread::sleep(Duration::from_millis(1500));
@@ -792,7 +792,12 @@ fn the_router_is_asked_only_while_another_home_is_on() {
     });
     // With the port, so whoever types it in reaches this app's port.
     assert_eq!(
-        e.snapshot()["publicAddress"].as_str().unwrap().rsplit_once(':').unwrap().0,
+        e.snapshot()["publicAddress"]
+            .as_str()
+            .unwrap()
+            .rsplit_once(':')
+            .unwrap()
+            .0,
         "203.0.113.7"
     );
     assert!(
@@ -822,6 +827,14 @@ fn a_router_that_says_no_or_a_shared_address_is_explained() {
         ..Default::default()
     };
     let (e, _r) = away_with("router-no", no, 47912);
+    e.call("setAway", &[json!(true)]);
+    wait_for("taken", 10, || e.snapshot()["routerState"] == "taken");
+    assert_eq!(e.snapshot()["publicAddress"], "");
+    let no = lantern_link::upnp::fake::Setup {
+        refuse: Some(606),
+        ..Default::default()
+    };
+    let (e, _r) = away_with("router-no2", no, 47915);
     e.call("setAway", &[json!(true)]);
     wait_for("refused", 10, || e.snapshot()["routerState"] == "refused");
     assert_eq!(e.snapshot()["publicAddress"], "");
@@ -1371,7 +1384,11 @@ fn a_pc_that_doesnt_play_the_sound_is_sent_none() {
     quiet(&b);
     let got = b.e.received_from(&id_a);
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(b.e.received_from(&id_a), got, "nothing is sent while paused");
+    assert_eq!(
+        b.e.received_from(&id_a),
+        got,
+        "nothing is sent while paused"
+    );
 }
 
 #[test]
@@ -1393,7 +1410,13 @@ fn an_address_typed_without_a_port_gets_the_apps_own_port() {
     let make = |tag: &str, ip: &str, name: &str| {
         let dir = folder(tag);
         let heard = Arc::new(Heard::default());
-        let e = engine_at(&dir, heard.clone(), RouterLook::Off, 0, &format!("{ip}:{port}"));
+        let e = engine_at(
+            &dir,
+            heard.clone(),
+            RouterLook::Off,
+            0,
+            &format!("{ip}:{port}"),
+        );
         e.call("rename", &[json!(name)]);
         e.call("set", &[json!("firstRun"), json!(false)]);
         Pc { e, heard, dir }
@@ -1410,4 +1433,66 @@ fn an_address_typed_without_a_port_gets_the_apps_own_port() {
         !snap(&a)["shownCode"].as_str().unwrap().is_empty()
     });
     assert_eq!(snap(&a)["pairWith"], "Stream PC");
+}
+
+/// Files left by running Lantern Link with sudo can't be opened. They're
+/// never written over, and read once they can be opened again. (Only checked
+/// as an ordinary user: an administrator may open any file.)
+#[test]
+#[cfg(unix)]
+fn files_it_may_not_open_are_never_written_over() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = folder("blocked");
+    let a = [7u8; lantern_link::lock::KEY_LEN];
+    let saved = vec![SavedPc::new(a, "Stream PC", "192.168.0.42:47801", false)];
+    let s = Settings {
+        name: "Media PC".into(),
+        first_run: false,
+        style: "ember".into(),
+        ..Default::default()
+    };
+    write_private(&dir.join("settings.json"), &s.to_json()).unwrap();
+    write_private(&dir.join("pcs.json"), &pcs_json(&saved)).unwrap();
+    let lock = |f: &str, mode| {
+        std::fs::set_permissions(dir.join(f), std::fs::Permissions::from_mode(mode)).unwrap()
+    };
+    lock("settings.json", 0o000);
+    lock("pcs.json", 0o000);
+    if std::fs::File::open(dir.join("pcs.json")).is_ok() {
+        eprintln!("run as an ordinary user to check this");
+        return;
+    }
+    let e = engine_in(&dir, Arc::new(Heard::default()));
+    let t = snap_trouble(&e);
+    assert!(t.contains("saved choices or paired PCs don't show"), "{t}");
+    assert!(!t.contains("can't connect"), "{t}");
+    // The welcome page isn't shown as if everything were new.
+    assert_eq!(e.snapshot()["firstRun"], json!(false));
+    e.call("set", &[json!("style"), json!("console")]);
+    e.skip(SAVE_AGAIN_US + 1);
+    std::thread::sleep(Duration::from_millis(300));
+    lock("settings.json", 0o600);
+    lock("pcs.json", 0o600);
+    assert_eq!(Settings::load(&dir.join("settings.json")).style, "ember");
+    assert_eq!(load_pcs(&dir.join("pcs.json")), saved);
+    // Fixed while open: what's in the files is read, not written over.
+    e.skip(SAVE_AGAIN_US + 1);
+    wait_for("the files to be read", 5, || snap_trouble(&e).is_empty());
+    assert_eq!(e.snapshot()["style"], json!("ember"));
+    assert_eq!(e.snapshot()["name"], json!("Media PC"));
+    assert_eq!(load_pcs(&dir.join("pcs.json")), saved);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_failed_save_says_why() {
+    let dir = folder("savewhy");
+    // A folder where the settings file should be: it can't be saved.
+    let e = engine_in(&dir, Arc::new(Heard::default()));
+    std::fs::create_dir_all(dir.join("settings.json").join("x")).unwrap();
+    e.call("set", &[json!("style"), json!("console")]);
+    let t = snap_trouble(&e);
+    assert!(t.contains("couldn't save your changes"), "{t}");
+    assert!(!t.contains("free space") && !t.contains("full"), "{t}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -49,9 +49,11 @@ QtObject {
 
     // ---- A PC in another home --------------------------------------------
     property bool awayOn: false
-    // routerState: "checking" | "open" | "refused" | "shared"
+    // routerState: "checking" | "open" | "refused" | "taken" | "shared"
     property string routerState: "open"
-    readonly property string publicAddress: awayOn && routerState === "open" ? "203.0.113.24:47801" : ""
+    // Off: a router that opened the way in but didn't say the address.
+    property bool routerSaysAddress: true
+    readonly property string publicAddress: awayOn && routerState === "open" && routerSaysAddress ? "203.0.113.24:47801" : ""
 
     // ---- Problems --------------------------------------------------------
     // A plain sentence when Link can't run (its network port is taken, say).

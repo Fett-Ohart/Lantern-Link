@@ -260,8 +260,12 @@ fn ask(
                             outside: outside_text.clone(),
                         });
                     }
-                    // Taken by another PC, or refused: forwarded by hand
-                    // (asked again in a while).
+                    // Already opened to another PC in this home.
+                    Err(upnp::UpnpError::PortTaken) if !opened => {
+                        set(RouterInfo::new("taken"));
+                        break;
+                    }
+                    // Refused: forwarded by hand (asked again in a while).
                     Err(_) if !opened => {
                         set(RouterInfo::new("refused"));
                         break;

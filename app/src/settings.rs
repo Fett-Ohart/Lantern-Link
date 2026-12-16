@@ -255,55 +255,76 @@ pub fn load_pcs(path: &Path) -> Vec<SavedPc> {
         return Vec::new();
     };
     let mut out: Vec<SavedPc> = Vec::new();
-    for it in items.iter().take(MAX_SAVED) {
+    for it in &items {
+        if out.len() >= MAX_SAVED {
+            break;
+        }
         let Some(key) = it["key"].as_str().and_then(unhex::<KEY_LEN>) else {
             continue;
         };
-        let address = it["address"].as_str().unwrap_or("").to_string();
-        let Ok(mut addr) = address.parse::<std::net::SocketAddr>() else {
-            continue;
-        };
-        // Copies before this one linked at home on port 47800; every copy
-        // now uses Lantern Audio's home port.
-        let home = !it["away"].as_bool().unwrap_or(false) && lantern_link::net::allowed(addr.ip());
-        if home && addr.port() == lantern_link::net::LINK_PORT {
-            addr.set_port(lantern_link::net::HOME_PORT);
+        let said_away = it["away"].as_bool();
+        let address = device_name(&it["address"]);
+        let pc_address;
+        let away;
+        match address.parse::<std::net::SocketAddr>() {
+            Ok(mut addr) => {
+                // Copies before this one linked at home on port 47800; every
+                // copy now uses Lantern Audio's home port.
+                let home = !said_away.unwrap_or(false) && lantern_link::net::allowed(addr.ip());
+                if home && addr.port() == lantern_link::net::LINK_PORT {
+                    addr.set_port(lantern_link::net::HOME_PORT);
+                }
+                // A PC at home is only saved with a home or private address
+                // now. An older copy could save one it last heard over the
+                // internet: keep its pairing, as a PC in another home
+                // (always locked).
+                away = said_away.unwrap_or(false) || !lantern_link::net::allowed(addr.ip());
+                pc_address = addr.to_string();
+            }
+            // An address this copy can't read (a newer version's, say):
+            // keep the pairing, so the next save doesn't drop it. The PC is
+            // found again when it next says hello.
+            Err(_) => {
+                away = said_away.unwrap_or(true);
+                pc_address = address;
+            }
         }
-        // A PC at home is only saved with a home or private address now. An
-        // older copy could save one it last heard over the internet: keep
-        // its pairing, as a PC in another home (always locked).
-        let away = it["away"].as_bool().unwrap_or(false) || !lantern_link::net::allowed(addr.ip());
-        let mut pc = SavedPc::new(
-            key,
-            it["name"].as_str().unwrap_or(""),
-            &addr.to_string(),
-            away,
-        );
+        let mut pc = SavedPc::new(key, it["name"].as_str().unwrap_or(""), &pc_address, away);
         // A choice a newer version saved, which this one doesn't know, falls
         // back to sharing less, never more: no sound, or no sound sent.
-        pc.mode = match it["mode"].as_str() {
-            None => Mode::Both,
-            Some(k) => Mode::from_key(k).unwrap_or(Mode::Off),
+        pc.mode = match &it["mode"] {
+            Value::Null => Mode::Both,
+            v => v.as_str().and_then(Mode::from_key).unwrap_or(Mode::Off),
         };
-        match it["source"].as_str() {
-            Some(s) if SOURCES.contains(&s) => pc.source = s.into(),
-            Some(_) => {
-                pc.mode = match pc.mode {
-                    Mode::Both => Mode::Receive,
-                    Mode::Send => Mode::Off,
-                    m => m,
-                }
-            }
-            None => {}
+        let mut send_less = false;
+        match &it["source"] {
+            Value::Null => {}
+            v => match v.as_str().filter(|s| SOURCES.contains(s)) {
+                Some(s) => pc.source = s.into(),
+                None => send_less = true,
+            },
         }
-        pc.mix = it["mix"]
-            .as_str()
-            .filter(|s| MIXES.contains(s))
-            .unwrap_or("stream")
-            .into();
+        match &it["mix"] {
+            Value::Null => {}
+            v => match v.as_str().filter(|s| MIXES.contains(s)) {
+                Some(m) => pc.mix = m.into(),
+                // Only matters when Lantern Audio's mix is what's sent.
+                None => send_less |= pc.source == "lantern",
+            },
+        }
+        if send_less {
+            pc.mode = match pc.mode {
+                Mode::Both => Mode::Receive,
+                Mode::Send => Mode::Off,
+                m => m,
+            };
+        }
         pc.mic = device_name(&it["mic"]);
         pc.output = device_name(&it["output"]);
-        pc.paused = it["paused"].as_bool().unwrap_or(false);
+        pc.paused = match &it["paused"] {
+            Value::Null => false,
+            v => v.as_bool().unwrap_or(true),
+        };
         if !out.iter().any(|o| o.key == pc.key) {
             out.push(pc);
         }
@@ -335,7 +356,8 @@ pub fn write_private(path: &Path, value: &Value) -> std::io::Result<()> {
             let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
         }
     }
-    let tmp = path.with_extension("tmp");
+    // Its own side file, so two copies saving at once can't mix their files.
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     {
         use std::io::Write;
         let mut o = std::fs::OpenOptions::new();
@@ -455,12 +477,17 @@ mod tests {
         std::fs::write(
             &p,
             format!(
-                "[{},{},{},{},{}]",
+                "[{},{},{},{},{},{},{},{},{},{}]",
                 entry(1, r#","mode":"broadcast""#),
                 entry(2, r#","source":"game""#),
                 entry(3, r#","mode":"send","source":"game""#),
                 entry(4, r#","mode":"receive","source":"game""#),
-                entry(5, "")
+                entry(5, ""),
+                entry(6, r#","mode":["both"],"source":{"all":true}"#),
+                entry(7, r#","source":"lantern","mix":"party""#),
+                entry(8, r#","mix":"party""#),
+                entry(9, r#","paused":"yes""#),
+                entry(10, r#","mode":7"#)
             ),
         )
         .unwrap();
@@ -476,9 +503,37 @@ mod tests {
                 Mode::Receive,
                 Mode::Off,
                 Mode::Receive,
-                Mode::Both
+                Mode::Both,
+                Mode::Off,
+                Mode::Receive,
+                Mode::Both,
+                Mode::Both,
+                Mode::Off
             ]
         );
+        assert!(loaded[8].paused && !loaded[7].paused);
+        // An address this copy can't read keeps the pairing, as a PC in
+        // another home (always locked).
+        std::fs::write(
+            &p,
+            format!(
+                r#"[{{"key":"{}","address":"desk-pc.local:47801"}}]"#,
+                hex(&[1; KEY_LEN])
+            ),
+        )
+        .unwrap();
+        let kept = load_pcs(&p);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].address, "desk-pc.local:47801");
+        assert!(kept[0].away);
+        assert_eq!(load_pcs(&p), kept);
+        // Bad entries don't use up room meant for good ones.
+        let mut many: Vec<String> = (0..MAX_SAVED)
+            .map(|_| r#"{"key":"zz"}"#.to_string())
+            .collect();
+        many.push(entry(1, ""));
+        std::fs::write(&p, format!("[{}]", many.join(","))).unwrap();
+        assert_eq!(load_pcs(&p).len(), 1);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

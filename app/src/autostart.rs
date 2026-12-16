@@ -106,7 +106,7 @@ pub fn entry(program: &Path) -> Option<String> {
         "[Desktop Entry]\n\
          Type=Application\n\
          Name=Lantern Link\n\
-         Comment=Waits in the tray, ready to link your PCs\n\
+         Comment=Starts Lantern Link when you log in\n\
          Exec={exec} login\n\
          Icon=lantern-link\n\
          Terminal=false\n\

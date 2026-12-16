@@ -37,7 +37,7 @@ can use it to:
   sends sound to it, plays sound from it, or both at once.
 - **Choose what to send:** everything you hear on this PC, one
   microphone, only the apps you choose, or one of Lantern Audio's mixes
-  (Stream, Personal or Chat) when Lantern Audio is running.
+  (the stream mix, your mix or the voice chat mix) when Lantern Audio is running.
 - **Only the apps you choose:** Lantern Link adds a sound device called
   "Lantern Link: to" and the other PC's name. Point an app at it and only
   that app's sound goes to that PC.
@@ -117,9 +117,13 @@ PCs has to be reachable from outside on UDP port 47801:
   settings ("port forwarding": UDP port 47801 to this PC). Lantern Link
   tells you which port, and you can remove it the same way.
 - **Shared internet address:** some internet providers share one address
-  between several homes (called carrier-grade NAT), or there's a second
-  router in front of yours. Then nothing from outside can reach that PC, and
-  Lantern Link says so. The other PC can often be the reachable one instead.
+  between several homes (called carrier-grade NAT). Then nothing from
+  outside can reach that PC, and Lantern Link says so. If there's a second
+  router in front of yours instead, opening the port on that one fixes it.
+  Either way, the other PC can often be the reachable one instead.
+- **One PC per home:** only one PC in a home can be reached this way at a
+  time, since the router opens the port to one PC. Lantern Link says so if
+  another PC already has it.
 
 Only one of the two PCs needs to be reachable. Over the internet the sound
 is always locked. Linking two homes is built into the app, but it hasn't
@@ -168,7 +172,7 @@ been tested between two real homes yet.
 - **Automated tests:** every build runs unit tests, shared checks for the
   network code, tests with hostile packets, a test where two separate
   copies pair and send sound both ways, and tests that click through the
-  whole window: 48 tests for the app, 94 for the shared core and 100 for the
+  whole window: 60 tests for the app, 95 for the shared core and 113 for the
   window.
 
 ## Plans
@@ -191,6 +195,9 @@ These are still open:
 - **Windows:** there is only the small test app, which receives test sound
   and has been tried under Wine only. The Windows version in the picture
   above is planned.
+- **One at a time on the same PC:** Lantern Audio's built-in Link and this
+  app use the same network port, so only one of them can link on a PC at
+  once. On different PCs they find each other.
 - Bug checks keep running in rounds, and anything new they find shows up
   here.
 

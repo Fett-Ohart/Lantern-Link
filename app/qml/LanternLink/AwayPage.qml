@@ -49,8 +49,11 @@ Page {
         Column {
             width: parent.width; spacing: 12
             Note { width: parent.width; icon: "router"; tone: "ok"; size: 14; text: "Your router opened one way in for Lantern Link. It closes when you turn this off." }
-            Txt { text: "Your home's internet address"; color: pg.t.dim }
+            readonly property bool known: pg.link ? pg.link.publicAddress !== "" : false
+            Note { objectName: "away:unknown"; visible: !parent.known; width: parent.width; text: "Your router didn't say your home's internet address, so Lantern Link can't show it. The easy way: ask the other home to turn this on and send you their address, then connect to them below." }
+            Txt { visible: parent.known; text: "Your home's internet address"; color: pg.t.dim }
             Row {
+                visible: parent.known
                 spacing: 10
                 Txt {
                     objectName: "away:address"
@@ -63,18 +66,18 @@ Page {
                 PillButton { objectName: "away:show"; about: "Your home's internet address"; icon: pg.showAddress ? "eye-off" : "eye"; text: pg.showAddress ? "Hide" : "Show"; anchors.verticalCenter: parent.verticalCenter; onClicked: pg.showAddress = !pg.showAddress }
                 CopyButton { objectName: "away:copy"; about: "Your home's internet address"; what: pg.link ? pg.link.publicAddress : ""; anchors.verticalCenter: parent.verticalCenter }
             }
-            Note { width: parent.width; text: "Send it only to people you trust. They type it into Lantern Link on their PC. Their screen then shows a code, and this PC asks you to type it." }
+            Note { visible: parent.known; width: parent.width; text: "Send it only to people you trust. They type it into Lantern Link on their PC. Their screen then shows a code, and this PC asks you to type it." }
         }
     }
 
     Card {
         objectName: "away:refused"
-        visible: pg.on && pg.router === "refused"
+        visible: pg.on && (pg.router === "refused" || pg.router === "taken")
         width: pg.contentW
         Column {
             width: parent.width; spacing: 10
-            Note { width: parent.width; icon: "router"; tone: "warn"; size: 14; text: "Your router didn't open the way in, so PCs in other homes can't reach this one yet." }
-            Note { width: parent.width; text: "To fix it, turn on UPnP in your router's settings, or let port 47801 (UDP) through to this PC by hand. Only one of the two PCs needs to be reachable, so if the other home's router opens the way in, you can connect to them below." }
+            Note { width: parent.width; icon: "router"; tone: "warn"; size: 14; text: pg.router === "taken" ? "Your router's way in for Lantern Link is already open to another PC in your home, so PCs in other homes can't reach this one yet." : "Your router didn't open the way in, so PCs in other homes can't reach this one yet." }
+            Note { width: parent.width; text: pg.router === "taken" ? "Only one PC in a home can be reached this way at a time. To use this one, turn off \"Link with a PC in another home\" on the other PC, then turn it off and on again here. Or, if the other home's router opens the way in, connect to them below." : "To fix it, turn on UPnP in your router's settings, or let port 47801 (UDP) through to this PC by hand. Only one of the two PCs needs to be reachable, so if the other home's router opens the way in, you can connect to them below." }
             Note { visible: pg.link ? pg.link.homeOn : false; width: parent.width; text: "Linking with your PCs at home still works." }
         }
     }
@@ -85,8 +88,8 @@ Page {
         width: pg.contentW
         Column {
             width: parent.width; spacing: 10
-            Note { width: parent.width; icon: "away"; tone: "warn"; size: 14; text: "Your internet provider shares one address between many homes." }
-            Note { width: parent.width; text: "That means PCs in other homes can't reach this one, and no router setting can change it. Ask the other home to turn this on and send you their address, then connect to them below." + (pg.link && pg.link.homeOn ? " Linking with your PCs at home still works." : "") }
+            Note { width: parent.width; icon: "away"; tone: "warn"; size: 14; text: "PCs in other homes can't reach this one from the internet." }
+            Note { width: parent.width; text: "Most often your internet provider shares one address between many homes, which no setting can change. Sometimes there's a second router in front of yours (one from your internet provider, say), and opening the way in on that one fixes it. The easy way: ask the other home to turn this on and send you their address, then connect to them below." + (pg.link && pg.link.homeOn ? " Linking with your PCs at home still works." : "") }
         }
     }
 

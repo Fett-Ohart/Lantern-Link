@@ -93,7 +93,7 @@ pub fn real_options() -> Options {
                 .map(|l| Box::new(l) as Box<dyn lantern_link::lock::Lock>)
                 .map_err(|e| {
                     if e.kind() == std::io::ErrorKind::InvalidData {
-                        "This PC's Link key is damaged, so Lantern Link isn't connecting. Nothing was sent. Fixing it means a new key and pairing your PCs again, so Lantern Link won't do that by itself.".to_string()
+                        "This PC's secret key for locking the sound is damaged, so Lantern Link isn't connecting. Nothing was sent. Fixing it means a new key and pairing your PCs again, so Lantern Link won't do that by itself.".to_string()
                     } else {
                         "Lantern Link couldn't read or save this PC's key in your settings folder, so it isn't connecting. Nothing was sent. Check that your home folder has free space.".to_string()
                     }
