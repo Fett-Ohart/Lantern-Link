@@ -168,7 +168,7 @@ been tested between two real homes yet.
 - **Automated tests:** every build runs unit tests, shared checks for the
   network code, tests with hostile packets, a test where two separate
   copies pair and send sound both ways, and tests that click through the
-  whole window: 42 tests for the app, 94 for the shared core and 99 for the
+  whole window: 48 tests for the app, 94 for the shared core and 100 for the
   window.
 
 ## Plans
@@ -181,48 +181,22 @@ been tested between two real homes yet.
 
 ## Known issues
 
-The release check on December 16, 2026 found these, and they aren't fixed
-yet. None of them lets anyone hear your sound without pairing. Each one
-says where to look, if you'd like to help.
+The 14 problems that the December 16, 2026 release check found are fixed.
+These are still open:
 
-- **Uses more power than it needs when idle:** while any link is open, the
-  app checks for sound about 1,000 times a second, even when no other PC is
-  online. It should rest longer when nothing moved (`app/src/engine.rs`).
-- **Connecting by address ignores the port:** if two copies of Lantern Link
-  run at the same address on different ports, typing that address can reach
-  the wrong one. You still need the code to pair (`app/src/engine.rs`).
-- **A PC at home can be forgotten after a restart:** if the app ever saw a
-  home PC at an internet address, it saves that address, and then drops
-  the PC the next time it starts (`app/src/engine.rs`,
-  `app/src/settings.rs`).
-- **The report says Link couldn't start** while you're still on the
-  welcome page (`app/src/engine.rs`).
-- **One missed answer from the router closes the way in:** every 10
-  minutes the app asks the router to keep the port open. If the router
-  doesn't answer once, the app closes the port and says the router refused,
-  for a minute (`app/src/router.rs`).
-- **A damaged list of paired PCs can be lost:** if that file can't be read
-  (for example because of broken characters), it isn't kept aside first, so
-  the next save replaces it (`app/src/settings.rs`).
-- **No message if the window can't load:** for example when Qt Quick
-  Controls is missing, the app keeps running with no window and later starts
-  quit quietly (`app/src/lib.rs`).
-- **Two copies started at the very same moment can both run**
-  (`app/src/app_instance.rs`).
-- **Start at login can point at a missing program** after an update, or
-  after the AppImage is moved (`app/src/autostart.rs`).
-- **An empty or relative home folder setting (HOME) isn't caught**
-  (`app/src/autostart.rs`, `app/src/app_instance.rs`).
-- **The pretend PCs used for tests and pictures are still created in the
-  real app,** with a timer that runs all the time and costs a little
-  battery (`app/qml/LanternLink/Main.qml`).
-- **The Report a problem text is worked out on every change,** even while
-  it's closed (`app/qml/LanternLink/SettingsPage.qml`).
-- **The report isn't live:** its numbers can be a little old, and Copy can
-  copy the older text.
-- **A few comments are out of date,** and
-  [docs/APP-WINDOW.md](docs/APP-WINDOW.md) says `poll()` returns only what
-  changed, when it returns everything.
+- **The Lantern Link app and Lantern Audio don't find each other at home
+  yet.** They look for each other on different network ports (the app on
+  47800, Lantern Audio on 47801). Two Lantern Link apps find each other fine
+  (`app/src/core.rs`).
+- **Two-way sound between two real PCs isn't tried yet.** It's tested
+  between two copies of the app on one PC.
+- **Linking two different homes over the internet isn't tried yet** with
+  real PCs.
+- **Windows:** there is only the small test app, which receives test sound
+  and has been tried under Wine only. The Windows version in the picture
+  above is planned.
+- Bug checks keep running in rounds, and anything new they find shows up
+  here.
 
 ## How to help
 
