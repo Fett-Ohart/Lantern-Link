@@ -184,6 +184,38 @@ fn print_addresses() {
     }
 }
 
+/// A typed address that's one slip away from a home address (192.168...),
+/// like 192.169.1.5 or 129.168.1.5: the home address it most likely meant.
+fn near_miss(ip: std::net::IpAddr) -> Option<std::net::Ipv4Addr> {
+    let std::net::IpAddr::V4(v4) = ip else { return None };
+    let [a, b, c, d] = v4.octets();
+    if (a, b) == (192, 168) {
+        return None;
+    }
+    // One of the first two numbers is right and the other is off by a
+    // typo: a near digit, or two digits swapped.
+    let close = |x: u8, want: u8| {
+        let (xs, ws) = (x.to_string(), want.to_string());
+        let swapped = xs.len() == 3 && ws.len() == 3 && {
+            let (xb, wb) = (xs.as_bytes(), ws.as_bytes());
+            (0..2).any(|i| {
+                let mut t = xb.to_vec();
+                t.swap(i, i + 1);
+                t == wb
+            })
+        };
+        let one_digit = xs.len() == ws.len() && xs.bytes().zip(ws.bytes()).filter(|(p, q)| p != q).count() == 1;
+        let dropped = xs.len() + 1 == ws.len() && (0..ws.len()).any(|i| {
+            let mut w = ws.clone();
+            w.remove(i);
+            w == xs
+        });
+        swapped || one_digit || dropped
+    };
+    let near = (a == 192 && close(b, 168)) || (b == 168 && close(a, 192));
+    near.then(|| std::net::Ipv4Addr::new(192, 168, c, d))
+}
+
 /// Ask for the other PC's address.
 fn ask_address() {
     println!();
@@ -455,6 +487,10 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
                         println!("This app can't use that kind of address (IPv6). Please type the other address, with dots.")
                     }
                     Ok(a) => {
+                        if let Some(m) = near_miss(a.ip()) {
+                            println!("Did you mean {m}? Home addresses usually start with 192.168. If so,");
+                            println!("type it again. Trying {a} anyway.");
+                        }
                         if targets.is_empty() {
                             println!("Looking for Lantern Audio at {a}...");
                         } else {
@@ -485,9 +521,9 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
             && last_hint.elapsed() >= Duration::from_secs(20)
         {
             last_hint = Instant::now();
-            println!("No answer from Lantern Audio yet. Please check the address you typed,");
-            println!("and ask the other person to check that Lantern Audio is open on the Link");
-            println!("page with \"Let the test app connect\" on and the way in shown as open.");
+            println!("No answer from Lantern Audio yet. Please check the address you typed.");
+            println!("For a PC at home, it's the big address on Lantern Audio's Lantern Link");
+            println!("page. Also check that \"Let the test app connect\" is on there.");
             println!("Still trying. (You can type the address again if it was wrong.)");
             flush();
         }
@@ -580,6 +616,7 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
     let mut matches = [0u64; 3];
     let mut wrong = 0u64;
     let mut last_print = Instant::now();
+    let mut printed_received = 0u64;
     let mut last_received = 0u64;
     let mut quiet_since = Instant::now();
     let mut warned_quiet = false;
@@ -668,14 +705,18 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
         }
         if last_print.elapsed() >= Duration::from_secs(5) {
             last_print = Instant::now();
-            // Short, so it fits the window; the report has the rest.
-            println!(
-                "{:>5.0} s  sound arrived: {}  missing: {}  delay: {:.0} ms",
-                start.elapsed().as_secs_f64(),
-                s.received,
-                s.lost + s.late,
-                s.delay_ms_avg,
-            );
+            // Short, so it fits the window; the report has the rest. Says
+            // plainly whether sound is coming in right now, so "arrived"
+            // never reads as playing while nothing comes (owner's test,
+            // Dec 16 2026).
+            let t = start.elapsed().as_secs_f64();
+            if s.received == printed_received {
+                println!("{t:>5.0} s  waiting for sound: nothing came in the last 5 seconds");
+            } else {
+                let doing = if out.plays() { "playing" } else { "checking (no speakers)" };
+                println!("{t:>5.0} s  {doing}  arrived: {}  missing: {}  delay: {:.0} ms", s.received, s.lost + s.late, s.delay_ms_avg);
+            }
+            printed_received = s.received;
             flush();
         }
         out.wait();
@@ -963,7 +1004,8 @@ enum Output {
     #[cfg(windows)]
     Speakers(wave::WaveOut),
     #[cfg(unix)]
-    Player(std::process::Child, Pacing),
+    /// A sound player program, and its name (said in the report).
+    Player(std::process::Child, Pacing, &'static str),
     Timer(Pacing),
 }
 
@@ -1002,9 +1044,12 @@ impl Output {
             return Output::Speakers(w);
         }
         #[cfg(unix)]
+        // pacat first: it goes through the desktop's sound server (PipeWire
+        // or PulseAudio), so the sound comes out where the desktop's other
+        // sound does. aplay can pick a sound card nobody listens to.
         for (cmd, args) in [
-            ("aplay", &["-q", "-t", "raw", "-f", "S16_LE", "-r", "48000", "-c", "2", "-"][..]),
             ("pacat", &["--raw", "--format=s16le", "--rate=48000", "--channels=2"][..]),
+            ("aplay", &["-q", "-t", "raw", "-f", "S16_LE", "-r", "48000", "-c", "2", "-"][..]),
             ("pw-play", &["--format", "s16", "--rate", "48000", "--channels", "2", "-"][..]),
         ] {
             let spawned = std::process::Command::new(cmd)
@@ -1016,11 +1061,16 @@ impl Output {
             if let Ok(mut child) = spawned {
                 std::thread::sleep(Duration::from_millis(300));
                 if let Ok(None) = child.try_wait() {
-                    return Output::Player(child, Pacing::new());
+                    return Output::Player(child, Pacing::new(), cmd);
                 }
             }
         }
         Output::Timer(Pacing::new())
+    }
+
+    /// Whether the sound is played out loud (not only checked).
+    fn plays(&self) -> bool {
+        !matches!(self, Output::Timer(_))
     }
 
     fn describe(&self) -> String {
@@ -1028,7 +1078,7 @@ impl Output {
             #[cfg(windows)]
             Output::Speakers(_) => "playing through this PC's speakers (the default Windows sound output)".into(),
             #[cfg(unix)]
-            Output::Player(..) => "playing through this PC's speakers".into(),
+            Output::Player(_, _, cmd) => format!("playing through this PC's speakers (with {cmd})"),
             Output::Timer(_) => "No speakers found, or sound is off. The app still checks every bit of sound that arrives.".into(),
         }
     }
@@ -1038,7 +1088,7 @@ impl Output {
             #[cfg(windows)]
             Output::Speakers(w) => w.free(),
             #[cfg(unix)]
-            Output::Player(_, p) => p.wanted(),
+            Output::Player(_, p, _) => p.wanted(),
             Output::Timer(p) => p.wanted(),
         }
     }
@@ -1053,7 +1103,7 @@ impl Output {
                 }
             }
             #[cfg(unix)]
-            Output::Player(child, _) => {
+            Output::Player(child, _, _) => {
                 let ok = child.stdin.as_mut().map(|i| i.write_all(&samples_bytes(s)).is_ok()).unwrap_or(false);
                 if !ok {
                     println!("The sound player stopped; carrying on without sound.");
@@ -1074,7 +1124,7 @@ impl Output {
 #[cfg(unix)]
 impl Drop for Output {
     fn drop(&mut self) {
-        if let Output::Player(child, _) = self {
+        if let Output::Player(child, _, _) = self {
             drop(child.stdin.take());
             let _ = child.kill();
             let _ = child.wait();
@@ -1366,5 +1416,31 @@ mod winbits {
         let wide: Vec<u16> = p.as_os_str().encode_wide().collect();
         let text = String::from_utf16_lossy(&wide);
         let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{text}\"")).spawn();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::near_miss;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    fn v4(a: u8, b: u8, c: u8, d: u8) -> IpAddr {
+        IpAddr::V4(Ipv4Addr::new(a, b, c, d))
+    }
+
+    #[test]
+    fn typos_of_a_home_address_are_caught() {
+        let want = Some(Ipv4Addr::new(192, 168, 1, 233));
+        for typo in [v4(192, 169, 1, 233), v4(192, 186, 1, 233), v4(192, 16, 1, 233), v4(129, 168, 1, 233), v4(193, 168, 1, 233), v4(19, 168, 1, 233)] {
+            assert_eq!(near_miss(typo), want, "{typo}");
+        }
+    }
+
+    #[test]
+    fn real_addresses_are_left_alone() {
+        for fine in [v4(192, 168, 1, 233), v4(10, 0, 0, 5), v4(81, 2, 69, 160), v4(172, 16, 0, 2), v4(8, 8, 8, 8), v4(192, 0, 2, 1)] {
+            assert_eq!(near_miss(fine), None, "{fine}");
+        }
+        assert_eq!(near_miss("::1".parse().unwrap()), None);
     }
 }

@@ -31,11 +31,21 @@ Audio (Linux) or the small Lantern Link receiver (Windows, later).
 | Demo (`src/link_demo.rs`, Link page) | Done: "This PC", a pretend "Streaming PC" and a pretend stranger on one PC. |
 | Two separate copies (`tests/link_two_copies.rs`) | Done: two processes pair (one wrong code first) and send one second of sound each way at real speed. |
 | Sound in and out (PipeWire, `src/link_audio.rs`) | Done and checked in a test PipeWire: a Lantern mix read in 5 ms blocks, and Link sound played out of its own device. |
-| Finding PCs on the network by themselves (`link_live.rs`) | Done: while "Link with my PCs at home" is on, a small hello goes out on the home network every 3 seconds (UDP port 47801). It holds this PC's name and its id; nothing else, and never past the home network. Off by default. |
+| Finding PCs on the network by themselves (`link_live.rs`) | Done: while "Link with my PCs at home" is on, a small hello goes out on the home network every 3 seconds (UDP port 47801). It holds this PC's Link name and its id; nothing else, and never past the home network. Off by default. |
+| This PC's Link name | "Lantern PC" unless the person picks another with Rename on the Lantern Link page (setting `link_pc_name`, up to 40 characters). The computer's own name (its hostname) is never sent, since it can hold a person's name (owner's rule, Dec 16 2026). |
 | Real home test (Dec 16 2026) | Done: Lantern Audio on a SteamOS desktop sent locked test sound over Wi-Fi to the Linux test app on a Linux Mint laptop for 4.6 minutes: 21312 of 21312 blocks exact, none lost, 43 ms delay on average (98 ms at worst), and it sounded smooth. The sound paused twice; see the buffer notes below. |
 
 The way in from the internet is only open while the test with a PC
 somewhere else is on.
+
+After the first real home test (Dec 16 2026) the test screen was made
+clearer: the home address comes first, in big type, with its own Copy
+button; the router only comes up under "For a PC in another home", and
+always says that PCs at home aren't affected; the test sound starts by
+itself once paired. The test app says "waiting for sound" or "playing" every
+5 seconds, asks "Did you mean 192.168...?" for a near-miss address like
+192.169..., and plays through `pacat` first (the desktop's sound server),
+then `aplay`, then `pw-play`, naming the one it used in its report.
 
 ## Keeping sound steady: the adaptive buffer
 
