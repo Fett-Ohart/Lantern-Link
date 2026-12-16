@@ -261,6 +261,8 @@ fn main() {
         }
         winbits::catch_close();
     }
+    #[cfg(unix)]
+    unix_close::catch_close();
     let lines = typed_lines();
     let code = if o.send { send(&o, &lines) } else { receive(&o, &lines) };
     // Opened by a double-click, the window would vanish before anyone
@@ -313,7 +315,68 @@ fn open_in_a_terminal() {
     }
 }
 
+/// Ctrl+C, closing the terminal window, or being asked to stop: like the
+/// window's X on Windows, the app saves its report and tells the other PC.
+#[cfg(unix)]
+mod unix_close {
+    use std::ffi::c_int;
+    use std::sync::atomic::Ordering;
+
+    const SIGHUP: c_int = 1;
+    const SIGINT: c_int = 2;
+    const SIGTERM: c_int = 15;
+
+    unsafe extern "C" {
+        fn signal(sig: c_int, handler: extern "C" fn(c_int)) -> usize;
+        fn _exit(code: c_int) -> !;
+    }
+
+    /// Only does what's safe inside a signal handler: atomics and `_exit`.
+    /// With nothing to save (or on a second Ctrl+C) the app ends at once.
+    extern "C" fn on_signal(sig: c_int) {
+        if super::CLOSING.swap(true, Ordering::SeqCst) || super::CLOSED.load(Ordering::SeqCst) {
+            // SAFETY: `_exit` is safe to call from a signal handler.
+            unsafe { _exit(128 + sig) }
+        }
+    }
+
+    pub fn catch_close() {
+        for sig in [SIGHUP, SIGINT, SIGTERM] {
+            // SAFETY: `on_signal` is a plain function that lives for the
+            // whole app and only touches atomics.
+            unsafe { signal(sig, on_signal) };
+        }
+    }
+}
+
 // ---------------------------------------------------------------- sending
+
+/// Ask for the pairing code (or read it from --code-from) and type it in,
+/// asking again if it can't be used.
+fn type_code(o: &Opts, lines: &Receiver<Option<String>>, link: &mut UdpLink, id: LinkId) {
+    loop {
+        let code = match &o.code_from {
+            Some(f) => wait_for_file(f),
+            None => {
+                print!("Type the code the test app shows, then press Enter: ");
+                flush();
+                match next_line(lines) {
+                    Some(l) => l,
+                    None => return,
+                }
+            }
+        };
+        match link.enter_code(id, &code) {
+            Ok(()) => return,
+            Err(e) => {
+                println!("Code not accepted: {e}");
+                if o.code_from.is_some() {
+                    return;
+                }
+            }
+        }
+    }
+}
 
 fn send(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
     println!("Lantern Link test app {VERSION}: SENDING test sound ({})", o.sound.label());
@@ -338,33 +401,26 @@ fn send(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
         {
             break;
         }
-        // Enter stops the sender once it is sending.
-        if let Ok(Some(_)) = lines.try_recv()
-            && pacer.is_some()
+        // Enter stops the sender once it is sending. Until then, typed
+        // lines are left for the code.
+        if pacer.is_some()
+            && let Ok(Some(_)) = lines.try_recv()
         {
             break;
         }
         for ev in link.poll() {
             match ev {
-                LinkEvent::PairingAsked(id) => {
-                    let code = match &o.code_from {
-                        Some(f) => wait_for_file(f),
-                        None => {
-                            print!("Type the code the test app shows, then press Enter: ");
-                            flush();
-                            next_line(lines).unwrap_or_default()
-                        }
-                    };
-                    if let Err(e) = link.enter_code(id, &code) {
-                        println!("Code not accepted: {e}");
-                    }
-                }
+                LinkEvent::PairingAsked(id) => type_code(o, lines, &mut link, id),
                 LinkEvent::Paired(id) => {
                     println!("Paired. Sending {} now. Press Enter to stop.", o.sound.label());
                     peer = Some(id);
                     pacer = Some(Pacer::new(o.sound, link.clock()));
                 }
-                LinkEvent::WrongCode(_) => println!("That code was wrong."),
+                LinkEvent::WrongCode(id) => {
+                    println!("That code was wrong.");
+                    // The test app still shows the same code: type it again.
+                    type_code(o, lines, &mut link, id);
+                }
                 LinkEvent::Forgotten(id) if Some(id) == peer => {
                     println!("The test app finished the test.");
                     pacer = None;
@@ -475,7 +531,8 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
     }
     let started_looking = Instant::now();
     let mut last_hello = Instant::now() - Duration::from_secs(5);
-    let mut trying_since: Option<Instant> = None;
+    // An address given with --connect counts as typed, so the hints come.
+    let mut trying_since: Option<Instant> = (!targets.is_empty()).then(Instant::now);
     let mut last_hint = Instant::now();
     let mut peer: Option<LinkId> = None;
     // When a code is due (now, or after a short wait), and how many shown.
@@ -784,8 +841,11 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
     println!();
     // Two quick questions, if someone is there to answer. Extra Enters
     // pressed earlier don't answer them.
+    // Not with --seconds: a timed run (a script) stops by itself.
     while lines.try_recv().is_ok() {}
-    report.smooth = ask(lines, "Did the sound play smoothly? Type y or n, then Enter (or just Enter to skip): ");
+    if o.seconds.is_none() {
+        report.smooth = ask(lines, "Did the sound play smoothly? Type y or n, then Enter (or just Enter to skip): ");
+    }
     if report.smooth.is_some() {
         report.obs = ask(lines, "Only if you had OBS open: did its Desktop Audio meter move with the sound? Type y or n. Then press Enter. If you didn't have OBS open, just press Enter: ");
     }

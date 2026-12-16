@@ -168,6 +168,11 @@ silent.
 - **The code was wrong:** just type it again. After 3 wrong tries, or if it
   isn't typed within 5 minutes, the test app shows a new code by itself
   (up to 8 codes; after that, start the test app again).
+- **"The other PC uses a different version of Lantern Link":** the test app
+  and Lantern Audio don't speak the same version. Get the newest of both.
+  Lantern Audio says the same on its Link page.
+- **Closing early:** pressing Ctrl+C, closing the window (or, on Linux, the
+  terminal) still saves the report and tells Lantern Audio the test ended.
 - **The numbers move but there's no sound:** check the volume and that the
   right speakers are the default sound output.
 - **Lots of gaps over the internet:** try again from a wired connection, or

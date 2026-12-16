@@ -94,6 +94,8 @@ const MOVE_QUIET_US: u64 = 4 * PING_US;
 const START_HOLD_US: u64 = 1_000_000;
 /// Most addresses held back at once; the oldest is let go first.
 const MAX_HELD_STARTS: usize = 64;
+/// Least time between two answers to copies of another version (0.5 s).
+const VERSION_ANSWER_GAP_US: u64 = 500_000;
 
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -509,8 +511,16 @@ struct Peer {
     last_report: u64,
     /// What the other PC last said about the sound we send it.
     remote: Option<LinkStats>,
-    /// When this PC was last heard from, on this copy's clock.
+    /// When this PC was last heard from, on this copy's clock. Once it has
+    /// a saved key, only packets its key proved count (a session start the
+    /// lock took, or a locked packet), so packets faked with its id and
+    /// address can't make it look connected.
     heard: u64,
+    /// A session start older than the last one taken was taken from the
+    /// PC's known address (it restarted with its clock behind, see
+    /// SessionInit). Allowed once until a locked packet proves the session,
+    /// so one recorded start played back can't be taken again and again.
+    came_back_used: bool,
 }
 
 impl Peer {
@@ -540,6 +550,7 @@ impl Peer {
             last_report: 0,
             remote: None,
             heard: 0,
+            came_back_used: false,
         }
     }
 
@@ -610,6 +621,8 @@ pub struct UdpLink {
     lock_sound: bool,
     /// Addresses whose last session start the lock turned down, and when.
     held_starts: HashMap<SocketAddr, u64>,
+    /// When a copy of another version was last answered (see `handle`).
+    last_version_answer: u64,
 }
 
 /// A network error from the system in plain words for the window. The
@@ -656,6 +669,7 @@ impl UdpLink {
             allow_internet: false,
             lock_sound: true,
             held_starts: HashMap::new(),
+            last_version_answer: 0,
         })
     }
 
@@ -936,6 +950,20 @@ impl UdpLink {
                 // A Lantern Link copy of another version: the person needs
                 // to know, rather than blame the address.
                 self.totals.other_version += 1;
+                // Answer with a short hello of this version, so the other
+                // copy can say so too. Never to its own answers (that kind
+                // byte), so two copies don't keep answering each other; at
+                // most twice a second, and never bigger than what came, so
+                // a faked sender address can't turn this into a flood.
+                let now = self.clock();
+                let answer = self.packet(Kind::HelloBack, &[0]);
+                if data.get(5) != Some(&(Kind::HelloBack as u8))
+                    && data.len() >= answer.len()
+                    && (self.last_version_answer == 0 || now.saturating_sub(self.last_version_answer) >= VERSION_ANSWER_GAP_US)
+                {
+                    self.last_version_answer = now.max(1);
+                    let _ = self.send_to(from, &answer);
+                }
             } else {
                 self.totals.malformed += 1;
             }
@@ -945,8 +973,11 @@ impl UdpLink {
             return;
         }
         let now = self.clock();
+        // A paired PC counts as heard only from packets its key proved (see
+        // `heard`): anyone can send a packet with its id and address.
         if let Some(p) = self.peers.get_mut(&sender)
             && p.addr == from
+            && p.key.is_none()
         {
             p.heard = now;
         }
@@ -988,7 +1019,9 @@ impl UdpLink {
                     return;
                 }
                 p.info.name = name;
-                p.heard = now;
+                if p.key.is_none() {
+                    p.heard = now;
+                }
                 // A PC that is pairing or paired keeps its address; a PC
                 // that has only said hello (or a saved one coming back) may
                 // move. A saved one still has to prove its key.
@@ -1249,8 +1282,9 @@ impl UdpLink {
                 // stamps. Once the session here has gone quiet (and nothing
                 // was taken since), such a start is taken from the PC's
                 // known address only; it can't move the address.
-                let came_back = p.session.is_none() && p.reply_cache.is_none() && from == p.addr;
-                if ans.stamp <= p.their_stamp && !came_back {
+                let came_back = p.session.is_none() && p.reply_cache.is_none() && from == p.addr && !p.came_back_used;
+                let old = ans.stamp <= p.their_stamp;
+                if old && !came_back {
                     let addr = p.addr;
                     // An old start played back, or a repeat whose reply
                     // went missing.
@@ -1260,10 +1294,21 @@ impl UdpLink {
                         p.last_answer = now;
                         let pkt = packet(me, Kind::SessionReply, &[&st.to_le_bytes()[..], reply].concat());
                         let _ = self.send_to(addr, &pkt);
+                    } else if from == p.addr && p.session.is_some() {
+                        // Not held while a session works at this address:
+                        // a start played back with the PC's own address
+                        // would hold up the real PC's next start (it
+                        // restarted). Counted as an answer instead, so
+                        // replays still cost at most a few key exchanges a
+                        // second.
+                        p.last_answer = now;
                     } else {
                         self.hold_starts_from(from, now);
                     }
                     return;
+                }
+                if old {
+                    p.came_back_used = true;
                 }
                 if p.addr != from {
                     p.addr = from;
@@ -1271,11 +1316,16 @@ impl UdpLink {
                 }
                 let addr = p.addr;
                 p.last_answer = now;
-                p.their_stamp = ans.stamp;
+                // Never lowered: an older start is only taken as above.
+                p.their_stamp = p.their_stamp.max(ans.stamp);
                 p.reply_cache = Some((ans.stamp, ans.reply.clone()));
                 p.session = Some(Session { sealer: ans.sealer, counter: 1, window: ReplayWindow::default() });
                 p.opened = now;
+                p.heard = now;
                 p.handshake = None;
+                // A new session: the other PC counts its blocks from
+                // wherever it likes (from 0 if it restarted).
+                p.buffer.restart();
                 let pkt = packet(me, Kind::SessionReply, &[&ans.stamp.to_le_bytes()[..], &ans.reply].concat());
                 let _ = self.send_to(addr, &pkt);
                 self.session_up(sender);
@@ -1295,6 +1345,8 @@ impl UdpLink {
                     Ok(sealer) => {
                         p.session = Some(Session { sealer, counter: 1, window: ReplayWindow::default() });
                         p.opened = now;
+                        p.heard = now;
+                        p.buffer.restart();
                         self.session_up(sender);
                     }
                     Err(_) => self.totals.refused += 1,
@@ -1328,6 +1380,9 @@ impl UdpLink {
                     return;
                 }
                 p.opened = now;
+                p.heard = now;
+                // Real traffic: the session is the PC's own.
+                p.came_back_used = false;
                 self.inner(sender, inner, &plain[1..]);
             }
             Kind::Audio => {
@@ -1980,10 +2035,43 @@ mod tests {
         a.handle(from, &old);
         assert_eq!(a.totals().other_version, 1);
         assert_eq!(a.totals().malformed, 0);
+        a.last_version_answer = 0;
         a.handle(from, b"LLNK");
         a.handle(from, b"not a link packet at all");
         assert_eq!(a.totals().other_version, 1);
         assert_eq!(a.totals().malformed, 2);
+    }
+
+    /// A copy of another version is answered (a short hello of this
+    /// version), so it can tell the person too; the answers are few and
+    /// small, and a copy's own answer isn't answered.
+    #[test]
+    fn a_copy_of_another_version_is_told_too() {
+        let mut a = UdpLink::new("This PC", "127.0.0.1:0").unwrap();
+        let other = UdpSocket::bind("127.0.0.1:0").unwrap();
+        other.set_read_timeout(Some(std::time::Duration::from_millis(300))).unwrap();
+        let from = other.local_addr().unwrap();
+        let mut hello = packet(LinkId([5; 16]), Kind::Hello, &[5, b'O', b'l', b'd', b'P', b'C']);
+        hello[4] = VERSION + 1;
+        let mut buf = [0u8; 2048];
+        a.handle(from, &hello);
+        let (n, _) = other.recv_from(&mut buf).expect("an answer");
+        assert!(n <= hello.len(), "the answer is no bigger than what came");
+        assert_eq!(&buf[..4], MAGIC);
+        assert_eq!(buf[4], VERSION);
+        // A burst gets no more answers for a moment.
+        for _ in 0..50 {
+            a.handle(from, &hello);
+        }
+        assert!(other.recv_from(&mut buf).is_err(), "at most one answer per half second");
+        assert_eq!(a.totals().other_version, 51);
+        // A copy's own answer (a HelloBack), and tiny packets, aren't answered.
+        a.last_version_answer = 0;
+        let mut back = packet(LinkId([5; 16]), Kind::HelloBack, &[0]);
+        back[4] = VERSION + 1;
+        a.handle(from, &back);
+        a.handle(from, &[b'L', b'L', b'N', b'K', VERSION + 1, 1]);
+        assert!(other.recv_from(&mut buf).is_err());
     }
 
     #[test]
@@ -2784,7 +2872,7 @@ mod tests {
         a.peers.get_mut(&bi).unwrap().last_answer = 0;
         a.handle(b_addr, &session_init(&b, &a, older));
         assert!(a.peers[&bi].ready(), "the start from the known address is taken");
-        assert_eq!(a.peers[&bi].their_stamp, older);
+        assert_eq!(a.peers[&bi].their_stamp, taken, "the last stamp taken is never lowered");
         let mut back = false;
         for _ in 0..800 {
             a.poll();
@@ -2827,6 +2915,126 @@ mod tests {
         assert_eq!(a.peer_addr(bi), Some(known), "the address didn't move");
         assert!(!a.peers[&bi].ready(), "not marked ready");
         assert_eq!(a.peers[&bi].their_stamp, taken);
+    }
+
+    /// One start recorded earlier and played back with the paired PC's own
+    /// address while that PC is off is taken once at most, never again
+    /// after later quiet spells, and never lowers the last stamp taken.
+    #[test]
+    fn an_old_start_played_back_from_the_known_address_is_taken_once_at_most() {
+        let (mut a, b) = ready_pair();
+        let bi = b.id();
+        let known = a.peer_addr(bi).unwrap();
+        let taken = a.clock();
+        a.peers.get_mut(&bi).unwrap().their_stamp = taken;
+        let old = session_init(&b, &a, taken - 5_000_000);
+        drop(b);
+        let mut taken_times = 0;
+        for _ in 0..5 {
+            a.peers.get_mut(&bi).unwrap().opened = a.clock() - SESSION_QUIET_US;
+            a.keep_in_touch();
+            assert!(a.peers[&bi].session.is_none());
+            a.peers.get_mut(&bi).unwrap().last_answer = 0;
+            a.held_starts.clear();
+            // Some time passes, so `heard` would move if it were refreshed.
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            let heard = a.peers[&bi].heard;
+            a.handle(known, &old);
+            if a.peers[&bi].ready() {
+                taken_times += 1;
+            } else {
+                assert_eq!(a.peers[&bi].heard, heard, "a refused start doesn't count as hearing from the PC");
+            }
+            assert_eq!(a.peers[&bi].their_stamp, taken);
+        }
+        assert!(taken_times <= 1, "taken {taken_times} times");
+    }
+
+    /// After a start taken that way, real locked traffic from the PC proves
+    /// the session, so a later restart with its clock behind is taken again.
+    #[test]
+    fn locked_traffic_lets_an_older_start_be_taken_again() {
+        let (mut a, mut b) = ready_pair();
+        let (ai, bi) = (a.id(), b.id());
+        let known = a.peer_addr(bi).unwrap();
+        let taken = a.clock();
+        a.peers.get_mut(&bi).unwrap().their_stamp = taken;
+        a.peers.get_mut(&bi).unwrap().came_back_used = true;
+        // Locked traffic from b (pings) clears it.
+        assert!(settle_udp(&mut a, &mut b, |a, _| !a.peers[&bi].came_back_used));
+        a.peers.get_mut(&bi).unwrap().opened = a.clock() - SESSION_QUIET_US;
+        a.keep_in_touch();
+        // When a has the lower id it starts its own session here, and the
+        // lower id's start wins; drop it so the test doesn't depend on
+        // which PC drew the lower id.
+        a.peers.get_mut(&bi).unwrap().handshake = None;
+        a.peers.get_mut(&bi).unwrap().last_answer = 0;
+        a.handle(known, &session_init(&b, &a, taken - 1_000_000));
+        assert!(a.peers[&bi].ready(), "taken from the known address");
+        let _ = ai;
+    }
+
+    /// During a live session, an old start played back with the PC's own
+    /// address doesn't hold that address, so the real PC's new start (it
+    /// restarted) is taken at once.
+    #[test]
+    fn an_old_start_played_back_during_a_session_doesnt_hold_up_the_real_one() {
+        let (mut a, b) = ready_pair();
+        let bi = b.id();
+        let known = a.peer_addr(bi).unwrap();
+        let taken = a.clock();
+        a.peers.get_mut(&bi).unwrap().their_stamp = taken;
+        a.peers.get_mut(&bi).unwrap().last_answer = 0;
+        a.handle(known, &session_init(&b, &a, taken - 5_000_000));
+        assert!(!a.held_starts.contains_key(&known), "the PC's own address isn't held");
+        a.peers.get_mut(&bi).unwrap().last_answer = 0;
+        let fresh = session_init(&b, &a, a.clock() + 1);
+        let before = a.peers[&bi].their_stamp;
+        a.handle(known, &fresh);
+        assert!(a.peers[&bi].their_stamp > before, "the real PC's new start is taken");
+        assert!(a.peers[&bi].ready());
+    }
+
+    /// Old starts played back with the PC's own address during a session
+    /// count as answers, so a flood of them costs a few key exchanges a
+    /// second at most, not one each.
+    #[test]
+    fn old_starts_played_back_during_a_session_are_limited() {
+        let (mut a, b) = ready_pair();
+        let bi = b.id();
+        let known = a.peer_addr(bi).unwrap();
+        let taken = a.clock();
+        a.peers.get_mut(&bi).unwrap().their_stamp = taken;
+        a.peers.get_mut(&bi).unwrap().last_answer = 0;
+        a.handle(known, &session_init(&b, &a, taken - 5_000_000));
+        let first = a.peers[&bi].last_answer;
+        assert!(first > 0, "a replay during a session counts as an answer");
+        let refused = a.totals.refused;
+        for _ in 0..50 {
+            a.handle(known, &session_init(&b, &a, taken - 5_000_000));
+        }
+        assert_eq!(a.totals.refused, refused, "the rest wait for the answer gap, before any key exchange");
+        assert!(a.peers[&bi].ready(), "the live session is untouched");
+    }
+
+    /// A new session (the sending PC restarted, so it counts its blocks
+    /// from 0 again) is played at once, not dropped as late.
+    #[test]
+    fn a_new_session_starts_the_block_count_again() {
+        let (mut a, mut b) = ready_pair();
+        let ai = a.id();
+        assert_eq!(send_and_play(&mut b, &mut a, 300).len(), 300);
+        // b starts a new session, as after a restart.
+        let p = b.peers.get_mut(&ai).unwrap();
+        p.session = None;
+        p.hs_sent = 0;
+        p.reply_cache = None;
+        b.keep_in_touch();
+        let stamp = b.peers[&ai].my_stamp;
+        assert!(settle_udp(&mut a, &mut b, |_, b| b.peers[&ai].ready()));
+        assert_eq!(a.peers[&b.id()].their_stamp, stamp, "a took the new start");
+        let got = send_and_play(&mut b, &mut a, 50);
+        assert_eq!(got.len(), 50, "late: {}", a.stats(b.id()).late);
     }
 
     /// An IPv6 address can't be reached from this copy's IPv4 socket: a
