@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lantern Link contributors
+// A row of pill buttons where one is picked, like "Sends to it / Both / Off".
+// options: [[value, label], ...]
+import QtQuick
+import LanternLink
+
+Flow {
+    id: ch
+    property var options: []
+    property string value: ""
+    property string name: ""
+    // Never wider than this; narrower when the pills fit in less.
+    property real maxWidth: 10000
+    signal picked(string value)
+    readonly property var t: Theme.c
+    spacing: 8
+    readonly property real naturalWidth: {
+        var w = 0
+        for (var i = 0; i < pills.count; i++) { var it = pills.itemAt(i); if (it) w += it.width + (i ? spacing : 0) }
+        return w
+    }
+    width: Math.min(maxWidth, naturalWidth)
+    Repeater {
+        id: pills
+        model: ch.options
+        Rectangle {
+            id: pillItem
+            required property var modelData
+            readonly property bool on: modelData[0] === ch.value
+            objectName: "choice:" + ch.name + ":" + modelData[0]
+            width: lbl.implicitWidth + 32; height: 36; radius: Math.min(ch.t.radius, 18)
+            color: on ? ch.t.accent : (area.containsMouse ? ch.t.panel2 : ch.t.well)
+            border.color: on ? ch.t.accent : (activeFocus ? ch.t.accent : ch.t.border)
+            activeFocusOnTab: true
+            Accessible.role: Accessible.RadioButton
+            Accessible.name: modelData[1]
+            Accessible.checked: on
+            Accessible.onPressAction: ch.picked(pillItem.modelData[0])
+            FocusRing { }
+            Keys.onPressed: (e) => { if (e.key === Qt.Key_Space || e.key === Qt.Key_Return || e.key === Qt.Key_Enter) { ch.picked(pillItem.modelData[0]); e.accepted = true } }
+            Txt { id: lbl; anchors.centerIn: parent; text: pillItem.modelData[1]; font.weight: Font.DemiBold; color: pillItem.on ? ch.t.onAccent : ch.t.text }
+            MouseArea { id: area; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: ch.picked(pillItem.modelData[0]) }
+        }
+    }
+}

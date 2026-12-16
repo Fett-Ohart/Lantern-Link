@@ -26,6 +26,43 @@ can use it to:
 > is where it becomes its own app. The code moves here once two-way Link is
 > finished and tested (see [Moving the code here](docs/MOVING-THE-CODE.md)).
 
+## The app
+
+The Lantern Link window is built and in this repo ([app/qml](app/qml)). It
+uses the same look as Lantern Audio: the Manrope font, Solar icons and the
+four styles (Midnight, Ember, Daylight and Console). For now it runs on a
+pretend backend with made-up PCs, so you can see and try every screen, but it
+doesn't send sound yet. It gets the real sound code when that moves here from
+Lantern Audio. These pictures are taken from the real window.
+
+| Your PCs | Add a PC |
+| --- | --- |
+| <img src="assets/app/your-pcs-midnight.png" alt="Your PCs: a paired PC that sends and receives, with its sound meters, and one that isn't on"> | <img src="assets/app/add-a-pc-code.png" alt="Add a PC: typing the six-digit code shown on the other PC"> |
+
+| A PC in another home | Settings |
+| --- | --- |
+| <img src="assets/app/another-home-open.png" alt="A PC in another home: the router opened the way in, the address stays hidden until Show"> | <img src="assets/app/settings.png" alt="Settings: the four looks, this PC's name, window and tray options, and Report a problem"> |
+
+| First start | On Windows |
+| --- | --- |
+| <img src="assets/app/welcome.png" alt="Welcome: name this PC and two plain choices"> | <img src="assets/app/your-pcs-windows.png" alt="Your PCs on Windows, where you pick where each PC plays the sound"> |
+
+The other looks:
+
+| Ember | Daylight | Console |
+| --- | --- | --- |
+| <img src="assets/app/your-pcs-ember.png" alt="Your PCs in the Ember look"> | <img src="assets/app/your-pcs-daylight.png" alt="Your PCs in the Daylight look"> | <img src="assets/app/your-pcs-console.png" alt="Your PCs in the Console look"> |
+
+To try the window yourself (needs Python and PySide6 6.5 or newer):
+
+```
+python3 tools/run_window.py
+```
+
+Add `--style console` (or ember, daylight), `--windows` for the Windows
+version, or `--welcome` for the first start. How the window talks to the
+sound code is written down in [docs/APP-WINDOW.md](docs/APP-WINDOW.md).
+
 ## What it looks like
 
 These are mock-ups of the planned standalone app, drawn in Lantern's
@@ -119,9 +156,10 @@ projects, not made by, approved by or affiliated with Beacn.
 
 Lantern Link is free software under the GNU General Public License,
 version 3 or later (GPL-3.0-or-later). See [LICENSE](LICENSE) and
-[AUTHORS](AUTHORS). Outside libraries will be copied into this repo with
-their own licenses kept, and listed in a third-party notices file, when the
-code moves here.
+[AUTHORS](AUTHORS). Outside libraries, fonts and icons are copied into this
+repo with their own licenses kept, and listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): so far the Manrope font
+(SIL Open Font License) and Solar icons by 480 Design (CC BY 4.0).
 
 The pictures in `assets/` are our own drawings, made by
 `tools/make_pictures.py`. The text in them uses the Manrope font (SIL Open

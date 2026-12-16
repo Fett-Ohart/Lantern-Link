@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lantern Link contributors
+// Add a PC: pick one found at home (or type its address), then type the
+// six-digit code the other PC shows. The code never goes over the network.
+import QtQuick
+import LanternLink
+
+Page {
+    id: pg
+    property var link
+    signal finished()
+    readonly property string step: link ? link.pairState : "idle"
+    title: "Add a PC"
+    // Used by "A PC in another home" after Connect: the code goes here.
+    function codeStep() { code.clear(); code.focusIt() }
+    function focusShowing() { if (visible && step === "showing") notNow.forceActiveFocus() }
+    // Keep keyboard focus on something useful when a step changes.
+    function focusStart() {
+        var first = foundRep.count > 0 ? foundRep.itemAt(0) : null
+        if (first && first.pairButton && first.pairButton.visible) first.pairButton.forceActiveFocus()
+        else addr.forceActiveFocus()
+    }
+    onStepChanged: {
+        if (!visible) return
+        if (step === "done" || step === "failed") Qt.callLater(function() { if (pg.visible) nextBtn.forceActiveFocus() })
+        // After Not now or Cancel, focus goes back to the start of the page
+        // unless it is already somewhere that can be seen.
+        else if (step === "idle") Qt.callLater(function() {
+            var it = pg.Window.activeFocusItem
+            if (pg.visible && (!it || !it.visible || it.objectName === "root")) pg.focusStart()
+        })
+    }
+    // Leaving the page clears what's done: a finished or failed pairing, the
+    // address and its error. A code still being typed keeps running.
+    onVisibleChanged: if (!visible) {
+        if (link && (step === "done" || step === "failed")) link.cancelPair()
+        addr.text = ""; addrError.text = ""
+    }
+    sub: "Pair once with a six-digit code. After that, your PCs find each other by themselves."
+
+    // Another PC asked to pair with this one: show the code to type there.
+    Card {
+        objectName: "add:showing"
+        visible: pg.step === "showing"
+        width: pg.contentW
+        Column {
+            width: parent.width; spacing: 14
+            Txt { text: Theme.pcName(pg.link ? pg.link.pairWith : "") + " wants to pair with this PC"; font.pixelSize: 15; font.weight: Font.Bold; width: parent.width; wrapMode: Text.Wrap }
+            Txt { text: "Type this code on " + Theme.pcName(pg.link ? pg.link.pairWith : "") + ":"; color: pg.t.dim; width: parent.width; wrapMode: Text.Wrap }
+            Txt {
+                objectName: "add:shown"
+                readonly property string c: pg.link ? pg.link.shownCode : ""
+                text: c.length === 6 ? c.substring(0, 3) + " " + c.substring(3) : c
+                font.pixelSize: 40; font.weight: Font.ExtraBold; font.letterSpacing: 6; color: pg.t.accent
+            }
+            Note {
+                width: parent.width
+                text: "If you didn't start this, press Not now. Nothing is paired until the code is typed there. It works for "
+                      + (pg.link ? Theme.clock(pg.link.secondsLeft) : "5:00") + " more."
+            }
+            PillButton { id: notNow; objectName: "add:notnow"; text: "Not now"; onClicked: pg.link.cancelPair() }
+        }
+    }
+
+    // Step 1: find
+    Card {
+        visible: pg.step === "idle"
+        width: pg.contentW
+        Column {
+            width: parent.width; spacing: 14
+            Txt { text: "PCs found at home"; font.pixelSize: 15; font.weight: Font.Bold }
+            Note {
+                objectName: "add:homeoff"
+                visible: pg.link ? !pg.link.homeOn : false
+                width: parent.width; tone: "warn"
+                text: "Linking with your PCs at home is off, so Lantern Link isn't looking for them. Turn on \"Link with my PCs at home\" in Your PCs."
+            }
+            Repeater {
+                id: foundRep
+                model: pg.link && pg.link.homeOn ? (pg.link.revision, pg.link.found) : []
+                Rectangle {
+                    id: foundRow
+                    required property var modelData
+                    property alias pairButton: pairIt
+                    width: parent.width; height: 62; radius: 12; color: pg.t.well
+                    Row {
+                        x: 14; spacing: 14; anchors.verticalCenter: parent.verticalCenter
+                        Icon { name: "pcs"; width: 26; height: 26; color: pg.t.accent; anchors.verticalCenter: parent.verticalCenter }
+                        Column {
+                            anchors.verticalCenter: parent.verticalCenter; spacing: 2
+                            width: foundRow.width - 14 - 26 - 14 - pairIt.width - 28
+                            Txt { objectName: "add:foundname:" + modelData.id; text: Theme.pcName(modelData.name); font.pixelSize: 15; font.weight: Font.Bold; width: parent.width; elide: Text.ElideRight }
+                            Txt { text: "Lantern Link is open on it · not paired yet"; font.pixelSize: 12; color: pg.t.dim }
+                        }
+                    }
+                    PillButton {
+                        id: pairIt
+                        objectName: "add:pair:" + modelData.id
+                        anchors.right: parent.right; anchors.rightMargin: 14; anchors.verticalCenter: parent.verticalCenter
+                        text: "Pair"; primary: true
+                        onClicked: { pg.link.startPair(modelData.id); code.clear(); code.focusIt() }
+                    }
+                }
+            }
+            Note {
+                width: parent.width
+                visible: pg.link ? pg.link.homeOn : false
+                text: (pg.link && pg.link.found.length === 0 ? "No other PCs found yet." : "Don't see it?")
+                      + " Open Lantern Link on that PC and check it's on the same home network. Or type its address on your home network:"
+            }
+            Row {
+                spacing: 8
+                Field { id: addr; objectName: "add:address"; width: 260; placeholderText: "for example 192.168.0.42"; Accessible.name: "Its address on your home network"; onAccepted: if (go.enabled) go.clicked() }
+                PillButton {
+                    id: go; objectName: "add:connect"; enabled: pg.link ? pg.link.homeOn : false; text: "Connect"; anchors.verticalCenter: parent.verticalCenter
+                    onClicked: { addrError.text = pg.link.connectTo(addr.text, false); if (addrError.text === "") { code.clear(); code.focusIt() } }
+                }
+            }
+            Note { id: addrError; objectName: "add:addresserror"; width: parent.width; tone: "warn"; visible: text !== "" }
+        }
+    }
+
+    // Step 2: type the code
+    Card {
+        visible: pg.step === "code"
+        width: pg.contentW
+        Column {
+            width: parent.width; spacing: 14
+            Txt { text: "Type the code shown on " + Theme.pcName(pg.link ? pg.link.pairWith : ""); font.pixelSize: 15; font.weight: Font.Bold; width: parent.width; wrapMode: Text.Wrap }
+            CodeBoxes { id: code; onSubmitted: pairBtn.clicked() }
+            Note {
+                width: parent.width
+                text: "The code never travels over the network, so nobody else can listen in. Three wrong tries and the code stops working. It works for "
+                      + (pg.link ? Theme.clock(pg.link.secondsLeft) : "5:00") + " more."
+            }
+            Note { objectName: "add:codeerror"; width: parent.width; tone: "warn"; icon: "warn"; text: pg.link ? pg.link.pairError : ""; visible: text !== "" }
+            Row {
+                spacing: 8
+                PillButton { id: pairBtn; objectName: "add:submit"; text: "Pair"; primary: true; onClicked: { if (code.text === "") return; if (!pg.link.submitCode(code.text) && code.text.length === 6) code.clear() } }
+                PillButton { objectName: "add:cancel"; text: "Cancel"; onClicked: pg.link.cancelPair() }
+            }
+        }
+    }
+
+    // Step 3: paired, or the code stopped working
+    Card {
+        visible: pg.step === "done" || pg.step === "failed"
+        width: pg.contentW
+        Column {
+            width: parent.width; spacing: 12
+            Row {
+                spacing: 12
+                Icon { name: pg.step === "done" ? "ok" : "warn"; width: 32; height: 32; color: pg.step === "done" ? pg.t.ok : pg.t.warn; anchors.verticalCenter: parent.verticalCenter }
+                Txt {
+                    objectName: "add:result"
+                    text: pg.step === "done" ? "Paired with " + Theme.pcName(pg.link ? pg.link.pairWith : "") : "Not paired"
+                    width: Math.min(implicitWidth, pg.contentW - 100); wrapMode: Text.Wrap
+                    font.pixelSize: 20; font.weight: Font.ExtraBold; anchors.verticalCenter: parent.verticalCenter
+                }
+            }
+            Note {
+                width: Math.min(560, parent.width)
+                text: pg.step === "done" ? "Next time, just turn both PCs on. They remember each other and connect by themselves, with no code. Now pick what to send."
+                                         : (pg.link ? pg.link.pairError : "")
+            }
+            PillButton {
+                id: nextBtn
+                objectName: "add:next"
+                text: pg.step === "done" ? "Choose what to send" : "Start again"; primary: true
+                onClicked: { var ok = pg.step === "done"; pg.link.cancelPair(); if (ok) pg.finished(); else Qt.callLater(pg.focusStart) }
+            }
+        }
+    }
+}

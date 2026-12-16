@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lantern Link contributors
+// A PC in another home: off by default. While on, the router is asked to
+// open one way in (UPnP); turning it off closes it. The home's internet
+// address stays hidden until Show.
+import QtQuick
+import LanternLink
+
+Page {
+    id: pg
+    property var link
+    property bool showAddress: false
+    readonly property bool on: link ? link.awayOn : false
+    readonly property string router: link ? link.routerState : "open"
+    title: "A PC in another home"
+    sub: "Link with a PC at a friend's place over the internet. PCs at home don't need any of this."
+    signal codeNeeded()
+    // The address hides again whenever "Link with a PC in another home" changes, the router's
+    // state changes or the page is left. Old error text goes too.
+    onOnChanged: { showAddress = false; awayErr.text = "" }
+    onRouterChanged: showAddress = false
+    onVisibleChanged: if (!visible) { showAddress = false; awayErr.text = ""; theirs.text = "" }
+
+    Toggle {
+        objectName: "away:on"
+        label: "Link with a PC in another home"
+        checked: pg.on
+        helpName: "away"
+        help: "While this is on, a PC outside your home can reach this one, but only to pair with a code or to connect if already paired. Sound over the internet is always locked. Turning it off closes the way in at once."
+        onToggled: (v) => pg.link.setAway(v)
+    }
+
+    Card {
+        visible: !pg.on
+        width: pg.contentW
+        Note { width: parent.width; icon: "home"; size: 14; text: "Off. Nothing outside your home can reach this PC." }
+    }
+
+    Card {
+        visible: pg.on && pg.router === "checking"
+        width: pg.contentW
+        Note { width: parent.width; icon: "router"; size: 14; text: "Asking your router to open one way in for Lantern Link..." }
+    }
+
+    Card {
+        objectName: "away:open"
+        visible: pg.on && pg.router === "open"
+        width: pg.contentW
+        Column {
+            width: parent.width; spacing: 12
+            Note { width: parent.width; icon: "router"; tone: "ok"; size: 14; text: "Your router opened one way in for Lantern Link. It closes when you turn this off." }
+            Txt { text: "Your home's internet address"; color: pg.t.dim }
+            Row {
+                spacing: 10
+                Txt {
+                    objectName: "away:address"
+                    readonly property bool shown: pg.showAddress && pg.link
+                    text: shown ? pg.link.publicAddress : "Hidden"
+                    Accessible.name: shown ? "Your home's internet address: " + text : "Your home's internet address is hidden. Press Show to see it."
+                    font.pixelSize: shown ? 26 : 20; font.weight: shown ? Font.ExtraBold : Font.DemiBold
+                    color: shown ? pg.t.accent : pg.t.dim; anchors.verticalCenter: parent.verticalCenter
+                }
+                PillButton { objectName: "away:show"; icon: pg.showAddress ? "eye-off" : "eye"; text: pg.showAddress ? "Hide" : "Show"; anchors.verticalCenter: parent.verticalCenter; onClicked: pg.showAddress = !pg.showAddress }
+                CopyButton { objectName: "away:copy"; what: pg.link ? pg.link.publicAddress : ""; anchors.verticalCenter: parent.verticalCenter }
+            }
+            Note { width: parent.width; text: "Send it only to people you trust. They type it into Lantern Link on their PC, and your screen then shows a code for them to type." }
+        }
+    }
+
+    Card {
+        objectName: "away:refused"
+        visible: pg.on && pg.router === "refused"
+        width: pg.contentW
+        Column {
+            width: parent.width; spacing: 10
+            Note { width: parent.width; icon: "router"; tone: "warn"; size: 14; text: "Your router didn't open the way in, so PCs in other homes can't reach this one yet." }
+            Note { width: parent.width; text: "To fix it, turn on UPnP in your router's settings, or let port 47800 (UDP) through to this PC by hand. Only one of the two PCs needs to be reachable, so if the other home's router opens the way in, you can connect to them below." }
+            Note { visible: pg.link ? pg.link.homeOn : false; width: parent.width; text: "Linking with your PCs at home still works." }
+        }
+    }
+
+    Card {
+        objectName: "away:shared"
+        visible: pg.on && pg.router === "shared"
+        width: pg.contentW
+        Column {
+            width: parent.width; spacing: 10
+            Note { width: parent.width; icon: "away"; tone: "warn"; size: 14; text: "Your internet provider shares one address between many homes." }
+            Note { width: parent.width; text: "That means PCs in other homes can't reach this one, and no router setting can change it. Ask the other home to turn this on and send you their address, then connect to them below." + (pg.link && pg.link.homeOn ? " Linking with your PCs at home still works." : "") }
+        }
+    }
+
+    // Connecting to a PC in another home works whatever this home's router
+    // did: only one of the two PCs needs to be reachable.
+    Card {
+        objectName: "away:theircard"
+        visible: pg.on && pg.router !== "checking"
+        width: pg.contentW
+        Column {
+            width: parent.width; spacing: 10
+            Txt { text: "Connect to a PC in another home"; font.pixelSize: 15; font.weight: Font.Bold }
+            Note { width: parent.width; text: "Ask them for their home's internet address, type it here, then type the code their screen shows." }
+            Row {
+                spacing: 8
+                Field { id: theirs; objectName: "away:theirs"; width: 240; placeholderText: "their address"; Accessible.name: "Their home's internet address"; onAccepted: connectBtn.clicked() }
+                PillButton { id: connectBtn; objectName: "away:connect"; text: "Connect"; anchors.verticalCenter: parent.verticalCenter; onClicked: { awayErr.text = pg.link.connectTo(theirs.text, true); if (awayErr.text === "") { theirs.text = ""; pg.codeNeeded() } } }
+            }
+            Note { id: awayErr; objectName: "away:error"; width: parent.width; tone: "warn"; visible: text !== "" }
+        }
+    }
+
+    // Copying uses a hidden text box, so no extra Qt module is needed.
+}

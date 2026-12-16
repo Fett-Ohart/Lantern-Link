@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lantern Link contributors
+// One paired PC: is it there, is the sound locked, and what this PC sends
+// to it or plays from it.
+import QtQuick
+import LanternLink
+
+Card {
+    id: pc
+    property var link
+    property var peer: ({})
+    property bool windows: false
+    readonly property var t: Theme.c
+    readonly property bool sending: peer.mode === "send" || peer.mode === "both"
+    readonly property bool receiving: peer.mode === "receive" || peer.mode === "both"
+    readonly property string pid: peer.id || ""
+    // "A Lantern Audio mix" is only offered while Lantern Audio runs here (Linux).
+    readonly property bool lanternOffered: link ? (link.lanternAudioRunning && !windows) : false
+    // "Apps you choose" needs Lantern Link's own sound device, which Windows
+    // doesn't have yet (it needs a signed driver), so Windows doesn't offer it.
+    readonly property bool appsOffered: !windows
+    readonly property string source: (peer.source === "lantern" && !lanternOffered) || (peer.source === "apps" && !appsOffered)
+                                     ? "all" : (peer.source || "all")
+    // A "Remove?" left open closes when the page is left.
+    onVisibleChanged: if (!visible) confirm.visible = false
+    signal removed()
+    readonly property int labelW: 84
+    objectName: "peer:" + pid
+    // Off because linking of its kind is switched off here, not because it's off.
+    readonly property bool kindOff: link ? (peer.away ? !link.awayOn : !link.homeOn) : false
+
+    Column {
+        width: parent.width; spacing: 14
+
+        // Name, state and meters. The left part wraps onto a second line when
+        // the name is long or the window is narrow.
+        Item {
+            width: parent.width; height: Math.max(30, headRow.height)
+            Flow {
+                id: headRow; spacing: 12
+                width: parent.width - (meter.visible ? meter.width + 20 : 0)
+                Icon { name: "pcs"; width: 26; height: 26; color: pc.peer.online ? pc.t.accent : pc.t.dim; opacity: pc.peer.online ? 1 : 0.7 }
+                Txt {
+                    objectName: "peer:" + pc.pid + ":name"
+                    text: Theme.pcName(pc.peer.name); font.pixelSize: 16; font.weight: Font.Bold
+                    height: 26; verticalAlignment: Text.AlignVCenter
+                    width: Math.min(implicitWidth, headRow.width - 38); elide: Text.ElideRight
+                }
+                Txt {
+                    objectName: "peer:" + pc.pid + ":state"
+                    height: 26; verticalAlignment: Text.AlignVCenter; font.pixelSize: 13
+                    width: Math.min(implicitWidth, headRow.width); elide: Text.ElideRight
+                    color: pc.peer.online && !pc.peer.paused ? pc.t.ok : pc.t.dim
+                    text: !pc.peer.online ? (pc.kindOff ? (pc.peer.away ? "Off · linking with a PC in another home is off"
+                                                                      : "Off · linking with my PCs at home is off")
+                                                        : "Not on right now · reconnects by itself")
+                          : pc.peer.paused ? "Paused"
+                          : "● Connected"
+                }
+                Txt {
+                    visible: pc.peer.online === true && !pc.peer.paused
+                    height: 26; verticalAlignment: Text.AlignVCenter; font.pixelSize: 13; color: pc.t.dim
+                    width: Math.min(implicitWidth, headRow.width); elide: Text.ElideRight
+                    objectName: "peer:" + pc.pid + ":lock"
+                    // Over the internet the sound is always locked.
+                    text: (pc.link && (pc.link.lockOn || pc.peer.away === true) ? "Locked" : "Not locked")
+                          + (pc.peer.away === true ? " · over the internet" : "") + " · delay " + Math.round(Number(pc.peer.delayMs) || 0) + " ms"
+                }
+            }
+            Meter {
+                id: meter
+                visible: pc.peer.online === true && !pc.peer.paused && pc.peer.mode !== "off"
+                anchors.right: parent.right; y: 6
+                width: Math.max(80, Math.min(200, parent.width / 4))
+                levelL: pc.link ? (pc.link.levelTick, pc.link.level(pc.pid, 0)) : 0
+                levelR: pc.link ? (pc.link.levelTick, pc.link.level(pc.pid, 1)) : 0
+            }
+        }
+
+        // Direction
+        Row {
+            visible: pc.peer.online === true
+            spacing: 8
+            Txt { width: pc.labelW; text: "This PC"; color: pc.t.dim; anchors.verticalCenter: parent.verticalCenter }
+            Choice {
+                name: "mode:" + pc.pid
+                maxWidth: pc.width - pc.labelW - 80
+                options: [["send", "Sends to it"], ["receive", "Receives from it"], ["both", "Both"], ["off", "Off"]]
+                value: pc.peer.mode || "off"
+                onPicked: (v) => pc.link.setMode(pc.pid, v)
+            }
+            Info { name: "direction"; anchors.verticalCenter: parent.verticalCenter; text: "Pick whether this PC sends its sound to " + Theme.pcName(pc.peer.name) + ", plays the sound it sends, or both at once. Off keeps the pairing, but no sound goes either way." }
+        }
+
+        // What to send
+        Column {
+            visible: pc.peer.online === true && pc.sending
+            spacing: 10; width: parent.width
+            Row {
+                spacing: 8
+                Txt { width: pc.labelW; text: "Send"; color: pc.t.dim; anchors.verticalCenter: parent.verticalCenter }
+                Choice {
+                    name: "source:" + pc.pid
+                    maxWidth: pc.width - pc.labelW - 80
+                    options: [["all", "Everything you hear"]]
+                             .concat(pc.appsOffered ? [["apps", "Apps you choose"]] : [])
+                             .concat([["mic", "A microphone"]])
+                             .concat(pc.lanternOffered ? [["lantern", "A Lantern Audio mix"]] : [])
+                    value: pc.source
+                    onPicked: (v) => pc.link.setSource(pc.pid, v)
+                }
+                Info { name: "source"; anchors.verticalCenter: parent.verticalCenter; text: "Everything you hear sends what plays on your speakers." + (pc.appsOffered ? " Apps you choose sends only the apps you point at Lantern Link." : "") + " A microphone sends one input, like a mic or a capture card." }
+            }
+            Note {
+                x: pc.labelW + 8; width: Math.min(600, parent.width - x)
+                exact: pc.source === "apps"   // holds a device name to find in other apps
+                text: pc.source === "apps" ? "Lantern Link adds a sound device called \"Lantern Link: to " + Theme.pcName(pc.peer.name) + "\". Pick it as an app's sound output, and only that app is sent."
+                    : pc.source === "mic" ? "Sends one input, such as a microphone or a capture card."
+                    : pc.source === "lantern" ? "Shown because Lantern Audio is running on this PC. Pick one of its mixes to send."
+                    : "Sends whatever plays on this PC's speakers or headphones."
+            }
+            Pick {
+                visible: pc.source === "mic"; x: pc.labelW + 8
+                objectName: "mic:" + pc.pid; Accessible.name: "Microphone"
+                model: pc.link ? pc.link.mics : []; currentIndex: pc.peer.mic || 0
+                onActivated: (i) => pc.link.setMic(pc.pid, i)
+            }
+            Row {
+                visible: pc.source === "lantern"; x: pc.labelW + 8; spacing: 8
+                Choice {
+                    name: "mix:" + pc.pid
+                    options: [["stream", "Stream mix"], ["personal", "Your mix"], ["chat", "Voice chat mix"]]
+                    value: pc.peer.mix || "stream"
+                    onPicked: (v) => pc.link.setMix(pc.pid, v)
+                }
+                Info { name: "mix"; anchors.verticalCenter: parent.verticalCenter; text: "Stream mix is what your stream hears. Your mix is what you hear in your headphones. Voice chat mix is what your voice chat app hears." }
+            }
+        }
+
+        // Where received sound plays
+        Column {
+            visible: pc.peer.online === true && pc.receiving
+            spacing: 8; width: parent.width
+            Row {
+                spacing: 8
+                Txt { width: pc.labelW; text: "Plays on"; color: pc.t.dim; anchors.verticalCenter: parent.verticalCenter }
+                Rectangle {
+                    visible: !pc.windows
+                    width: Math.min(devName.implicitWidth + 24, pc.width - pc.labelW - 56); height: 34; radius: 10; color: pc.t.well
+                    // The device's exact name, as other apps list it (never in capitals).
+                    Txt { id: devName; x: 12; width: parent.width - 24; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideMiddle; font.capitalization: Font.MixedCase; text: "Its own sound device: \"Lantern Link: from " + Theme.pcName(pc.peer.name) + "\"" }
+                }
+                Pick {
+                    visible: pc.windows
+                    objectName: "output:" + pc.pid; Accessible.name: "Plays on"
+                    model: pc.link ? pc.link.outputs : []; currentIndex: pc.peer.output || 0
+                    onActivated: (i) => pc.link.setOutput(pc.pid, i)
+                }
+            }
+            Note {
+                x: pc.labelW + 8; width: Math.min(600, parent.width - x)
+                text: pc.windows ? "Pick where this PC plays the sound. For OBS, pick a virtual cable. Lantern Link can't add its own sound device on Windows yet."
+                                 : "Pick that device in any app, like OBS, just like a microphone."
+            }
+        }
+
+        // Buttons
+        Row {
+            x: pc.labelW + 8; spacing: 8
+            PillButton { visible: pc.peer.online === true; objectName: "peer:" + pc.pid + ":pause"; icon: pc.peer.paused ? "play" : "pause"; text: pc.peer.paused ? "Resume" : "Pause"; onClicked: pc.link.setPaused(pc.pid, !pc.peer.paused) }
+            PillButton { id: removeBtn; objectName: "peer:" + pc.pid + ":remove"; icon: "remove"; text: "Remove"; onClicked: { confirm.visible = true; keepBtn.forceActiveFocus() } }
+        }
+        Column {
+            id: confirm
+            visible: false; x: pc.labelW + 8; spacing: 10; width: parent.width - x
+            Txt { width: parent.width; wrapMode: Text.Wrap; text: "Remove " + Theme.pcName(pc.peer.name) + "? You'd need a new code to pair again." }
+            Row {
+                spacing: 10
+                PillButton { objectName: "peer:" + pc.pid + ":remove-yes"; text: "Remove"; primary: true; onClicked: { confirm.visible = false; pc.removed(); pc.link.remove(pc.pid) } }
+                PillButton { id: keepBtn; objectName: "peer:" + pc.pid + ":keep"; text: "Keep it"; onClicked: { confirm.visible = false; removeBtn.forceActiveFocus() } }
+            }
+        }
+    }
+}

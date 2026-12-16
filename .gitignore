@@ -6,3 +6,5 @@
 link-key
 *.key
 lantern-link-report*.txt
+# Python caches from the window tools and tests.
+__pycache__/

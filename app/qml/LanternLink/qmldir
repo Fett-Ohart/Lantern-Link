@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Lantern Link contributors
+module LanternLink
+singleton Theme 1.0 style/Theme.qml
+singleton IconPaths 1.0 style/IconPaths.qml
+SimLink 1.0 sim/SimLink.qml
+AddPage 1.0 AddPage.qml
+AwayPage 1.0 AwayPage.qml
+Card 1.0 Card.qml
+Choice 1.0 Choice.qml
+Copier 1.0 Copier.qml
+CopyButton 1.0 CopyButton.qml
+CodeBoxes 1.0 CodeBoxes.qml
+Field 1.0 Field.qml
+FocusRing 1.0 FocusRing.qml
+Icon 1.0 Icon.qml
+Info 1.0 Info.qml
+KeepFocusVisible 1.0 KeepFocusVisible.qml
+Main 1.0 Main.qml
+Meter 1.0 Meter.qml
+Note 1.0 Note.qml
+Page 1.0 Page.qml
+Panel 1.0 Panel.qml
+PcsPage 1.0 PcsPage.qml
+PeerCard 1.0 PeerCard.qml
+Pick 1.0 Pick.qml
+PillButton 1.0 PillButton.qml
+SettingsPage 1.0 SettingsPage.qml
+TitleBar 1.0 TitleBar.qml
+Toggle 1.0 Toggle.qml
+Tray 1.0 Tray.qml
+Txt 1.0 Txt.qml
+WelcomePage 1.0 WelcomePage.qml

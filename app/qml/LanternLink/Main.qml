@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lantern Link contributors
+// The Lantern Link window: our own title bar, the left rail, and four pages
+// (Your PCs, Add a PC, A PC in another home, Settings), plus a welcome page
+// the first time. Same look as Lantern Audio: Manrope, Solar icons and the
+// four styles.
+//
+// `link` is the Lantern Link core as seen from the window. Until the core
+// moves into this repo it is the pretend one in sim/SimLink.qml; the real one
+// has the same properties and functions (docs/APP-WINDOW.md).
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Window
+import LanternLink
+
+ApplicationWindow {
+    id: window
+    width: 1200; height: 780
+    minimumWidth: 760; minimumHeight: 520
+    title: "Lantern Link"
+    color: "transparent"
+    flags: ownBar ? (Qt.Window | Qt.FramelessWindowHint) : Qt.Window
+    font.family: Theme.font
+
+    property var link: SimLink { }
+    // "linux" or "windows": a few words and choices differ.
+    property string plat: Qt.platform.os === "windows" ? "windows" : "linux"
+    readonly property bool windows: plat === "windows"
+    // 0 Your PCs, 1 Add a PC, 2 A PC in another home, 3 Settings
+    property int page: 0
+    // Keyboard focus never stays on something that has just been hidden (a
+    // page that was left, the welcome page, a finished pairing step), so
+    // typing never changes something you can't see.
+    function dropHiddenFocus() {
+        var it = window.activeFocusItem
+        if (it && !it.visible) root.forceActiveFocus()
+    }
+    // Focus left on nothing after a page change goes to that page's rail button,
+    // so the next Tab carries on from there.
+    function focusRail() {
+        var it = window.activeFocusItem
+        var nav = navRep.itemAt(page)
+        // Leave focus where it is, unless it's on nothing or on another rail button.
+        if (it && it !== root && it.parent && it.visible && String(it.objectName).indexOf("nav:") !== 0) return
+        if (nav && nav.visible) nav.forceActiveFocus()
+    }
+    onPageChanged: { Qt.callLater(dropHiddenFocus); Qt.callLater(focusRail) }
+    Connections {
+        target: window.link
+        ignoreUnknownSignals: true
+        function onFirstRunChanged() { Qt.callLater(window.dropHiddenFocus) }
+        function onRevisionChanged() { Qt.callLater(window.dropHiddenFocus) }
+        function onHomeOnChanged() { Qt.callLater(window.dropHiddenFocus) }
+        function onAwayOnChanged() { Qt.callLater(window.dropHiddenFocus) }
+        function onRouterStateChanged() { Qt.callLater(window.dropHiddenFocus) }
+        function onOwnTitleBarChanged() { Qt.callLater(window.dropHiddenFocus) }
+        function onLanternAudioRunningChanged() { Qt.callLater(window.dropHiddenFocus) }
+        function onPairStateChanged() { Qt.callLater(window.dropHiddenFocus); window.showIncoming() }
+        function onShownCodeChanged() { window.showIncoming() }
+        function onPairWithChanged() { window.showIncoming() }
+    }
+    // Another PC asked to pair: bring the window up on the code it has to type.
+    function showIncoming() {
+        if (!link || link.pairState !== "showing") return
+        page = 1
+        if (!visible || visibility === Window.Minimized) showFromTray()
+        Qt.callLater(addPage.focusShowing)
+    }
+    // The saved look.
+    Component.onCompleted: if (link && link.style && Theme.styles[link.style]) Theme.name = link.style
+    property bool trayWanted: true
+    readonly property var t: Theme.c
+    readonly property bool ownBar: link ? link.ownTitleBar : true
+
+    Item {
+        visible: false
+        Repeater {
+            model: ["Manrope-Bold.ttf", "Manrope-Medium.ttf", "Manrope-Regular.ttf", "Manrope-SemiBold.ttf"]
+            Item { id: fontItem; required property string modelData; FontLoader { source: "fonts/" + fontItem.modelData } }
+        }
+    }
+
+    // ---- Tray -------------------------------------------------------------
+    Loader {
+        id: trayLoader
+        active: window.trayWanted
+        source: "Tray.qml"
+        onLoaded: { item.win = window; item.link = Qt.binding(function () { return window.link }) }
+    }
+    // pretendTray is only for making the pictures in assets/app on a machine
+    // with no screen (and so no tray). The app never sets it.
+    property bool pretendTray: false
+    readonly property bool trayWorks: pretendTray || (trayLoader.item ? trayLoader.item.available : false)
+    property bool quitting: false
+    readonly property bool allPaused: {
+        if (!link) return false
+        var r = link.revision
+        for (var i = 0; i < link.peers.length; i++) if (!link.peers[i].paused) return false
+        return link.peers.length > 0
+    }
+    function pauseAll(on) { for (var i = 0; i < link.peers.length; i++) link.setPaused(link.peers[i].id, on) }
+    function hideToTray() { if (!trayWorks) return false; window.hide(); return true }
+    // Coming back from the tray or a minimized state keeps a maximized window maximized.
+    property bool wasMaximized: false
+    onVisibilityChanged: (v) => {
+        if (v === Window.Maximized) wasMaximized = true
+        else if (v === Window.Windowed) wasMaximized = false
+    }
+    function showFromTray() { if (wasMaximized) window.showMaximized(); else window.showNormal(); window.raise(); window.requestActivate() }
+    function toggleFromTray() { if (window.visible && window.visibility !== Window.Minimized) hideToTray(); else showFromTray() }
+    function quitApp() { quitting = true; Qt.quit() }
+    function minimizeButton() { if (link.minimizeToTray && trayWorks) hideToTray(); else window.showMinimized() }
+    function maximizeButton() { if (visibility === Window.Maximized) window.showNormal(); else window.showMaximized() }
+    onClosing: (close) => { if (!quitting && link.closeToTray && trayWorks) { close.accepted = false; hideToTray() } }
+    // Meters only move while the window can be seen.
+    Binding { target: window.link; property: "metering"; value: window.visible && window.visibility !== Window.Minimized }
+
+    Item {
+        id: root
+        objectName: "root"
+        anchors.fill: parent
+        Rectangle {
+            anchors.fill: parent
+            gradient: Gradient { GradientStop { position: 0; color: window.t.bg } GradientStop { position: 1; color: window.t.bg2 } }
+        }
+
+        Rectangle {
+            id: rail
+            visible: !(window.link && window.link.firstRun)
+            width: visible ? 76 : 0; height: parent.height
+            color: window.t.rail
+            border.color: window.t.light ? window.t.border : "transparent"
+            Rectangle { visible: window.t.glow; anchors.right: parent.right; width: 1; height: parent.height; color: "#18ffffff" }
+            Image { source: "images/lantern-link-64.png"; width: 36; height: 36; smooth: true; mipmap: true; anchors.horizontalCenter: parent.horizontalCenter; y: 12 }
+            Item {
+                visible: window.ownBar; width: parent.width; height: 56
+                DragHandler { target: null; onActiveChanged: if (active) window.startSystemMove() }
+            }
+            Column {
+                anchors.horizontalCenter: parent.horizontalCenter; y: 64; spacing: 10
+                Repeater {
+                    id: navRep
+                    model: [["pcs", "Your PCs", 0], ["add", "Add a PC", 1], ["away", "A PC in another home", 2], ["gear", "Settings", 3]]
+                    Rectangle {
+                        id: navItem
+                        required property var modelData
+                        readonly property bool on: modelData[2] === window.page
+                        objectName: "nav:" + modelData[2]
+                        width: 56; height: 56
+                        radius: window.t.metal ? 6 : (window.t.glow ? 18 : Math.min(window.t.radius + 6, 28))
+                        color: on ? (window.t.metal ? "#2d3a2b" : Qt.rgba(window.t.accent.r, window.t.accent.g, window.t.accent.b, 0.14))
+                                  : (navArea.containsMouse ? Qt.rgba(window.t.text.r, window.t.text.g, window.t.text.b, 0.06) : "transparent")
+                        border.color: on && window.t.metal ? window.t.accent : (activeFocus ? window.t.accent : "transparent")
+                        border.width: (on && window.t.metal) || activeFocus ? 1 : 0
+                        activeFocusOnTab: true
+                        Accessible.role: Accessible.PageTab; Accessible.name: modelData[1]
+                        Keys.onPressed: (e) => { if (e.key === Qt.Key_Space || e.key === Qt.Key_Return || e.key === Qt.Key_Enter) { window.page = navItem.modelData[2]; e.accepted = true } }
+                        Accessible.onPressAction: window.page = navItem.modelData[2]
+                        FocusRing { }
+                        Rectangle { visible: navItem.on && !window.t.metal; width: 3; height: 26; radius: 2; color: window.t.accent; anchors.verticalCenter: parent.verticalCenter; x: -10 }
+                        Icon { anchors.centerIn: parent; name: navItem.modelData[0]; width: 28; height: 28; color: navItem.on ? window.t.accent : window.t.dim }
+                        MouseArea { id: navArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: window.page = navItem.modelData[2] }
+                        ToolTip.visible: navArea.containsMouse; ToolTip.delay: 500; ToolTip.text: modelData[1]
+                    }
+                }
+            }
+        }
+
+        TitleBar {
+            id: titleBar
+            objectName: "titlebar"
+            visible: window.ownBar
+            win: window
+            anchors.left: rail.right; anchors.right: parent.right; anchors.top: parent.top
+            height: window.ownBar ? 34 : 0
+            onMinimizeClicked: window.minimizeButton()
+            onMaximizeClicked: window.maximizeButton()
+            onCloseClicked: window.close()
+        }
+
+        Item {
+            id: area
+            objectName: "area"
+            anchors.left: rail.right; anchors.right: parent.right; anchors.top: titleBar.bottom; anchors.bottom: parent.bottom
+            readonly property bool welcome: window.link ? window.link.firstRun : false
+            WelcomePage { objectName: "page:welcome"; anchors.fill: parent; visible: area.welcome; link: window.link; windows: window.windows; trayWorks: window.trayWorks; onDone: { window.page = (window.link && window.link.pairState === "showing") ? 1 : 0; Qt.callLater(window.focusRail) } }
+            PcsPage { objectName: "page:0"; anchors.fill: parent; visible: !area.welcome && window.page === 0; link: window.link; windows: window.windows; onRename: { window.page = 3; settingsPage.focusName() } onAddPc: window.page = 1 }
+            AddPage { id: addPage; objectName: "page:1"; anchors.fill: parent; visible: !area.welcome && window.page === 1; link: window.link; onFinished: window.page = 0 }
+            AwayPage { objectName: "page:2"; anchors.fill: parent; visible: !area.welcome && window.page === 2; link: window.link; onCodeNeeded: { window.page = 1; addPage.codeStep() } }
+            SettingsPage { id: settingsPage; objectName: "page:3"; anchors.fill: parent; visible: !area.welcome && window.page === 3; link: window.link; windows: window.windows; trayWorks: window.trayWorks; ownBar: window.ownBar }
+        }
+
+        // With our own title bar the window has no frame, so these thin
+        // strips along the edges and corners resize it.
+        Repeater {
+            model: [
+                [Qt.LeftEdge, 0, 0, 6, -1, Qt.SizeHorCursor], [Qt.RightEdge, -6, 0, 6, -1, Qt.SizeHorCursor],
+                [Qt.TopEdge, 0, 0, -1, 4, Qt.SizeVerCursor], [Qt.BottomEdge, 0, -6, -1, 6, Qt.SizeVerCursor],
+                [Qt.LeftEdge | Qt.TopEdge, 0, 0, 10, 10, Qt.SizeFDiagCursor], [Qt.RightEdge | Qt.BottomEdge, -10, -10, 10, 10, Qt.SizeFDiagCursor],
+                [Qt.RightEdge | Qt.TopEdge, -10, 0, 10, 10, Qt.SizeBDiagCursor], [Qt.LeftEdge | Qt.BottomEdge, 0, -10, 10, 10, Qt.SizeBDiagCursor]
+            ]
+            Item {
+                required property var modelData
+                objectName: "resize:" + modelData[0]
+                visible: window.ownBar && window.visibility !== Window.Maximized && window.visibility !== Window.FullScreen
+                z: 100
+                x: modelData[1] < 0 ? root.width + modelData[1] : 0
+                y: modelData[2] < 0 ? root.height + modelData[2] : 0
+                width: modelData[3] < 0 ? root.width : modelData[3]
+                height: modelData[4] < 0 ? root.height : modelData[4]
+                HoverHandler { cursorShape: modelData[5] }
+                DragHandler { target: null; onActiveChanged: if (active) window.startSystemResize(modelData[0]) }
+            }
+        }
+    }
+}

@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lantern Link contributors
+// Settings: the look, this PC's name, the window and tray, help and credits.
+import QtQuick
+import LanternLink
+
+Page {
+    id: pg
+    property var link
+    property bool windows: false
+    property bool showReport: false
+    property bool trayWorks: true
+    property bool ownBar: true
+    title: "Settings"
+    onVisibleChanged: if (!visible) showReport = false
+    // The look is saved with the other settings, so it's the same next time.
+    function pickStyle(n) { Theme.name = n; if (link) link.style = n }
+    function focusName() { nameField.forceActiveFocus(); nameField.selectAll() }
+
+    Card {
+        width: pg.contentW
+        Column {
+            width: parent.width; spacing: 12
+            Txt { text: "Look"; font.pixelSize: 15; font.weight: Font.Bold }
+            Grid {
+                columns: width > 640 ? 4 : 2; spacing: 10; width: parent.width
+                Repeater {
+                    model: Theme.order
+                    Rectangle {
+                        id: sc
+                        required property string modelData
+                        readonly property var s: Theme.styles[modelData]
+                        readonly property bool on: Theme.name === modelData
+                        objectName: "style:" + modelData
+                        width: (parent.width - (parent.columns - 1) * 10) / parent.columns; height: 92
+                        radius: 12; color: s.bg; border.width: 2; border.color: on ? s.accent : "transparent"
+                        activeFocusOnTab: true
+                        Accessible.role: Accessible.RadioButton; Accessible.name: s.label; Accessible.checked: on
+                        Accessible.onPressAction: pg.pickStyle(sc.modelData)
+                        Keys.onPressed: (e) => { if (e.key === Qt.Key_Space || e.key === Qt.Key_Return || e.key === Qt.Key_Enter) { pg.pickStyle(sc.modelData); e.accepted = true } }
+                        FocusRing { }
+                        Column {
+                            x: 12; y: 12; width: parent.width - 24; spacing: 6
+                            Rectangle { width: parent.width * 0.6; height: 8; radius: 4; color: sc.s.accent }
+                            Text { text: sc.s.label; color: sc.s.text; font.family: Theme.font; font.pixelSize: 14; font.weight: Font.Bold; font.capitalization: sc.s.upper ? Font.AllUppercase : Font.MixedCase }
+                            Text { text: sc.s.about; color: sc.s.dim; font.family: Theme.font; font.pixelSize: 11; width: parent.width; wrapMode: Text.WordWrap }
+                        }
+                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: pg.pickStyle(sc.modelData) }
+                    }
+                }
+            }
+        }
+    }
+
+    Card {
+        width: pg.contentW
+        Column {
+            width: parent.width; spacing: 10
+            Txt { text: "This PC's name"; font.pixelSize: 15; font.weight: Font.Bold }
+            Field {
+                id: nameField; objectName: "settings:name"; width: 300; maximumLength: 40
+                placeholderText: "Lantern PC"; Accessible.name: "This PC's name"
+                Component.onCompleted: text = pg.link ? pg.link.name : ""   // kept up to date below, never while being typed in
+                // Only a name the person typed is saved; otherwise show the current one.
+                    property bool edited: false
+                    onTextEdited: edited = true
+                    onEditingFinished: if (pg.link) { if (edited) pg.link.rename(text.replace(/[\r\n\t\u0085\u2028\u2029]+/g, " ")); edited = false; text = pg.link.name }
+            }
+            Note { width: parent.width; text: "Your other PCs see this name. Your computer's own name is never sent. Leave it empty for \"Lantern PC\"." }
+        }
+    }
+
+    Card {
+        width: pg.contentW
+        Column {
+            width: parent.width; spacing: 12
+            Txt { text: "Window and tray"; font.pixelSize: 15; font.weight: Font.Bold }
+            Toggle { objectName: "settings:login"; label: pg.windows ? "Start with Windows" : "Start when I log in"; checked: pg.link ? pg.link.startAtLogin : true; onToggled: (on) => pg.link.startAtLogin = on }
+            Toggle { objectName: "settings:close"; enabled: pg.trayWorks; label: "Close button hides to the tray"; checked: pg.trayWorks && (pg.link ? pg.link.closeToTray : true); onToggled: (on) => pg.link.closeToTray = on }
+            Toggle { objectName: "settings:min"; enabled: pg.trayWorks && pg.ownBar; label: "Minimize button hides to the tray"; checked: pg.trayWorks && pg.ownBar && (pg.link ? pg.link.minimizeToTray : true); onToggled: (on) => pg.link.minimizeToTray = on }
+            Toggle { objectName: "settings:bar"; label: "Use Lantern Link's own title bar"; checked: pg.link ? pg.link.ownTitleBar : true; onToggled: (on) => pg.link.ownTitleBar = on }
+            Note {
+                objectName: "settings:traynote"; width: parent.width
+                text: !pg.trayWorks ? "Your desktop has no tray, so Close quits Lantern Link and Minimize minimizes it. Quitting stops all sound."
+                    : !pg.ownBar ? "The tray menu has Quit, which really closes Lantern Link and stops all sound. Hiding with Minimize needs Lantern Link's own title bar."
+                    : "The tray menu has Quit, which really closes Lantern Link and stops all sound."
+            }
+        }
+    }
+
+    Card {
+        width: pg.contentW
+        Column {
+            width: parent.width; spacing: 10
+            Txt { text: "Help"; font.pixelSize: 15; font.weight: Font.Bold }
+            Row {
+                spacing: 10
+                PillButton {
+                    id: reportBtn; objectName: "settings:report"; icon: "bug"; text: "Report a problem"
+                    onClicked: {
+                        if (pg.showReport && copyRep.activeFocus) reportBtn.forceActiveFocus()
+                        pg.showReport = !pg.showReport
+                        if (pg.showReport) copyRep.forceActiveFocus()
+                    }
+                }
+                Info { name: "report"; anchors.verticalCenter: parent.verticalCenter; text: "Makes a short report you can read, then copy into a message or a bug report. It holds the version and settings, never addresses, keys, codes or PC names." }
+            }
+            Rectangle {
+                visible: pg.showReport; width: parent.width; height: rep.implicitHeight + 20; radius: 10; color: pg.t.well; border.color: pg.t.border
+                Txt { id: rep; objectName: "settings:reporttext"; x: 12; y: 10; width: parent.width - 24; wrapMode: Text.WordWrap; font.family: "monospace"; font.pixelSize: 12; caps: false; font.capitalization: Font.MixedCase; text: pg.link ? (pg.link.revision, pg.link.reportText()) : "" }
+            }
+            CopyButton { id: copyRep; visible: pg.showReport; objectName: "settings:copyreport"; label: "Copy the report"; what: rep.text }
+        }
+    }
+
+    Txt {
+        width: pg.contentW; wrapMode: Text.WordWrap; font.pixelSize: 12; color: pg.t.dim; lineHeight: 1.2
+        text: "Lantern Link 0.1 · free and open source (GPL-3.0-or-later) · made for Lantern Audio and works on its own. Not made by or linked to Beacn. Font: Manrope (SIL Open Font License). Solar icons by 480 Design, CC BY 4.0."
+    }
+    // A new name from elsewhere shows here, but never over a name being typed.
+    onLinkChanged: nameField.text = link ? link.name : ""
+    Connections {
+        target: pg.link
+        function onNameChanged() { if (!nameField.activeFocus) nameField.text = pg.link.name }
+    }
+}

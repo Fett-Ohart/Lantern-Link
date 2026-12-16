@@ -1,0 +1,954 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Lantern Link contributors
+# Tests for the Lantern Link window, run with no screen against the pretend
+# backend in app/qml/LanternLink/sim. Needs PySide6 6.5 or newer.
+#
+#   python3 -m unittest discover -s tests/ui -v
+import os, re, sys, unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools"))
+from PySide6.QtCore import QMetaObject, QPointF  # noqa: E402
+import shiboken6  # noqa: E402
+from qml_harness import Window, plain, wait  # noqa: E402
+
+
+def shiboken_same(a, b):
+    return shiboken6.getCppPointer(a)[0] == shiboken6.getCppPointer(b)[0]  # noqa: E402
+
+STYLES = ("midnight", "ember", "daylight", "console")
+
+
+def peer(w, pid):
+    for p in plain(w.link.property("peers")):
+        if p["id"] == pid:
+            return p
+    return None
+
+
+class LoadsCleanly(unittest.TestCase):
+    def test_every_page_every_style_both_systems(self):
+        for plat in ("linux", "windows"):
+            w = Window(plat=plat)
+            try:
+                for style in STYLES:
+                    w.style(style)
+                    for page in range(4):
+                        w.page(page)
+                        self.assertTrue(w.find("page:%d" % page).property("visible"))
+                    w.link.setProperty("firstRun", True)
+                    wait(40)
+                    self.assertTrue(w.find("page:welcome").property("visible"))
+                    w.link.setProperty("firstRun", False)
+                    wait(40)
+                self.assertEqual(w.warnings, [], plat)
+            finally:
+                w.close()
+
+
+class Window_(unittest.TestCase):
+    def setUp(self):
+        self.w = Window()
+
+    def tearDown(self):
+        self.assertEqual(self.w.warnings, [])
+        self.w.close()
+
+    # ---- the lock --------------------------------------------------------
+    def test_lock_is_on_by_default_and_off_shows_a_calm_note(self):
+        w = self.w
+        self.assertTrue(w.link.property("lockOn"))
+        note = w.find("pcs:locknote")
+        self.assertIn("always locked", note.property("text"))
+        self.assertEqual(note.property("tone"), "plain")
+        w.call(w.link, "setLock", False)
+        wait(40)
+        self.assertEqual(note.property("tone"), "warn")
+        self.assertIn("over the internet is always locked", note.property("text"))
+        self.assertNotIn("danger", note.property("text").lower())
+
+    # ---- another home ------------------------------------------------------
+    def test_internet_linking_is_off_by_default_and_address_hidden_until_show(self):
+        w = self.w
+        w.page(2)
+        self.assertFalse(w.link.property("awayOn"))
+        self.assertEqual(w.link.property("publicAddress"), "")
+        w.call(w.link, "setAway", True)
+        wait(40)
+        addr = w.find("away:address")
+        self.assertNotIn("203", addr.property("text"))
+        w.click("away:show")
+        self.assertEqual(addr.property("text"), "203.0.113.24")
+        w.click("away:show")
+        self.assertNotIn("203", addr.property("text"))
+        # Showing, then turning it off and on again: hidden again.
+        w.click("away:show")
+        w.call(w.link, "setAway", False)
+        w.call(w.link, "setAway", True)
+        wait(40)
+        self.assertNotIn("203", addr.property("text"))
+
+    def test_router_states_each_have_their_own_card(self):
+        w = self.w
+        w.page(2)
+        w.call(w.link, "setAway", True)
+        for state, card in (("open", "away:open"), ("refused", "away:refused"), ("shared", "away:shared")):
+            w.link.setProperty("routerState", state)
+            wait(40)
+            for other in ("away:open", "away:refused", "away:shared"):
+                self.assertEqual(w.find(other).property("visible"), other == card, (state, other))
+
+    # ---- pairing -----------------------------------------------------------
+    def test_three_wrong_codes_end_pairing(self):
+        w = self.w
+        w.page(1)
+        w.click("add:pair:f1")
+        self.assertEqual(w.link.property("pairState"), "code")
+        for i in range(3):
+            self.assertFalse(w.call(w.link, "submitCode", "111111"))
+        self.assertEqual(w.link.property("pairState"), "failed")
+        self.assertIn("Three wrong tries", w.link.property("pairError"))
+        # The right code no longer helps once it has stopped.
+        self.assertFalse(w.call(w.link, "submitCode", "482917"))
+
+    def test_right_code_pairs_and_moves_the_pc_to_your_pcs(self):
+        w = self.w
+        w.page(1)
+        w.click("add:pair:f1")
+        w.find("code:input").setProperty("text", "482917")
+        w.click("add:submit")
+        self.assertEqual(w.link.property("pairState"), "done")
+        self.assertEqual(peer(w, "p3")["name"], "Living room PC")
+        w.find("peer:p3")                                    # its card is on Your PCs
+        self.assertEqual(len(plain(w.link.property("found"))), 0)
+        w.click("add:next")
+        self.assertEqual(w.win.property("page"), 0)
+        self.assertEqual(w.link.property("pairState"), "idle")
+
+    def test_code_must_be_six_numbers(self):
+        w = self.w
+        w.call(w.link, "startPair", "f1")
+        self.assertFalse(w.call(w.link, "submitCode", "48291"))
+        self.assertEqual(w.link.property("triesLeft"), 3)   # a short code isn't a wrong try
+        box = w.find("code:input")
+        box.setProperty("text", "12ab")                       # letters never count as a code
+        self.assertFalse(box.property("acceptableInput"))
+        box.setProperty("text", "123456")
+        self.assertTrue(box.property("acceptableInput"))
+
+    def test_code_runs_out(self):
+        w = self.w
+        w.call(w.link, "startPair", "f1")
+        w.link.setProperty("secondsLeft", 1)
+        wait(1300)
+        self.assertEqual(w.link.property("pairState"), "failed")
+        self.assertIn("5 minutes", w.link.property("pairError"))
+
+    def test_typed_addresses_are_checked(self):
+        w = self.w
+        check = lambda a: w.call(w.link, "checkAddress", a)
+        self.assertEqual(check("192.168.0.42"), "")
+        self.assertEqual(check("desk-pc.local"), "")
+        self.assertIn("255", check("192.168.0.300"))
+        self.assertIn("four numbers", check("192.168.0"))
+        self.assertNotEqual(check(""), "")
+        self.assertNotEqual(check("not an address!"), "")
+        self.assertNotEqual(check("a" * 300), "")
+        w.page(1)
+        w.find("add:address").setProperty("text", "10.0.0.999")
+        w.click("add:connect")
+        self.assertIn("255", w.find("add:addresserror").property("text"))
+        self.assertEqual(w.link.property("pairState"), "idle")
+
+    # ---- this PC's name ------------------------------------------------------
+    def test_rename_is_cleaned_up(self):
+        w = self.w
+        self.assertEqual(w.call(w.link, "rename", "  Studio\u0007 PC \n"), "Studio PC")
+        self.assertEqual(len(w.call(w.link, "rename", "x" * 99)), 40)
+        self.assertEqual(w.call(w.link, "rename", "   "), "Lantern PC")
+
+    def test_rename_button_opens_settings_on_the_name(self):
+        w = self.w
+        w.click("pcs:rename")
+        self.assertEqual(w.win.property("page"), 3)
+
+    # ---- what each PC sends and receives -----------------------------------
+    def test_direction_shows_only_the_parts_that_apply(self):
+        w = self.w
+        w.pick("choice:mode:p1:receive")
+        self.assertEqual(peer(w, "p1")["mode"], "receive")
+        self.assertFalse(w.find("choice:source:p1:all").parentItem().parentItem().property("visible"))
+        w.pick("choice:mode:p1:send")
+        self.assertEqual(peer(w, "p1")["mode"], "send")
+        self.assertTrue(w.find("choice:source:p1:all").property("visible"))
+
+    def test_lantern_audio_mix_only_when_lantern_audio_runs_on_linux(self):
+        w = self.w
+        w.find("choice:source:p1:lantern")       # offered: Linux, Lantern Audio running
+        w.link.setProperty("lanternAudioRunning", False)
+        wait(40)
+        with self.assertRaises(LookupError):
+            w.find("choice:source:p1:lantern")
+        self.assertFalse(w.call(w.link, "setSource", "p1", "lantern"))
+
+    def test_bad_values_are_refused(self):
+        w = self.w
+        self.assertFalse(w.call(w.link, "setMode", "p1", "loud"))
+        self.assertFalse(w.call(w.link, "setMix", "p1", "everything"))
+        self.assertFalse(w.call(w.link, "setMode", "nobody", "send"))
+        self.assertFalse(w.call(w.link, "setMic", "p1", 99))
+
+    def test_remove_asks_first(self):
+        w = self.w
+        w.click("peer:p1:remove")
+        self.assertIsNotNone(peer(w, "p1"))
+        w.click("peer:p1:remove-yes")
+        self.assertIsNone(peer(w, "p1"))
+
+    def test_pause_and_pause_all(self):
+        w = self.w
+        w.click("peer:p1:pause")
+        self.assertTrue(peer(w, "p1")["paused"])
+        self.assertFalse(w.win.property("allPaused"))     # the Laptop isn't paused
+        w.call(w.win, "pauseAll", True)
+        self.assertTrue(w.win.property("allPaused"))
+        w.call(w.win, "pauseAll", False)
+        self.assertFalse(peer(w, "p1")["paused"])
+        self.assertFalse(peer(w, "p2")["paused"])
+
+    def test_pause_all_can_be_undone_with_only_offline_pcs(self):
+        w = self.w
+        w.call(w.link, "remove", "p1")
+        w.call(w.win, "pauseAll", True)
+        self.assertTrue(w.win.property("allPaused"))
+        w.call(w.win, "pauseAll", False)
+        self.assertFalse(peer(w, "p2")["paused"])
+
+    # ---- found in the release bug check --------------------------------------
+    def test_keyboard_focus_leaves_a_hidden_page(self):
+        w = self.w
+        w.page(3)
+        name = w.find("settings:name")
+        name.forceActiveFocus()
+        self.assertTrue(name.hasActiveFocus())
+        w.page(0)
+        self.assertFalse(name.hasActiveFocus())
+        w.page(1)
+        w.click("add:pair:f1")
+        self.assertTrue(w.find("code:input").hasActiveFocus())
+        w.page(0)
+        self.assertFalse(w.find("code:input").hasActiveFocus())
+
+    def test_connect_from_another_home_goes_to_the_code(self):
+        w = self.w
+        w.page(2)
+        w.call(w.link, "setAway", True)
+        wait(40)
+        w.find("away:theirs").setProperty("text", "198.51.100.7")
+        w.click("away:connect")
+        self.assertEqual(w.win.property("page"), 1)
+        self.assertEqual(w.link.property("pairState"), "code")
+        self.assertTrue(w.find("code:input").hasActiveFocus())
+
+    def test_leaving_add_a_pc_clears_a_finished_pairing_and_errors(self):
+        w = self.w
+        w.page(1)
+        w.find("add:address").setProperty("text", "10.0.0.999")
+        w.click("add:connect")
+        self.assertNotEqual(w.find("add:addresserror").property("text"), "")
+        w.page(0); w.page(1)
+        self.assertEqual(w.find("add:addresserror").property("text"), "")
+        self.assertEqual(w.find("add:address").property("text"), "")
+        w.click("add:pair:f1")
+        w.find("code:input").setProperty("text", "482917")
+        w.click("add:submit")
+        w.page(0); w.page(1)
+        self.assertEqual(w.link.property("pairState"), "idle")
+
+    def test_a_change_to_one_pc_keeps_the_cards(self):
+        w = self.w
+        card = w.find("peer:p1")
+        w.pick("choice:mode:p1:send")
+        self.assertTrue(shiboken_same(card, w.find("peer:p1")))
+        w.click("peer:p1:remove")
+        w.call(w.link, "setPaused", "p2", True)
+        self.assertTrue(w.find("peer:p1:remove-yes").isVisible())
+
+    def test_remove_question_and_help_bubble_close_when_the_page_is_left(self):
+        w = self.w
+        w.click("peer:p1:remove")
+        info = w.find("info:lock")
+        w.call(info, "toggle")
+        wait(40)
+        self.assertTrue(info.property("bubbleOpen"))
+        w.page(3)
+        self.assertFalse(info.property("bubbleOpen"))
+        w.page(0)
+        self.assertFalse(w.find("peer:p1:remove-yes").isVisible())
+
+    def test_an_offline_pc_can_be_removed(self):
+        w = self.w
+        w.click("peer:p2:remove")
+        w.click("peer:p2:remove-yes")
+        self.assertIsNone(peer(w, "p2"))
+
+    def test_lantern_audio_mix_falls_back_when_lantern_audio_stops(self):
+        w = self.w
+        w.pick("choice:source:p1:lantern")
+        w.link.setProperty("lanternAudioRunning", False)
+        wait(40)
+        card = w.find("peer:p1")
+        self.assertEqual(card.property("source"), "all")
+        self.assertTrue(w.find("choice:source:p1:all").property("on"))
+
+    def test_settings_name_follows_this_pcs_name(self):
+        w = self.w
+        w.page(3)
+        box = w.type("settings:name", "Studio PC")
+        QMetaObject.invokeMethod(box, "editingFinished")
+        self.assertEqual(w.link.property("name"), "Studio PC")
+        w.call(w.link, "rename", "Other Name")
+        wait(40)
+        self.assertEqual(box.property("text"), "Other Name")
+
+    def test_address_hides_again_when_the_page_is_left_or_the_router_changes(self):
+        w = self.w
+        w.page(2)
+        w.call(w.link, "setAway", True)
+        wait(40)
+        addr = w.find("away:address")
+        w.click("away:show")
+        w.page(0); w.page(2)
+        self.assertNotIn("203", addr.property("text"))
+        w.click("away:show")
+        w.link.setProperty("routerState", "refused"); wait(40)
+        w.link.setProperty("routerState", "open"); wait(40)
+        self.assertNotIn("203", addr.property("text"))
+
+    def test_pasted_code_with_a_space(self):
+        w = self.w
+        w.page(1)
+        w.click("add:pair:f1")
+        box = w.find("code:input")
+        box.selectAll()
+        box.insert(0, "482 917")
+        wait(20)
+        self.assertEqual(box.property("text"), "482917")
+        w.click("add:submit")
+        self.assertEqual(w.link.property("pairState"), "done")
+
+    def test_a_short_code_keeps_the_digits_typed(self):
+        w = self.w
+        w.page(1)
+        w.click("add:pair:f1")
+        w.find("code:input").setProperty("text", "4829")
+        w.click("add:submit")
+        self.assertEqual(w.find("code:input").property("text"), "4829")
+
+    def test_rail_keeps_keyboard_focus_when_it_changes_the_page(self):
+        w = self.w
+        nav = w.find("nav:3")
+        nav.forceActiveFocus()
+        w.call(w.win, "dropHiddenFocus")
+        w.page(3)
+        self.assertTrue(nav.hasActiveFocus())
+
+    def test_focus_leaves_hidden_buttons_on_welcome_and_after_pairing_fails(self):
+        w = self.w
+        w.link.setProperty("firstRun", True); wait(40)
+        start = w.find("welcome:start")
+        start.forceActiveFocus()
+        w.click("welcome:start"); wait(40)
+        self.assertFalse(start.hasActiveFocus())
+        w.page(1)
+        w.click("add:pair:f1")
+        for _ in range(3):
+            w.find("code:input").setProperty("text", "111111")
+            w.click("add:submit")
+        wait(40)
+        self.assertFalse(w.find("code:input").hasActiveFocus())
+
+    def test_title_bar_buttons_work_from_the_keyboard(self):
+        w = self.w
+        for n in ("tb:min", "tb:max", "tb:close"):
+            self.assertTrue(w.find(n).property("activeFocusOnTab"), n)
+
+    def test_frameless_window_has_resize_edges(self):
+        w = self.w
+        edges = [w.find("resize:%d" % e) for e in (1, 2, 4, 8)]
+        self.assertTrue(all(e.isVisible() for e in edges))
+        w.link.setProperty("ownTitleBar", False); wait(40)
+        self.assertFalse(any(e.isVisible() for e in edges))
+
+    def test_tab_scrolls_the_page(self):
+        w = self.w
+        w.win.setWidth(800); w.win.setHeight(560); wait(80)
+        w.page(3)
+        w.find("settings:report").forceActiveFocus(); wait(80)
+        self.assertGreater(w.find("page:3").property("contentY"), 0)
+
+    def test_incoming_pairing_shows_the_code_to_type(self):
+        w = self.w
+        w.call(w.link, "simIncoming", "Media PC"); wait(40)
+        self.assertEqual(w.win.property("page"), 1)
+        self.assertTrue(w.find("add:showing").isVisible())
+        self.assertEqual(w.find("add:shown").property("text"), "482 917")
+        w.call(w.link, "simOtherTyped", True); wait(40)
+        self.assertEqual(w.link.property("pairState"), "done")
+        w.call(w.link, "cancelPair")
+        w.call(w.link, "simIncoming", "Media PC"); wait(40)
+        w.click("add:notnow")
+        self.assertEqual(w.link.property("pairState"), "idle")
+
+    def test_home_linking_off(self):
+        w = self.w
+        w.call(w.link, "setHome", False); wait(40)
+        self.assertFalse(peer(w, "p1")["online"])
+        w.page(1)
+        self.assertTrue(w.find("add:homeoff").isVisible())
+        with self.assertRaises(LookupError):
+            w.find("add:pair:f1")
+        w.call(w.link, "setHome", True); wait(40)
+        self.assertTrue(peer(w, "p1")["online"])
+
+    def test_pc_in_another_home_is_always_locked(self):
+        w = self.w
+        w.call(w.link, "setLock", False)
+        w.page(2)
+        w.call(w.link, "setAway", True)
+        w.link.setProperty("routerState", "shared"); wait(40)
+        self.assertTrue(w.find("away:connect").isVisible())    # works whatever the router did
+        w.find("away:theirs").setProperty("text", "198.51.100.7")
+        w.click("away:connect")
+        w.find("code:input").setProperty("text", "482917")
+        w.click("add:submit")
+        w.click("add:next")
+        lock = w.find("peer:p3:lock").property("text")
+        self.assertTrue(lock.startswith("Locked"), lock)
+        self.assertIn("Not locked", w.find("peer:p1:lock").property("text"))
+
+    def test_look_is_saved(self):
+        w = self.w
+        w.page(3)
+        w.call(w.find("page:3"), "pickStyle", "ember")
+        self.assertEqual(w.link.property("style"), "ember")
+        w.style("midnight")
+
+    def test_problem_report_can_be_copied(self):
+        w = self.w
+        w.page(3)
+        w.click("settings:report")
+        self.assertTrue(w.find("settings:copyreport").isVisible())
+        self.assertTrue(w.find("settings:copyreport").hasActiveFocus())
+        w.page(0); w.page(3)
+        self.assertFalse(w.find("settings:copyreport").isVisible())
+
+    def test_long_names_stay_inside_the_window(self):
+        w = self.w
+        w.win.setWidth(760); wait(80)
+        w.style("console")
+        w.call(w.link, "rename", "x")
+        peers = plain(w.link.property("peers"))
+        peers[0]["name"] = "W" * 40
+        peers[1]["name"] = "W" * 40
+        w.link.setProperty("peers", peers); wait(80)
+        w.link.setProperty("revision", w.link.property("revision") + 1); wait(80)
+        w.click("peer:p1:remove")
+        for n in ("peer:p1:keep", "peer:p1:remove-yes", "peer:p1:name", "peer:p2:state"):
+            it = w.find(n)
+            right = it.mapToScene(QPointF(it.width(), 0)).x()
+            self.assertLessEqual(right, 760, n)
+        w.style("midnight")
+
+    # ---- release check, pass 4 ---------------------------------------------
+    def test_turning_off_home_or_away_ends_that_kind_of_pairing(self):
+        w = self.w
+        w.page(1)
+        w.click("add:pair:f1")
+        w.call(w.link, "setHome", False); wait(40)
+        self.assertEqual(w.link.property("pairState"), "failed")
+        self.assertIn("turned off", w.link.property("pairError"))
+        w.click("add:next")
+        w.call(w.link, "setHome", True)
+        w.page(2)
+        w.call(w.link, "setAway", True); wait(40)
+        w.find("away:theirs").setProperty("text", "198.51.100.7")
+        w.click("away:connect")
+        self.assertEqual(w.link.property("pairState"), "code")
+        w.call(w.link, "setAway", False); wait(40)
+        self.assertEqual(w.link.property("pairState"), "failed")
+        self.assertIn("another home", w.link.property("pairError"))
+
+    def test_incoming_pairing_raises_the_window_and_only_one_at_a_time(self):
+        w = self.w
+        w.win.showMinimized(); wait(80)
+        self.assertTrue(w.call(w.link, "simIncoming", "Media PC")); wait(80)
+        self.assertNotEqual(w.win.visibility(), w.win.Visibility.Minimized)
+        self.assertFalse(w.call(w.link, "simIncoming", "Laptop"))
+        self.assertIn("Media PC", w.link.property("pairWith"))
+        w.click("add:notnow")
+        w.link.setProperty("firstRun", True); wait(40)
+        self.assertFalse(w.call(w.link, "simIncoming", "Laptop"))
+        w.link.setProperty("firstRun", False); wait(40)
+        w.click("add:pair:f1")
+        self.assertFalse(w.call(w.link, "simIncoming", "Laptop"))
+        self.assertIn("Another pairing", w.call(w.link, "connectTo", "192.168.0.42", False))
+
+    def test_focus_leaves_controls_hidden_from_outside(self):
+        w = self.w
+        w.find("peer:p1:pause").forceActiveFocus(); wait(40)
+        w.call(w.link, "setHome", False); wait(80)
+        focus = w.win.activeFocusItem()
+        self.assertTrue(focus is None or focus.isVisible())
+
+    def test_long_found_name_stays_clear_of_pair(self):
+        w = self.w
+        found = plain(w.link.property("found"))
+        found[0]["name"] = "W" * 40
+        w.link.setProperty("found", found)
+        w.link.setProperty("revision", w.link.property("revision") + 1)
+        w.page(1)
+        name, pair = w.find("add:foundname:f1"), w.find("add:pair:f1")
+        right = name.mapToScene(QPointF(name.width(), 0)).x()
+        self.assertLessEqual(right, pair.mapToScene(QPointF(0, 0)).x())
+
+    def test_enter_in_address_box_obeys_home_off(self):
+        w = self.w
+        w.page(1)
+        w.call(w.link, "setHome", False); wait(40)
+        box = w.find("add:address")
+        box.setProperty("text", "192.168.0.42")
+        QMetaObject.invokeMethod(box, "accepted"); wait(40)
+        self.assertEqual(w.link.property("pairState"), "idle")
+        self.assertEqual(w.find("add:addresserror").property("text"), "")
+
+    def test_info_bubble_closes_from_the_keyboard_and_keeps_focus(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        w = self.w
+        info = w.find("info:lock")
+        info.forceActiveFocus(); wait(60)
+        self.assertTrue(info.property("bubbleOpen"))
+        QTest.keyClick(w.win, Qt.Key_Space); wait(60)
+        self.assertFalse(info.property("shown"))
+        QTest.keyClick(w.win, Qt.Key_Space); wait(60)
+        self.assertTrue(info.property("shown"))
+        QTest.keyClick(w.win, Qt.Key_Escape); wait(60)
+        self.assertFalse(info.property("shown"))
+        self.assertTrue(info.hasActiveFocus())
+
+    def test_focus_lands_somewhere_useful_after_each_step(self):
+        w = self.w
+        w.page(1)
+        w.click("add:pair:f1")
+        for _ in range(3):
+            w.find("code:input").setProperty("text", "111111")
+            w.click("add:submit")
+        wait(60)
+        self.assertTrue(w.find("add:next").hasActiveFocus())
+        w.click("add:next"); wait(60)
+        self.assertTrue(w.find("add:pair:f1").hasActiveFocus())
+        w.click("add:pair:f1")
+        w.find("code:input").setProperty("text", "482917")
+        w.click("add:submit"); wait(60)
+        self.assertTrue(w.find("add:next").hasActiveFocus())
+        w.call(w.link, "cancelPair"); wait(40)
+        w.page(0)
+        w.call(w.link, "setHome", False); wait(40)
+        w.click("peer:p1:remove")
+        w.click("peer:p1:keep")
+        self.assertTrue(w.find("peer:p1:remove").hasActiveFocus())
+        w.click("peer:p1:remove")
+        w.click("peer:p1:remove-yes"); wait(60)
+        self.assertTrue(w.find("pcs:home").hasActiveFocus())
+
+    def test_a_new_name_from_elsewhere_doesnt_overwrite_typing(self):
+        w = self.w
+        w.page(3)
+        box = w.find("settings:name")
+        for n in ("settings:name", "welcome:name"):
+            self.assertEqual(w.find(n).property("placeholderText"), "Lantern PC")
+            self.assertEqual(w.find(n).property("maximumLength"), 40)
+        box.forceActiveFocus(); wait(40)
+        w.type("settings:name", "Typed")
+        w.call(w.link, "rename", "Media PC"); wait(40)
+        self.assertEqual(box.property("text"), "Typed")
+        w.page(0); wait(40)
+        self.assertEqual(w.link.property("name"), "Typed")
+        w.call(w.link, "rename", "Desk PC"); wait(40)
+        self.assertEqual(box.property("text"), "Desk PC")
+
+    # ---- release check, pass 5 ---------------------------------------------
+    def test_pc_shows_off_when_its_kind_of_linking_is_off(self):
+        w = self.w
+        w.call(w.link, "setHome", False); wait(40)
+        self.assertIn("linking with my PCs at home is off", w.find("peer:p1:state").property("text"))
+        self.assertEqual(w.find("peer:p1").property("opacity"), 1)
+
+    def test_maximized_window_comes_back_maximized(self):
+        w = self.w
+        V = w.win.Visibility
+        w.win.showMaximized(); wait(80)
+        w.win.hide(); wait(40)
+        w.call(w.win, "showFromTray"); wait(80)
+        self.assertEqual(w.win.visibility(), V.Maximized)
+        w.win.showMinimized(); wait(80)
+        w.call(w.link, "simIncoming", "Media PC"); wait(80)
+        self.assertEqual(w.win.visibility(), V.Maximized)
+        w.click("add:notnow")
+        w.win.showNormal(); wait(80)
+        w.win.hide(); wait(40)
+        w.call(w.win, "showFromTray"); wait(80)
+        self.assertEqual(w.win.visibility(), V.Windowed)
+
+    def test_untouched_name_box_takes_a_rename_from_elsewhere(self):
+        w = self.w
+        w.page(3)
+        box = w.find("settings:name")
+        box.forceActiveFocus(); wait(40)
+        w.call(w.link, "rename", "Media PC"); wait(40)
+        w.page(0); wait(40)
+        self.assertEqual(w.link.property("name"), "Media PC")
+        self.assertEqual(box.property("text"), "Media PC")
+
+    def test_info_bubble_opens_from_a_click_near_the_circle(self):
+        from PySide6.QtCore import Qt, QPoint
+        from PySide6.QtTest import QTest
+        w = self.w
+        info = w.find("info:lock")
+        corner = info.mapToScene(QPointF(1, 1)).toPoint()
+        QTest.mouseClick(w.win, Qt.LeftButton, Qt.NoModifier, corner); wait(80)
+        self.assertTrue(info.property("bubbleOpen"))
+        middle = info.mapToScene(QPointF(12, 12)).toPoint()
+        QTest.mouseMove(w.win, QPoint(5, 5)); wait(40)
+        QTest.mouseClick(w.win, Qt.LeftButton, Qt.NoModifier, middle); wait(80)
+        QTest.mouseMove(w.win, QPoint(5, 5)); wait(80)
+        self.assertFalse(info.property("bubbleOpen"))
+
+    def test_closing_the_report_moves_focus_off_copy(self):
+        w = self.w
+        w.page(3)
+        w.click("settings:report")
+        self.assertTrue(w.find("settings:copyreport").hasActiveFocus())
+        w.click("settings:report")
+        self.assertFalse(w.find("settings:copyreport").isVisible())
+        self.assertTrue(w.find("settings:report").hasActiveFocus())
+
+    def test_focus_after_not_now_cancel_and_choose(self):
+        w = self.w
+        w.page(1)
+        w.click("add:pair:f1")
+        w.click("add:cancel"); wait(60)
+        self.assertTrue(w.find("add:pair:f1").hasActiveFocus())
+        w.call(w.link, "simIncoming", "Media PC"); wait(40)
+        w.find("add:notnow").forceActiveFocus()
+        w.click("add:notnow"); wait(60)
+        self.assertTrue(w.find("add:pair:f1").hasActiveFocus())
+        w.click("add:pair:f1")
+        w.find("code:input").setProperty("text", "482917")
+        w.click("add:submit"); wait(60)
+        w.click("add:next"); wait(80)
+        self.assertEqual(w.win.property("page"), 0)
+        self.assertTrue(w.find("nav:0").hasActiveFocus())
+
+    def test_incoming_code_running_out_says_to_start_on_the_other_pc(self):
+        w = self.w
+        w.call(w.link, "simIncoming", "Media PC"); wait(40)
+        w.link.setProperty("secondsLeft", 1); wait(1300)
+        self.assertEqual(w.link.property("pairState"), "failed")
+        self.assertIn("on the other PC", w.link.property("pairError"))
+
+    def test_pasted_code_with_spaces_keeps_all_six_digits(self):
+        w = self.w
+        w.page(1)
+        w.click("add:pair:f1")
+        box = w.type("code:input", " 482 917")
+        self.assertEqual(box.property("text"), "482917")
+        self.assertGreaterEqual(box.property("maximumLength"), len(" 482 917 "))
+
+    # ---- release check, pass 6 ---------------------------------------------
+    def test_small_window_scrolls_to_copy_and_to_the_remove_question(self):
+        w = self.w
+        w.win.setWidth(760); w.win.setHeight(560); wait(80)
+
+        def on_screen(name, page):
+            it, pg = w.find(name), w.find(page)
+            y = it.mapToItem(pg, QPointF(0, it.height())).y()
+            return 0 <= it.mapToItem(pg, QPointF(0, 0)).y() and y <= pg.height()
+        w.page(3)
+        w.click("settings:report"); wait(150)
+        self.assertTrue(w.find("settings:copyreport").hasActiveFocus())
+        self.assertTrue(on_screen("settings:copyreport", "page:3"))
+        w.page(0)
+        w.click("peer:p2:remove"); wait(150)
+        self.assertTrue(w.find("peer:p2:keep").hasActiveFocus())
+        self.assertTrue(on_screen("peer:p2:keep", "page:0"))
+
+    def test_device_names_keep_their_case_in_console(self):
+        from PySide6.QtGui import QFont
+        w = self.w
+        w.style("console"); wait(40)
+        w.pick("choice:source:p1:apps")
+        notes = [n for n in self._all(w.find("peer:p1")) if n.property("exact") is True]
+        self.assertTrue(notes)
+        w.pick("choice:source:p1:mic"); wait(40)
+        pick = w.find("mic:p1")
+        cap = pick.property("contentItem").property("font").capitalization()
+        self.assertEqual(cap, QFont.Capitalization.MixedCase)
+        w.style("midnight")
+
+    def _all(self, item):
+        out, todo = [], [item]
+        while todo:
+            it = todo.pop(); out.append(it); todo.extend(it.childItems())
+        return out
+
+    def test_another_home_doesnt_promise_home_linking_when_its_off(self):
+        w = self.w
+        w.page(2)
+        w.call(w.link, "setHome", False)
+        w.call(w.link, "setAway", True)
+        for state in ("refused", "shared"):
+            w.link.setProperty("routerState", state); wait(40)
+            texts = [it.property("text") for it in self._all(w.find("away:" + state))
+                     if it.isVisible() and isinstance(it.property("text"), str)]
+            self.assertFalse(any("still works" in t for t in texts), state)
+
+    def test_get_started_keeps_a_name_that_wasnt_typed_in(self):
+        w = self.w
+        w.link.setProperty("firstRun", True); wait(40)
+        w.find("welcome:name").forceActiveFocus(); wait(20)
+        w.call(w.link, "rename", "Stream PC")
+        w.click("welcome:start"); wait(60)
+        self.assertEqual(w.link.property("name"), "Stream PC")
+        self.assertTrue(w.find("nav:0").hasActiveFocus())
+
+    def test_incoming_request_focuses_not_now(self):
+        w = self.w
+        w.page(1)
+        w.call(w.link, "simIncoming", "Media PC"); wait(80)
+        self.assertTrue(w.find("add:notnow").hasActiveFocus())
+
+    def test_copy_says_copied_and_keyboard_bubble_closes_on_tab_away(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        w = self.w
+        w.page(3)
+        w.click("settings:report")
+        w.click("settings:copyreport")
+        self.assertEqual(w.find("settings:copyreport").property("text"), "Copied")
+        w.page(0)
+        info = w.find("info:lock")
+        info.forceActiveFocus(); wait(40)
+        QTest.keyClick(w.win, Qt.Key_Space); wait(40)
+        QTest.keyClick(w.win, Qt.Key_Space); wait(40)
+        self.assertTrue(info.property("pinned"))
+        w.find("pcs:lock").forceActiveFocus(); wait(60)
+        self.assertFalse(info.property("bubbleOpen"))
+
+    def test_pretend_tray_is_only_for_pictures(self):
+        w = Window(pretend_tray=True)
+        try:
+            self.assertTrue(w.win.property("trayWorks"))
+        finally:
+            w.close()
+        self.assertFalse(self.w.win.property("pretendTray"))
+
+    # ---- release check, pass 7 ---------------------------------------------
+    def test_only_the_current_page_rail_button_keeps_focus(self):
+        w = self.w
+        w.find("nav:0").forceActiveFocus(); wait(20)
+        w.page(2); wait(60)
+        self.assertFalse(w.find("nav:0").hasActiveFocus())
+        self.assertTrue(w.find("nav:2").hasActiveFocus())
+
+    def test_right_to_left_names_dont_turn_lines_around(self):
+        from PySide6.QtCore import Qt
+        w = self.w
+        found = plain(w.link.property("found"))
+        found[0]["name"] = "\u05d7\u05d3\u05e8 \u05e1\u05dc\u05d5\u05df"
+        w.link.setProperty("found", found)
+        w.link.setProperty("revision", w.link.property("revision") + 1)
+        w.page(1)
+        from PySide6.QtQml import QQmlExpression, QQmlEngine
+        name = w.find("add:foundname:f1")
+        self.assertTrue(name.property("text").startswith("\u2068"))   # set apart from the line
+        e = QQmlExpression(QQmlEngine.contextForObject(name), name,
+                           "effectiveHorizontalAlignment === Text.AlignLeft")
+        self.assertTrue(e.evaluate()[0])
+
+    def test_odd_values_from_the_backend_read_cleanly(self):
+        w = self.w
+        peers = plain(w.link.property("peers"))
+        peers[0]["delayMs"] = 41.237
+        del peers[1]["name"]
+        w.link.setProperty("peers", peers)
+        w.link.setProperty("revision", w.link.property("revision") + 1); wait(40)
+        self.assertIn("delay 41 ms", w.find("peer:p1:lock").property("text"))
+        self.assertIn("the other PC", w.find("peer:p2:name").property("text"))
+        self.assertEqual(w.call(w.theme, "clock", -5), "0:00")
+        self.assertEqual(w.call(w.theme, "clock", 299.5), "4:59")
+
+    def test_enter_on_an_empty_code_does_nothing(self):
+        w = self.w
+        w.page(1)
+        w.click("add:pair:f1")
+        w.click("add:submit")
+        self.assertEqual(w.link.property("pairError"), "")
+
+    def test_pasted_name_with_a_line_break_keeps_the_space(self):
+        w = self.w
+        w.page(3)
+        box = w.type("settings:name", "Desk\nPC")
+        QMetaObject.invokeMethod(box, "editingFinished"); wait(20)
+        self.assertEqual(w.link.property("name"), "Desk PC")
+
+    def test_harness_counts_qml_console_warnings(self):
+        from PySide6.QtQml import QQmlComponent
+        from PySide6.QtCore import QByteArray, QUrl
+        w = self.w
+        c = QQmlComponent(w.engine)
+        c.setData(QByteArray(b"import QtQuick\nItem { Component.onCompleted: console.warn('test warning') }"), QUrl("inline.qml"))
+        obj = c.create()
+        wait(20)
+        self.assertTrue(any("test warning" in m for m in w.warnings))
+        obj.deleteLater()
+        w._warn.clear()
+        import qml_harness
+        del qml_harness.QML_LOG[w._log_from:]
+
+    def test_a_second_click_closes_the_bubble_while_hovering(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        w = self.w
+        info = w.find("info:lock")
+        mid = info.mapToScene(QPointF(12, 12)).toPoint()
+        QTest.mouseMove(w.win, mid); wait(40)
+        QTest.mouseClick(w.win, Qt.LeftButton, Qt.NoModifier, mid); wait(60)
+        self.assertTrue(info.property("bubbleOpen"))
+        QTest.mouseClick(w.win, Qt.LeftButton, Qt.NoModifier, mid); wait(60)
+        self.assertFalse(info.property("bubbleOpen"))
+
+    # ---- release check, pass 8 ---------------------------------------------
+    def test_focus_leaves_a_title_bar_that_goes_away(self):
+        w = self.w
+        w.find("tb:max").forceActiveFocus(); wait(20)
+        w.link.setProperty("ownTitleBar", False); wait(60)
+        self.assertFalse(w.find("tb:max").hasActiveFocus())
+
+    def test_first_rail_click_on_a_fresh_window_focuses_it(self):
+        w = self.w
+        w.page(2); wait(60)
+        self.assertTrue(w.find("nav:2").hasActiveFocus())
+
+    def test_unicode_line_breaks_in_a_name_become_spaces(self):
+        w = self.w
+        w.page(3)
+        box = w.type("settings:name", "Desk\u2028PC")
+        QMetaObject.invokeMethod(box, "editingFinished"); wait(20)
+        self.assertEqual(w.link.property("name"), "Desk PC")
+
+    # ---- privacy -------------------------------------------------------------
+    def test_problem_report_holds_no_names_or_addresses(self):
+        w = self.w
+        w.call(w.link, "setAway", True)
+        text = w.call(w.link, "reportText")
+        for name in ("Desk PC", "Stream PC", "Laptop", "203.0.113", "482917"):
+            self.assertNotIn(name, text)
+        self.assertIsNone(re.search(r"\d+\.\d+\.\d+\.\d+", text))
+
+    # ---- window and tray -----------------------------------------------------
+    def test_close_quits_when_there_is_no_tray(self):
+        w = self.w
+        self.assertFalse(w.win.property("trayWorks"))
+        # With no tray the close button must never hide the window for good.
+        self.assertEqual(w.call(w.win, "hideToTray"), False)
+
+
+class NoTray(unittest.TestCase):
+    def test_settings_say_when_there_is_no_tray(self):
+        w = Window(tray=False)
+        try:
+            self.assertFalse(w.win.property("trayWorks"))
+            w.page(3)
+            self.assertFalse(w.find("settings:close").isEnabled())
+            self.assertFalse(w.find("settings:min").isEnabled())
+            self.assertFalse(w.find("settings:close").property("checked"))
+            self.assertFalse(w.find("settings:min").property("checked"))
+            self.assertIn("no tray", w.find("settings:traynote").property("text"))
+            self.assertEqual(w.warnings, [])
+        finally:
+            w.close()
+
+
+class Tray(unittest.TestCase):
+    def test_the_tray_loads_cleanly(self):
+        w = Window(tray=True)
+        try:
+            wait(100)
+            self.assertEqual(w.warnings, [])
+        finally:
+            w.close()
+
+
+class OnWindows(unittest.TestCase):
+    def test_no_apps_choice_and_its_own_output_wording(self):
+        w = Window(plat="windows")
+        try:
+            with self.assertRaises(LookupError):
+                w.find("choice:source:p1:apps")
+            w.call(w.link, "setSource", "p1", "apps"); wait(40)
+            self.assertEqual(w.find("peer:p1").property("source"), "all")
+            self.assertEqual(w.warnings, [])
+        finally:
+            w.close()
+
+
+class Colours(unittest.TestCase):
+    """Text must be easy to read in every style (WCAG AA: 4.5 to 1)."""
+
+    @staticmethod
+    def lum(hexc, over=None):
+        h = hexc.lstrip("#")
+        a = 1.0
+        if len(h) == 8:
+            a, h = int(h[:2], 16) / 255, h[2:]
+        rgb = [int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+        if over is not None:
+            rgb = [a * c + (1 - a) * o for c, o in zip(rgb, over)]
+        return rgb
+
+    @staticmethod
+    def rel(rgb):
+        f = lambda c: c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+        r, g, b = (f(c) for c in rgb)
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    def ratio(self, a, b):
+        la, lb = sorted((self.rel(a), self.rel(b)), reverse=True)
+        return (la + 0.05) / (lb + 0.05)
+
+    def test_contrast(self):
+        w = Window()
+        try:
+            styles = plain(w.theme.property("styles"))
+            for name in STYLES:
+                s = styles[name]
+                for bgname in ("bg", "bg2"):
+                    bg = self.lum(s[bgname])
+                    panel = self.lum(s["panel"], bg)
+                    for fg in ("text", "dim", "ok", "warn"):
+                        for base, label in ((bg, bgname), (panel, "panel on " + bgname)):
+                            r = self.ratio(self.lum(s[fg]), base)
+                            self.assertGreaterEqual(r, 4.5, f"{name}: {fg} on {label} is {r:.2f}")
+                    if s.get("metal"):   # Console cards are a metal gradient: check its lightest stop
+                        for fg in ("text", "dim", "ok", "warn"):
+                            r = self.ratio(self.lum(s[fg]), self.lum("#44484e"))
+                            self.assertGreaterEqual(r, 4.5, f"{name}: {fg} on the metal card is {r:.2f}")
+                    r = self.ratio(self.lum(s["onAccent"]), self.lum(s["accent"]))
+                    self.assertGreaterEqual(r, 4.5, f"{name}: onAccent on accent is {r:.2f}")
+        finally:
+            w.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

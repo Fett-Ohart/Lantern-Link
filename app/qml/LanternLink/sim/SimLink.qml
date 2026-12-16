@@ -1,0 +1,252 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lantern Link contributors
+// A pretend Lantern Link, for building and testing the window with no
+// network and no sound. It has the same properties and functions the real
+// one will have (see docs/APP-WINDOW.md), so the window can't tell them
+// apart. Every name and address in here is made up.
+import QtQuick
+
+QtObject {
+    id: link
+
+    // Bumped on every change, so bindings that read the lists below update.
+    property int revision: 0
+
+    // ---- This PC ---------------------------------------------------------
+    property string name: "Desk PC"             // what other PCs see; never the computer's own name
+    property bool homeOn: true                  // link with PCs at home
+    property bool lockOn: true                  // lock the sound (pairing and keys are always locked)
+    property bool lanternAudioRunning: true     // shows "A Lantern Audio mix" as a source (Linux)
+    property bool firstRun: false
+    property string style: "midnight"           // the saved look
+    property bool metering: true                // the window sets this off when hidden, so nothing runs
+
+    // ---- Paired PCs ------------------------------------------------------
+    // mode: "send" | "receive" | "both" | "off"
+    // source: "all" | "apps" | "mic" | "lantern"; mix: "stream" | "personal" | "chat"
+    property var peers: [
+        { id: "p1", name: "Stream PC", online: true, paused: false, mode: "both", source: "all", mic: 0, mix: "stream", output: 0, delayMs: 41 },
+        { id: "p2", name: "Laptop", online: false, paused: false, mode: "receive", source: "all", mic: 0, mix: "stream", output: 0, delayMs: 0 }
+    ]
+    // PCs at home running Lantern Link that aren't paired yet.
+    property var found: [ { id: "f1", name: "Living room PC" } ]
+    readonly property var mics: ["USB microphone", "Headset microphone", "Capture card"]
+    readonly property var outputs: ["Speakers (default)", "Headphones", "A virtual cable, for OBS"]
+
+    // ---- Pairing ---------------------------------------------------------
+    // idle, code (typing the other PC's code), showing (another PC asked to
+    // pair: show shownCode for it to type), done, failed
+    property string pairState: "idle"
+    property string shownCode: ""
+    property bool _pairAway: false
+    property string pairWith: ""
+    property int triesLeft: 3
+    property int secondsLeft: 300
+    property string pairError: ""
+    readonly property string simCode: "482917"   // what the other PC "shows" in this pretend version
+
+    // ---- A PC in another home --------------------------------------------
+    property bool awayOn: false
+    // routerState: "checking" | "open" | "refused" | "shared"
+    property string routerState: "open"
+    readonly property string publicAddress: awayOn && routerState === "open" ? "203.0.113.24" : ""
+
+    // ---- Window and tray -------------------------------------------------
+    property bool startAtLogin: true
+    property bool closeToTray: true
+    property bool minimizeToTray: true
+    property bool ownTitleBar: true
+
+    function _peer(id) {
+        for (var i = 0; i < peers.length; i++) if (peers[i].id === id) return i
+        return -1
+    }
+    function _change(id, key, value) {
+        var i = _peer(id)
+        if (i < 0) return false
+        var copy = peers.slice()
+        var p = Object.assign({}, copy[i])
+        p[key] = value
+        copy[i] = p
+        peers = copy
+        revision++
+        return true
+    }
+    function peer(id) { var i = _peer(id); return i < 0 ? null : peers[i] }
+
+    function setMode(id, mode) {
+        if (["send", "receive", "both", "off"].indexOf(mode) < 0) return false
+        return _change(id, "mode", mode)
+    }
+    function setSource(id, source) {
+        if (["all", "apps", "mic", "lantern"].indexOf(source) < 0) return false
+        if (source === "lantern" && !lanternAudioRunning) return false
+        return _change(id, "source", source)
+    }
+    function setMix(id, mix) {
+        if (["stream", "personal", "chat"].indexOf(mix) < 0) return false
+        return _change(id, "mix", mix)
+    }
+    function setMic(id, index) { return index >= 0 && index < mics.length ? _change(id, "mic", index) : false }
+    function setOutput(id, index) { return index >= 0 && index < outputs.length ? _change(id, "output", index) : false }
+    function setPaused(id, on) { return _change(id, "paused", !!on) }
+    function remove(id) {
+        var i = _peer(id)
+        if (i < 0) return false
+        var copy = peers.slice()
+        copy.splice(i, 1)
+        peers = copy
+        revision++
+        return true
+    }
+    // A sound level 0..1 for a connected PC's meter (pretend: a gentle wobble).
+    // levelTick changes about 16 times a second; meters read it to redraw.
+    property int levelTick: 0
+    property real _phase: 0
+    function level(id, ch) {
+        var p = peer(id)
+        if (!p || !p.online || p.paused || p.mode === "off") return 0
+        return 0.45 + 0.35 * Math.abs(Math.sin(_phase * (ch ? 1.3 : 1.0) + (ch ? 1.1 : 0)))
+    }
+
+    function rename(newName) {
+        var n = String(newName).replace(/[\u0000-\u001f\u007f]/g, "").trim()
+        if (n.length > 40) n = n.substring(0, 40)
+        name = n === "" ? "Lantern PC" : n
+        return name
+    }
+
+    // ---- Pairing ---------------------------------------------------------
+    function startPair(foundId) {
+        if (pairState === "code" || pairState === "showing") return false
+        for (var i = 0; i < found.length; i++) {
+            if (found[i].id === foundId) {
+                pairWith = found[i].name
+                _pairAway = false
+                pairState = "code"; triesLeft = 3; secondsLeft = 300; pairError = ""
+                return true
+            }
+        }
+        return false
+    }
+    // An address typed by hand: four numbers 0-255, or a plain host name.
+    // Returns "" when it looks fine, or a plain reason when it doesn't.
+    function checkAddress(text) {
+        var a = String(text).trim()
+        if (a === "") return "Type the other PC's address first."
+        var m = a.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
+        if (m) {
+            for (var i = 1; i <= 4; i++) if (Number(m[i]) > 255) return "That address has a number bigger than 255. Check it for a typo."
+            return ""
+        }
+        if (/^\d+(\.\d+)*$/.test(a)) return "That address needs four numbers with dots between them."
+        if (/^[A-Za-z0-9]([A-Za-z0-9-]{0,62})(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}))*$/.test(a) && a.length <= 253) return ""
+        return "That doesn't look like an address. Check it for a typo."
+    }
+    // overInternet: true from "A PC in another home", false from Add a PC.
+    function connectTo(text, overInternet) {
+        var why = checkAddress(text)
+        if (why !== "") return why
+        if (!overInternet && !homeOn) return "Linking with your PCs at home is off."
+        if (pairState === "code" || pairState === "showing") return "Another pairing is under way. Finish or stop it first."
+        _pairAway = !!overInternet
+        pairWith = "the other PC"
+        pairState = "code"; triesLeft = 3; secondsLeft = 300; pairError = ""
+        return ""
+    }
+    function submitCode(code) {
+        if (pairState !== "code") return false
+        var c = String(code).replace(/\s/g, "")
+        if (!/^\d{6}$/.test(c)) { pairError = "The code has six digits."; return false }
+        if (c === simCode) {
+            pairState = "done"; pairError = ""
+            // A PC paired by address tells its name while pairing.
+            var name = pairWith === "the other PC" ? "Media PC" : pairWith
+            var n = 1
+            while (_peer("p" + n) >= 0) n++
+            peers = peers.concat([{ id: "p" + n, name: name, online: true, paused: false, mode: "both", source: "all", mic: 0, mix: "stream", output: 0, delayMs: 38, away: _pairAway }])
+            pairWith = name
+            found = found.filter(function (f) { return f.name !== name })
+            revision++
+            return true
+        }
+        triesLeft -= 1
+        if (triesLeft <= 0) {
+            pairState = "failed"
+            pairError = "Three wrong tries, so this code has stopped working. Start pairing again to get a new code."
+        } else {
+            pairError = "That code didn't match. " + (triesLeft === 1 ? "One more try." : "Two more tries.")
+        }
+        return false
+    }
+    function cancelPair() { pairState = "idle"; pairError = ""; pairWith = ""; shownCode = "" }
+
+    // Pretend only: another PC asks to pair, then types the code shown here.
+    // A request is turned away while home linking is off, during the welcome
+    // page, or while another pairing is under way.
+    function simIncoming(otherName) {
+        if (!homeOn || firstRun || pairState === "code" || pairState === "showing") return false
+        pairWith = otherName; _pairAway = false; shownCode = simCode
+        pairState = "showing"; secondsLeft = 300; pairError = ""
+        return true
+    }
+    function simOtherTyped(right) {
+        if (pairState !== "showing") return
+        if (right) { pairState = "code"; submitCode(shownCode) } else { cancelPair() }
+    }
+
+    // ---- Settings --------------------------------------------------------
+    function setLock(on) { lockOn = !!on }
+    // Turning off "Link with my PCs at home" (or "Link with a PC in another
+    // home") disconnects those PCs at once and ends a pairing of that kind.
+    property var _wasOnline: ({})
+    function _reach(away, on) {
+        var copy = []
+        for (var i = 0; i < peers.length; i++) {
+            var p = Object.assign({}, peers[i])
+            if (!!p.away === away) {
+                if (!on) { _wasOnline[p.id] = p.online; p.online = false }
+                else if (_wasOnline[p.id] !== undefined) p.online = _wasOnline[p.id]
+            }
+            copy.push(p)
+        }
+        peers = copy
+        if (!on && (pairState === "code" || pairState === "showing") && _pairAway === away) {
+            pairState = "failed"
+            pairError = away ? "Pairing stopped because \"Link with a PC in another home\" was turned off."
+                             : "Pairing stopped because \"Link with my PCs at home\" was turned off."
+        }
+        revision++
+    }
+    function setHome(on) { on = !!on; if (on === homeOn) return; homeOn = on; _reach(false, on) }
+    function setAway(on) { on = !!on; if (on === awayOn) return; awayOn = on; _reach(true, on) }
+
+    // What "Report a problem" would hold. Never addresses, keys, codes,
+    // PC names or ids.
+    function reportText() {
+        var online = 0
+        for (var i = 0; i < peers.length; i++) if (peers[i].online) online++
+        return "Lantern Link 0.1 (pretend version)\n"
+             + "Paired PCs: " + peers.length + ", connected: " + online + "\n"
+             + "Lock the sound: " + (lockOn ? "on" : "off") + "\n"
+             + "Link with my PCs at home: " + (homeOn ? "on" : "off") + "\n"
+             + "PC in another home: " + (awayOn ? "on, router " + routerState : "off") + "\n"
+    }
+
+    property Timer _tick: Timer {
+        interval: 60; repeat: true; running: link.metering
+        onTriggered: { link._phase += 0.35; link.levelTick++ }
+    }
+    property Timer _count: Timer {
+        interval: 1000; repeat: true; running: link.pairState === "code" || link.pairState === "showing"
+        onTriggered: {
+            link.secondsLeft = Math.max(0, link.secondsLeft - 1)
+            if (link.secondsLeft === 0) {
+                var wasShowing = link.pairState === "showing"
+                link.pairState = "failed"
+                link.pairError = wasShowing ? "The code ran out after 5 minutes. To try again, start pairing on the other PC."
+                                            : "The code ran out after 5 minutes. Start pairing again to get a new code."
+            }
+        }
+    }
+}
