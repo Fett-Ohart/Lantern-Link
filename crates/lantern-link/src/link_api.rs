@@ -64,6 +64,13 @@ impl fmt::Debug for LinkId {
     }
 }
 
+/// Random bytes from the system's own random source only, or `None` when it
+/// can't be read. Use this for anything secret, such as the pairing code.
+pub fn secret_random_bytes<const N: usize>() -> Option<[u8; N]> {
+    let mut out = [0u8; N];
+    system_random(&mut out).then_some(out)
+}
+
 /// Random bytes from the system.
 pub fn random_bytes<const N: usize>() -> [u8; N] {
     let mut out = [0u8; N];

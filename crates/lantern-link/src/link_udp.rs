@@ -102,6 +102,11 @@ const MOVE_QUIET_US: u64 = 4 * PING_US;
 const START_HOLD_US: u64 = 1_000_000;
 /// Most addresses held back at once; the oldest is let go first.
 const MAX_HELD_STARTS: usize = 64;
+/// Most session starts the lock is asked to check in one second, from all
+/// addresses together. A stream of junk starts from ever-changing addresses
+/// then costs at most this many key exchanges a second, so it can't freeze
+/// the app or its sound; the real PC's start is simply read a moment later.
+const MAX_STARTS_PER_SEC: u32 = 24;
 /// Least time between two answers to copies of another version (0.5 s).
 const VERSION_ANSWER_GAP_US: u64 = 500_000;
 
@@ -650,6 +655,9 @@ pub struct UdpLink {
     wants_sound: Option<HashSet<LinkId>>,
     /// Addresses whose last session start the lock turned down, and when.
     held_starts: HashMap<SocketAddr, u64>,
+    /// Session starts checked by the lock in the second that began at
+    /// `.0` (see MAX_STARTS_PER_SEC).
+    start_budget: (u64, u32),
     /// When a copy of another version was last answered (see `handle`).
     last_version_answer: u64,
 }
@@ -700,6 +708,7 @@ impl UdpLink {
             lock_sound: true,
             wants_sound: None,
             held_starts: HashMap::new(),
+            start_budget: (0, 0),
             last_version_answer: 0,
         })
     }
@@ -778,7 +787,7 @@ impl UdpLink {
     }
 
     fn plain_sound(&self, p: &Peer) -> bool {
-        !self.lock_sound && p.plain_ok && crate::net::allowed(p.addr.ip())
+        !self.lock_sound && p.plain_ok && !crate::net::kind(p.addr.ip()).over_internet()
     }
 
     /// Remember a PC paired before (from the saved list), so a session
@@ -1362,6 +1371,14 @@ impl UdpLink {
                     self.totals.refused += 1;
                     return;
                 }
+                if now.saturating_sub(self.start_budget.0) >= 1_000_000 {
+                    self.start_budget = (now, 0);
+                }
+                if self.start_budget.1 >= MAX_STARTS_PER_SEC {
+                    self.totals.refused += 1;
+                    return;
+                }
+                self.start_budget.1 += 1;
                 let Ok(ans) = self.lock.session_answer(me, sender, body) else {
                     self.totals.refused += 1;
                     self.hold_starts_from(from, now);
@@ -1632,7 +1649,9 @@ impl LinkTransport for UdpLink {
         if !self.peers.contains_key(&peer) {
             return Err(LinkError::UnknownPeer);
         }
-        let n = u32::from_le_bytes(random_bytes());
+        // The code is the pairing secret, so it only ever comes from the
+        // system's own random source (never the clock fallback).
+        let n = u32::from_le_bytes(crate::link_api::secret_random_bytes().ok_or_else(|| LinkError::Io("Link's lock couldn't start the pairing.".into()))?);
         let code = format!("{:06}", n % 1_000_000);
         let (pairing, first) = self.lock.pair_as_shower(&code, me, peer).map_err(|_| LinkError::Io("Link's lock couldn't start the pairing.".into()))?;
         let ask: [u8; 8] = random_bytes();
@@ -2964,10 +2983,39 @@ mod tests {
         p.session = None;
         p.last_answer = 0;
         for port in 1000..1300u16 {
+            // (Spread over many seconds, so the per-second budget isn't what stops them.)
+            b.start_budget = (0, 0);
             b.handle(SocketAddr::from(([127, 0, 0, 1], port)), &junk);
         }
         assert_eq!(b.held_starts.len(), MAX_HELD_STARTS);
         assert!(b.held_starts.contains_key(&SocketAddr::from(([127, 0, 0, 1], 1299))), "the newest is kept");
+    }
+
+    /// Junk session starts from ever-changing addresses cost at most a few
+    /// key exchanges a second in all, so they can't freeze the app; the real
+    /// PC's start is read once the second has passed.
+    #[test]
+    fn a_flood_of_starts_from_new_addresses_costs_few_key_exchanges() {
+        let (a, mut b) = ready_pair();
+        let ai = a.id();
+        let a_addr = b.peer_addr(ai).unwrap();
+        let p = b.peers.get_mut(&ai).unwrap();
+        p.session = None;
+        p.last_answer = 0;
+        let junk = packet(ai, Kind::SessionInit, &[0u8; 8 + KEY_LEN + 8]);
+        b.start_budget = (b.clock(), 0);
+        for port in 2000..2500u16 {
+            b.handle(SocketAddr::from(([127, 0, 0, 1], port)), &junk);
+        }
+        assert_eq!(b.start_budget.1, MAX_STARTS_PER_SEC, "only a few starts were checked by the lock");
+        assert!(b.held_starts.len() <= MAX_STARTS_PER_SEC as usize);
+        let stamp = b.peers[&ai].their_stamp + 1_000_000;
+        b.handle(a_addr, &session_init(&a, &b, stamp));
+        assert!(b.peers[&ai].session.is_none(), "the budget is spent for this second");
+        b.start_budget.0 = b.clock() - 1_000_001;
+        b.peers.get_mut(&ai).unwrap().last_answer = 0;
+        b.handle(a_addr, &session_init(&a, &b, stamp));
+        assert!(b.peers[&ai].session.is_some(), "the real start is read once the second has passed");
     }
 
     /// A paired PC that restarts with its clock behind (its session starts
