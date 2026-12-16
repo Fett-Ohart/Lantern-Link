@@ -31,8 +31,7 @@ permissions:
   contents: read
 
 env:
-  # The Rust version the apps are built and tested with. Newer Rust (1.100)
-  # fails to link the Qt bridge, so move this up only after checking.
+  # The Rust version release builds use (the one the apps are tested with).
   RUST_VERSION: "1.97.0"
 
 concurrency:
@@ -80,7 +79,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config dpkg-dev file xvfb xauth \
+            build-essential pkg-config dpkg-dev file xvfb xauth lld \
             qt6-base-dev qt6-base-dev-tools qmake6 qt6-declarative-dev \
             qt6-wayland qt6-wayland-dev libpipewire-0.3-dev \
             libgl-dev libegl-dev libxkbcommon-dev \
@@ -88,6 +87,9 @@ jobs:
             qml6-module-qtquick-controls qml6-module-qtquick-templates \
             qml6-module-qtquick-window qml6-module-qtqml-workerscript \
             qml6-module-qt-labs-platform qt6-qpa-plugins
+          # The Qt bridge links with lld when it's there; without it the
+          # build falls back to gold, which can't link it.
+          command -v lld
           rustup toolchain install "$RUST_VERSION" --profile minimal
           rustup default "$RUST_VERSION"
           rustc --version
@@ -162,6 +164,6 @@ jobs:
           if [ "$GITHUB_REF_NAME" = release ]; then
             echo "::notice::Draft release $tag is ready. Publish it on the Releases page."
           else
-            gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+            gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes
             echo "::notice title=draft test::A test draft was made with all files and deleted again."
           fi
