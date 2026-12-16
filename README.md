@@ -4,24 +4,25 @@
 
 # Lantern Link
 
-Lantern Link sends sound from one of your PCs to another over your own
-network, for example from a gaming PC to a streaming PC, or from a desktop
-to a laptop in another room. You pair two PCs once with a six-digit code,
-they remember each other, and the sound between them is locked
-(encrypted) by default.
+Lantern Link sends live sound from one of your PCs to another over your own
+network, with very little delay. Pair two PCs once with a six-digit code and
+they remember each other. The sound between them is locked (encrypted) by
+default, and it goes straight from one PC to the other, never through a
+server.
 
-> **Early, not released yet.** There is no download yet. Today Lantern Link
-> is built into [Lantern Audio](https://github.com/Fett-Ohart/Lantern-Audio),
-> a native Linux app for Beacn audio gear. This repo is where it will become
-> its own app, so that anyone with two PCs can use it, with or without Beacn
-> gear. The code will move here once two-way Link is finished and tested
-> inside Lantern Audio (see [Moving the code here](docs/MOVING-THE-CODE.md)).
+It works with any sound on your PC, not with any one brand of gear, so you
+can use it to:
 
-> **A replacement for Beacn Link, in our own code.** Lantern Link does the
-> same job as Beacn's Link feature, written from scratch: it shares no code
-> with Beacn's Link, and you run Lantern Link on both PCs rather than mixing
-> it with Beacn's Link app. Lantern Link and Lantern Audio are independent
-> projects, not made by, approved by or affiliated with Beacn.
+- send game sound and voice chat from a gaming PC to a streaming PC
+- play a desktop's sound on a laptop in another room
+- bring sound from a second PC into a recording or podcast setup
+- listen to one PC through the headphones plugged into another
+
+> **Early, not released yet.** There is no download yet. The first version
+> of Lantern Link is being built and tested inside
+> [Lantern Audio](https://github.com/Fett-Ohart/Lantern-Audio), and this repo
+> is where it becomes its own app. The code moves here once two-way Link is
+> finished and tested (see [Moving the code here](docs/MOVING-THE-CODE.md)).
 
 ## What it looks like
 
@@ -79,6 +80,16 @@ default Midnight look. They are not screenshots of a finished app.
 - A small Windows app that can send and receive.
 - Finding your other PCs on the network by themselves, so you don't need to
   type an address.
+
+## Works great with Lantern Audio
+
+Lantern Link started inside Lantern Audio, a native Linux app for Beacn
+audio gear, and it stays built into that app. There it can also take the
+place of Beacn's Link feature, with our own code: it shares no code with
+Beacn's Link, and you run Lantern Link on both PCs rather than mixing it with
+Beacn's Link app. You don't need Lantern Audio or any Beacn gear to use
+Lantern Link on its own. Lantern Link and Lantern Audio are independent
+projects, not made by, approved by or affiliated with Beacn.
 
 ## License
 
