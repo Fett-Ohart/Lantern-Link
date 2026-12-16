@@ -70,7 +70,7 @@ pub type MakeLock = Box<dyn FnMut() -> Result<Box<dyn Lock>, String> + Send>;
 
 /// How to start the engine.
 pub struct Options {
-    /// Where Link listens, like "0.0.0.0:47800".
+    /// Where Link listens, like "0.0.0.0:47801".
     pub bind: String,
     /// Where to say hello to find PCs at home (the broadcast address).
     pub find_at: Vec<SocketAddr>,
@@ -342,10 +342,15 @@ impl State {
             Ok(mut link) => {
                 link.set_lock_sound(self.settings.lock_on);
                 link.set_allow_internet(self.settings.away_on);
+                link.set_allow_home(self.settings.home_on);
+                // Privacy first: paired PCs send this PC nothing until it
+                // says it plays their sound.
+                link.only_wanted_sound();
                 // Only PCs whose switch is on: a PC this copy doesn't know
                 // can't start a session, so the other PC sees it isn't there.
                 for p in self.saved.iter().filter(|p| self.kind_on(p.away)) {
                     let _ = link.remember(p.id(), p.key, &p.name, &p.address);
+                    link.set_wants_sound(p.id(), self.wants_sound(p));
                 }
                 self.link = Some(link);
                 self.trouble.clear();
@@ -500,12 +505,20 @@ impl State {
             };
         }
         let t = text.trim().to_string();
+        // Typed without a port: this app's own port, the one every copy that
+        // links at home uses (Lantern Audio too).
+        let own_port = self.bind.rsplit(':').next().and_then(|p| p.parse::<u16>().ok());
+        let default_port = (!has_port(&t)).then_some(own_port).flatten();
         let parse = move |t: &str| {
-            if away {
+            let mut a = if away {
                 lantern_link::net::parse_address_any(t)
             } else {
                 lantern_link::net::parse_address(t)
+            }?;
+            if let Some(p) = default_port {
+                a.set_port(p);
             }
+            Ok::<_, String>(a)
         };
         // An address made of numbers is checked now; a name is looked up in
         // the background, so a slow lookup never holds up the window.
@@ -981,6 +994,12 @@ impl State {
         self.list_pending = self.list_ask.as_ref().is_some_and(|tx| tx.send(()).is_ok());
     }
 
+    /// Whether this PC plays the sound `pc` sends: its switch is on, it's
+    /// set to Receives from it or Both, and it isn't paused.
+    fn wants_sound(&self, pc: &SavedPc) -> bool {
+        self.kind_on(pc.away) && pc.mode.receives() && !pc.paused
+    }
+
     fn move_sound(&mut self) {
         self.ask_for_devices();
         let now = self.now();
@@ -1024,6 +1043,14 @@ impl State {
                 keep_apps,
                 keep_out,
             });
+        }
+        // Tell each PC whether this one plays its sound, so a PC set to Off
+        // or Sends to it (or paused) gets none sent at all.
+        let wants: Vec<(LinkId, bool)> = self.saved.iter().map(|p| (p.id(), self.wants_sound(p))).collect();
+        if let Some(l) = self.link.as_mut() {
+            for (id, on) in wants {
+                l.set_wants_sound(id, on);
+            }
         }
         self.sound_live = plans.iter().any(|p| p.sends.is_some() || p.plays);
         // Open what's needed, close what isn't.
@@ -1279,7 +1306,7 @@ impl State {
             "secondsLeft": seconds,
             "pairError": self.pair.error,
             "routerState": if self.settings.away_on { router.state } else { "checking" },
-            "publicAddress": if self.settings.away_on && router.state == "open" { router.outside } else { String::new() },
+            "publicAddress": if self.settings.away_on && router.state == "open" && !router.outside.is_empty() { format!("{}:{}", router.outside, self.router_port) } else { String::new() },
             "trouble": self.shown_trouble(),
             "loginTrouble": self.login_trouble,
             "version": env!("CARGO_PKG_VERSION"),
@@ -1432,6 +1459,16 @@ fn system_name() -> String {
 /// "" when the text looks like an address (four numbers 0-255, or a plain
 /// host name, either one perhaps with ":" and a port), else a plain reason.
 /// Nothing is looked up.
+/// Whether typed address text names a port ("192.168.0.42:47801",
+/// "[::1]:47801"), as opposed to a bare address ("192.168.0.42", "::1").
+fn has_port(t: &str) -> bool {
+    let t = t.trim();
+    if let Some(rest) = t.strip_prefix('[') {
+        return rest.contains("]:");
+    }
+    t.rsplit_once(':').is_some_and(|(host, _)| !host.contains(':'))
+}
+
 pub fn check_address(text: &str) -> String {
     let mut a = text.trim();
     if a.is_empty() {
@@ -1736,6 +1773,9 @@ impl Engine {
                         if !on && s.pair.busy() && !s.pair.away {
                             s.fail_pairing("Pairing stopped because \"Link with my PCs at home\" was turned off.");
                         }
+                        if let Some(l) = s.link.as_mut() {
+                            l.set_allow_home(on);
+                        }
                         if on {
                             if let Some(l) = s.link.as_mut() {
                                 for p in s.saved.iter().filter(|p| !p.away) {
@@ -1832,6 +1872,16 @@ impl Engine {
         self.with(|s| {
             s.find_at = at;
             s.last_find = 0;
+        })
+    }
+
+    /// Test helper: sound blocks that arrived from a paired PC (by id).
+    #[cfg(test)]
+    fn received_from(&self, id: &str) -> u64 {
+        let id = unhex::<16>(id).map(LinkId);
+        self.with(|s| match (s.link.as_ref(), id) {
+            (Some(l), Some(id)) => l.stats(id).received,
+            _ => 0,
         })
     }
 

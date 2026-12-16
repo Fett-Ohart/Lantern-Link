@@ -83,7 +83,7 @@ shows up through the properties. `revision` goes up whenever `peers` or
 | `pairError` | string | a plain sentence, or "" |
 | `awayOn` | bool | Link with a PC in another home. **Off by default.** The router port is opened (UPnP) only while this is on. Turning it off disconnects PCs in another home and ends a pairing with one as `failed`. |
 | `routerState` | string | `checking` (asking the router; start here when it's turned on), `open`, `refused` (UPnP off: port forward by hand), `shared` (shared internet address) |
-| `publicAddress` | string | this home's internet address, or "" when it isn't reachable. The window hides it until Show. |
+| `publicAddress` | string | this home's internet address with the port, like `203.0.113.24:47801`, or "" when it isn't reachable (or the router didn't say its address). The window hides it until Show. |
 | `startAtLogin`, `closeToTray`, `minimizeToTray`, `ownTitleBar` | bool | window and tray settings |
 | `version` | string | Lantern Link's version, shown at the bottom of Settings. |
 | `loginTrouble` | string | why "Start when I log in" couldn't be turned on (the login entry couldn't be written), else "". Settings shows it under that switch. |
@@ -106,7 +106,7 @@ Lantern Audio mix) is `stream`, `personal` or `chat`.
 | `level(id, channel)` | number 0..1 | meter level for a connected PC, 0 when paused or off |
 | `rename(text)` | string | strips control characters, trims, keeps 40 characters; empty means "Lantern PC"; returns the name kept |
 | `startPair(foundId)` | bool | start pairing with a found PC; false while another pairing runs |
-| `checkAddress(text)` | string | "" when it looks like an address (an IP address or name, with or without `:port`; the port is 47800 when left out), else a plain reason |
+| `checkAddress(text)` | string | "" when it looks like an address (an IP address or name, with or without `:port`; the port is 47801 when left out), else a plain reason |
 | `connectTo(text, overInternet)` | string | start pairing by address (`overInternet` true from A PC in another home); "" or the reason it can't (also when another pairing runs) |
 | `submitCode(code)` | bool | while `code`: the six digits the other PC shows; three wrong tries or 5 minutes end it |
 | `cancelPair()` | | Cancel while `showing`, Not now while `code` |

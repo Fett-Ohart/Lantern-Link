@@ -77,7 +77,7 @@ class Window_(unittest.TestCase):
         addr = w.find("away:address")
         self.assertNotIn("203", addr.property("text"))
         w.click("away:show")
-        self.assertEqual(addr.property("text"), "203.0.113.24")
+        self.assertEqual(addr.property("text"), "203.0.113.24:47801")
         w.click("away:show")
         self.assertNotIn("203", addr.property("text"))
         # Showing, then turning it off and on again: hidden again.

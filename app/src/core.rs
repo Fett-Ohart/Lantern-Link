@@ -64,7 +64,7 @@ use crate::sound::SoundSystem;
 use crate::{app_instance, autostart};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
-use lantern_link::net::LINK_PORT;
+use lantern_link::net::HOME_PORT;
 use serde_json::Value;
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -82,8 +82,8 @@ pub fn real_options() -> Options {
     let dir = config_dir();
     let key = dir.as_ref().map(|d| d.join("link-key"));
     Options {
-        bind: format!("0.0.0.0:{LINK_PORT}"),
-        find_at: vec![SocketAddr::from(([255, 255, 255, 255], LINK_PORT))],
+        bind: format!("0.0.0.0:{HOME_PORT}"),
+        find_at: vec![SocketAddr::from(([255, 255, 255, 255], HOME_PORT))],
         dir,
         make_lock: Box::new(move || {
             let path = key
@@ -101,7 +101,7 @@ pub fn real_options() -> Options {
         }),
         sound: SoundSystem::pipewire(),
         router: RouterLook::Home,
-        router_port: LINK_PORT,
+        router_port: HOME_PORT,
         plat: if cfg!(windows) { "windows" } else { "linux" },
     }
 }

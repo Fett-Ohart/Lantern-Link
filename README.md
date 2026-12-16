@@ -106,7 +106,7 @@ sound code is written down in [docs/APP-WINDOW.md](docs/APP-WINDOW.md).
 
 At home, Lantern Link needs no setup: both PCs only have to be on the same
 network. To link with a PC somewhere else over the internet, one of the two
-PCs has to be reachable from outside on UDP port 47800:
+PCs has to be reachable from outside on UDP port 47801:
 
 - **Router with UPnP on:** most home routers have an automatic setting
   called UPnP. When it's on, Lantern Link asks the router to open that one
@@ -114,7 +114,7 @@ PCs has to be reachable from outside on UDP port 47800:
   closes it again when you turn that off.
   Nothing else on the PC is opened.
 - **Router with UPnP off:** you can open the port by hand in the router's
-  settings ("port forwarding": UDP port 47800 to this PC). Lantern Link
+  settings ("port forwarding": UDP port 47801 to this PC). Lantern Link
   tells you which port, and you can remove it the same way.
 - **Shared internet address:** some internet providers share one address
   between several homes (called carrier-grade NAT), or there's a second
@@ -137,7 +137,7 @@ been tested between two real homes yet.
   sound is always locked. At home you can choose to turn the lock off for
   the sound only; pairing, keys and every other message stay locked.
 - **No outside services:** the PCs talk straight to each other over UDP
-  port 47800 (Lantern Audio uses port 47801 between PCs at home). Nothing
+  port 47801, the same port Lantern Audio uses between PCs at home. Nothing
   goes through a server of ours or
   anyone else's. For a PC somewhere else, Lantern Link can ask your home
   router (UPnP) to open that one port while "Link with a PC in another
@@ -184,10 +184,6 @@ been tested between two real homes yet.
 The 14 problems that the December 16, 2026 release check found are fixed.
 These are still open:
 
-- **The Lantern Link app and Lantern Audio don't find each other at home
-  yet.** They look for each other on different network ports (the app on
-  47800, Lantern Audio on 47801). Two Lantern Link apps find each other fine
-  (`app/src/core.rs`).
 - **Two-way sound between two real PCs isn't tried yet.** It's tested
   between two copies of the app on one PC.
 - **Linking two different homes over the internet isn't tried yet** with

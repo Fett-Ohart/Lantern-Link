@@ -103,9 +103,19 @@ fn engine_in(dir: &Path, heard: Arc<Heard>) -> Engine {
 }
 
 fn engine_with(dir: &Path, heard: Arc<Heard>, router: RouterLook, router_port: u16) -> Engine {
+    engine_at(dir, heard, router, router_port, "127.0.0.1:0")
+}
+
+fn engine_at(
+    dir: &Path,
+    heard: Arc<Heard>,
+    router: RouterLook,
+    router_port: u16,
+    bind: &str,
+) -> Engine {
     let key = dir.join("link-key");
     Engine::start(Options {
-        bind: "127.0.0.1:0".into(),
+        bind: bind.into(),
         find_at: Vec::new(),
         dir: Some(dir.to_path_buf()),
         make_lock: Box::new(move || {
@@ -780,7 +790,11 @@ fn the_router_is_asked_only_while_another_home_is_on() {
     wait_for("the router to open the way in", 10, || {
         e.snapshot()["routerState"] == "open"
     });
-    assert_eq!(e.snapshot()["publicAddress"], "203.0.113.7");
+    // With the port, so whoever types it in reaches this app's port.
+    assert_eq!(
+        e.snapshot()["publicAddress"].as_str().unwrap().rsplit_once(':').unwrap().0,
+        "203.0.113.7"
+    );
     assert!(
         router
             .state
@@ -1310,4 +1324,90 @@ fn a_sound_system_that_answers_a_moment_late_is_found_soon() {
     // Asked again within seconds, not half a minute later.
     wait_for("a second list", 10, || calls.load(Ordering::SeqCst) >= 2);
     wait_for("the sound system", 3, || e.snapshot()["soundWorks"] == true);
+}
+
+#[test]
+fn a_pc_that_doesnt_play_the_sound_is_sent_none() {
+    let (a, b) = two("wants");
+    pair(&a, &b);
+    wait_for("sound both ways", 15, || {
+        a.heard.played.load(Ordering::Relaxed) > 48_000
+            && b.heard.played.load(Ordering::Relaxed) > 48_000
+    });
+    let id_a = snap(&b)["peers"][0]["id"].as_str().unwrap().to_string();
+    // Stream PC only sends to Desk PC now: Desk PC stops sending to it.
+    assert_eq!(
+        b.e.call("setMode", &[json!(id_a), json!("send")]),
+        json!(true)
+    );
+    let quiet = |p: &Pc| {
+        let mut last = p.heard.played.load(Ordering::Relaxed);
+        let mut still = Instant::now();
+        wait_for("the sound to stop arriving", 10, || {
+            let now = p.heard.played.load(Ordering::Relaxed);
+            if now != last {
+                last = now;
+                still = Instant::now();
+            }
+            still.elapsed() > Duration::from_millis(500)
+        });
+    };
+    quiet(&b);
+    let got = b.e.received_from(&id_a);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(b.e.received_from(&id_a), got, "nothing is sent to it");
+    // Desk PC still hears Stream PC.
+    let before = a.heard.played.load(Ordering::Relaxed);
+    wait_for("sound the other way", 5, || {
+        a.heard.played.load(Ordering::Relaxed) > before + 4800
+    });
+    // Back to Both: sound comes again. Paused: it stops again.
+    b.e.call("setMode", &[json!(id_a), json!("both")]);
+    let before = b.heard.played.load(Ordering::Relaxed);
+    wait_for("sound again", 10, || {
+        b.heard.played.load(Ordering::Relaxed) > before + 4800
+    });
+    b.e.call("setPaused", &[json!(id_a), json!(true)]);
+    quiet(&b);
+    let got = b.e.received_from(&id_a);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(b.e.received_from(&id_a), got, "nothing is sent while paused");
+}
+
+#[test]
+fn an_address_typed_without_a_port_gets_the_apps_own_port() {
+    assert!(has_port("192.168.0.42:47801"));
+    assert!(has_port("[::1]:47801"));
+    assert!(has_port("desk.local:47801"));
+    assert!(!has_port("192.168.0.42"));
+    assert!(!has_port("::1"));
+    assert!(!has_port("[::1]"));
+    assert!(!has_port("desk.local"));
+    // Two copies on one port, each on its own loopback address, like two
+    // PCs at home: typing the other's address alone reaches it.
+    let port = std::net::UdpSocket::bind("127.0.0.2:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let make = |tag: &str, ip: &str, name: &str| {
+        let dir = folder(tag);
+        let heard = Arc::new(Heard::default());
+        let e = engine_at(&dir, heard.clone(), RouterLook::Off, 0, &format!("{ip}:{port}"));
+        e.call("rename", &[json!(name)]);
+        e.call("set", &[json!("firstRun"), json!(false)]);
+        Pc { e, heard, dir }
+    };
+    let a = make("noport-a", "127.0.0.2", "Desk PC");
+    let b = make("noport-b", "127.0.0.3", "Stream PC");
+    addr(&a);
+    addr(&b);
+    assert_eq!(
+        a.e.call("connectTo", &[json!("127.0.0.3"), json!(false)]),
+        json!("")
+    );
+    wait_for("the other PC to answer", 10, || {
+        !snap(&a)["shownCode"].as_str().unwrap().is_empty()
+    });
+    assert_eq!(snap(&a)["pairWith"], "Stream PC");
 }

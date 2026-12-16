@@ -260,9 +260,15 @@ pub fn load_pcs(path: &Path) -> Vec<SavedPc> {
             continue;
         };
         let address = it["address"].as_str().unwrap_or("").to_string();
-        let Ok(addr) = address.parse::<std::net::SocketAddr>() else {
+        let Ok(mut addr) = address.parse::<std::net::SocketAddr>() else {
             continue;
         };
+        // Copies before this one linked at home on port 47800; every copy
+        // now uses Lantern Audio's home port.
+        let home = !it["away"].as_bool().unwrap_or(false) && lantern_link::net::allowed(addr.ip());
+        if home && addr.port() == lantern_link::net::LINK_PORT {
+            addr.set_port(lantern_link::net::HOME_PORT);
+        }
         // A PC at home is only saved with a home or private address now. An
         // older copy could save one it last heard over the internet: keep
         // its pairing, as a PC in another home (always locked).
@@ -403,7 +409,7 @@ mod tests {
     fn saved_pcs_round_trip_and_bad_entries_are_skipped() {
         let d = std::env::temp_dir().join(format!("ll-pcs-{}", std::process::id()));
         let p = d.join("pcs.json");
-        let mut a = SavedPc::new([7; KEY_LEN], "Stream PC", "192.168.0.42:47800", false);
+        let mut a = SavedPc::new([7; KEY_LEN], "Stream PC", "192.168.0.42:47801", false);
         a.mode = Mode::Send;
         a.source = "mic".into();
         a.mic = "USB microphone".into();
@@ -458,7 +464,11 @@ mod tests {
             ),
         )
         .unwrap();
-        let modes: Vec<Mode> = load_pcs(&p).iter().map(|p| p.mode).collect();
+        let loaded = load_pcs(&p);
+        // Saved by a copy that linked at home on 47800: moved to the home
+        // port every copy uses now.
+        assert_eq!(loaded[0].address, "192.168.0.42:47801");
+        let modes: Vec<Mode> = loaded.iter().map(|p| p.mode).collect();
         assert_eq!(
             modes,
             [

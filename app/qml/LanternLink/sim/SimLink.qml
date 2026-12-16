@@ -51,7 +51,7 @@ QtObject {
     property bool awayOn: false
     // routerState: "checking" | "open" | "refused" | "shared"
     property string routerState: "open"
-    readonly property string publicAddress: awayOn && routerState === "open" ? "203.0.113.24" : ""
+    readonly property string publicAddress: awayOn && routerState === "open" ? "203.0.113.24:47801" : ""
 
     // ---- Problems --------------------------------------------------------
     // A plain sentence when Link can't run (its network port is taken, say).
