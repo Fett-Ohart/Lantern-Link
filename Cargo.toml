@@ -1,0 +1,14 @@
+# Lantern Link: the shared core, the lock and the test app.
+# This repo is the one home of the core; Lantern Audio keeps a copy that is
+# updated from here (see docs/MOVING-THE-CODE.md).
+[workspace]
+resolver = "3"
+members = ["crates/lantern-link", "crates/lantern-lock", "crates/lantern-link-tester"]
+default-members = ["crates/lantern-link", "crates/lantern-lock", "crates/lantern-link-tester"]
+# Outside libraries keep their own tests; we don't run them with ours.
+exclude = ["crates/snow", "crates/spake2"]
+
+# Our own editable copies of outside libraries (see each folder's UPSTREAM.md).
+[patch.crates-io]
+snow = { path = "crates/snow" }
+spake2 = { path = "crates/spake2" }

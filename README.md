@@ -142,6 +142,28 @@ two real homes yet.
 - Finding your other PCs on the network by themselves, so you don't need to
   type an address.
 
+## What's in this repo
+
+- `crates/lantern-link`: the shared core: the network transport, pairing
+  steps, which addresses are allowed, the router (UPnP) helper, test sounds
+  and privacy-safe reports. Plain Rust with no outside libraries.
+- `crates/lantern-lock`: the lock: SPAKE2 for the code, Noise for keys and
+  sealing, and the key file.
+- `crates/snow`, `crates/spake2`: the copied security libraries, with their
+  licenses and `UPSTREAM.md` notes.
+- `crates/lantern-link-tester`: the small test app (Linux and Windows).
+- `docs/LINK.md` and `docs/LINK-TEST.md`: the design notes and test steps.
+
+The copied libraries and their licenses are listed in
+[crates/THIRD_PARTY_NOTICES.md](crates/THIRD_PARTY_NOTICES.md).
+
+To build and test it you need Rust 1.88 or newer:
+
+```
+cargo test --release --workspace
+cargo build --release -p lantern-link-tester
+```
+
 ## Works great with Lantern Audio
 
 Lantern Link started inside Lantern Audio, a native Linux app for Beacn

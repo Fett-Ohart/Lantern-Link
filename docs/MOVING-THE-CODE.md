@@ -1,21 +1,39 @@
 # Moving the code here
 
-Lantern Link is built inside
-[Lantern Audio](https://github.com/Fett-Ohart/Lantern-Audio) for now. This
-note says what moves here later, and how, so that one tested core powers
-both apps and no fix has to be made twice.
+Lantern Link started inside
+[Lantern Audio](https://github.com/Fett-Ohart/Lantern-Audio). This note
+says what moved here and how the two repos share it, so that one tested
+core powers both apps and no fix has to be made twice.
 
 ## When
 
-After two-way Link (send, receive or both for each paired PC) is finished
-and tested inside Lantern Audio, including a real test between two PCs.
-Until then all Link work happens in the Lantern Audio repo, and this repo
-holds only the page, the license and the pictures.
+The core moved here on December 16, 2026, with its history, so the
+standalone app can be built on it. Two-way Link is built and tested with
+simulated PCs inside Lantern Audio; a real two-way test between two PCs is
+still to come.
 
-## What moves
+## Keeping the two copies the same
+
+This repo is the one home of the core. Lantern Audio keeps a copy of
+`crates/lantern-link`, `crates/lantern-lock`, `crates/snow`,
+`crates/spake2` and `crates/lantern-link-tester`, because it copies every
+outside library into its own repo and builds without fetching code. Its
+`crates/LANTERN-LINK-UPSTREAM.md` names the commit here that its copy
+matches.
+
+- Make every change to those folders here first, run the tests here, then
+  copy the folders into Lantern Audio and update the commit it names.
+- `tools/check-same-core.sh` compares the two copies and fails if they
+  differ.
+- Keep the core's public interface (`link_api.rs`, `lock.rs`, `net.rs` and
+  `lantern-lock`'s `lib.rs`) stable and documented, since both apps sit on
+  it. Changes to it are added, not broken; the network format and the key
+  file format stay the same.
+
+## What moved
 
 These parts of Lantern Audio don't depend on Beacn gear or on Lantern
-Audio's window, so they can move as they are:
+Audio's window, so they moved as they are:
 
 | From Lantern Audio | What it is |
 | --- | --- |
@@ -24,7 +42,7 @@ Audio's window, so they can move as they are:
 | `crates/snow`, `crates/spake2` | The copied security libraries, with their licenses and `UPSTREAM.md` notes. |
 | `crates/lantern-link-tester` | The small test app (Linux and Windows builds). |
 | `docs/LINK.md`, `docs/LINK-TEST.md` | The design notes and the test steps. |
-| Link parts of `THIRD_PARTY_NOTICES.md` | The license notices for the libraries above. |
+| Link parts of `THIRD_PARTY_NOTICES.md` (here: `crates/THIRD_PARTY_NOTICES.md`) | The license notices for the libraries above. |
 
 These stay in Lantern Audio, because they tie Link to that app's window and
 mixer: `src/link_hub.rs`, `src/link_net.rs`, `src/link_demo.rs`,
@@ -33,19 +51,17 @@ small window built on the same core.
 
 ## How
 
-1. Copy the crates above into this repo with their history, so the record
-   of who changed what and why is kept.
-2. Make this repo the one home of the shared core. Lantern Audio then uses
-   it from here (as a git dependency pinned to a tagged version, or as a
-   copy updated from here), so a fix is made once, here, and both apps get
-   it.
-3. Run the same tests here that run in Lantern Audio today: unit tests, the
+1. Done: the crates above came here with their history, so the record of
+   who changed what and why is kept.
+2. Done: this repo is the one home of the shared core, and Lantern Audio
+   keeps a copy updated from here (see above).
+3. Done: the same tests run here as in Lantern Audio: unit tests, the
    shared transport checks, the hostile-packet tests and the two-copy test.
    Both repos must pass before a release.
-4. Build the standalone window and its PipeWire sound in and out on top of
-   the core.
-5. Keep the network format and the key file format the same, so PCs paired
-   with Lantern Audio stay paired with the standalone app.
+4. Next: build the standalone window and its PipeWire sound in and out on
+   top of the core.
+5. Always: keep the network format and the key file format the same, so
+   PCs paired with Lantern Audio stay paired with the standalone app.
 
 ## Rules that come along
 
