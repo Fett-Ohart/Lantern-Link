@@ -158,8 +158,9 @@ fn why(e: &std::io::Error) -> Option<&'static str> {
 }
 
 /// If the entry is on but points at an old place (an AppImage that was
-/// moved, say), point it at this copy. Entries that aren't ours are left
-/// alone.
+/// moved, say), point it at this copy. Only the Exec line changes, so the
+/// person's own changes (a start delay set in Linux Mint's Startup
+/// Applications, say) stay. Entries that aren't ours are left alone.
 pub fn refresh_at(path: &Path, program: Option<&Path>) {
     let Ok(old) = std::fs::read_to_string(path) else {
         return;
@@ -170,7 +171,26 @@ pub fn refresh_at(path: &Path, program: Option<&Path>) {
     let Some(new) = program.and_then(entry) else {
         return;
     };
-    if old != new && write_whole(path, &new).is_err() {
+    let Some(exec) = new.lines().find(|l| l.starts_with("Exec=")) else {
+        return;
+    };
+    let mut fixed: String = old
+        .lines()
+        .map(|l| {
+            if l.trim_start().starts_with("Exec=") {
+                exec
+            } else {
+                l
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !old.lines().any(|l| l.trim_start().starts_with("Exec=")) {
+        fixed = new.clone();
+    } else if old.ends_with('\n') {
+        fixed.push('\n');
+    }
+    if old != fixed && write_whole(path, &fixed).is_err() {
         eprintln!("Lantern Link couldn't update its login entry.");
     }
 }
@@ -181,8 +201,11 @@ fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
         .ok_or_else(|| std::io::Error::other("no folder"))?;
     std::fs::create_dir_all(dir)?;
     let tmp = path.with_extension("desktop.tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)
+    let done = std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
 }
 
 /// The same, for the person's own autostart folder.
@@ -300,6 +323,17 @@ mod tests {
         refresh_at(&p, Some(Path::new("/new/Lantern.AppImage")));
         let t = std::fs::read_to_string(&p).unwrap();
         assert!(t.contains("/new/Lantern.AppImage") && !t.contains("/old/"));
+        // A start delay the person added (Linux Mint's Startup
+        // Applications) stays when the program moves again.
+        std::fs::write(&p, t + "X-GNOME-Autostart-Delay=10\n").unwrap();
+        refresh_at(&p, Some(Path::new("/newer/Lantern.AppImage")));
+        let t = std::fs::read_to_string(&p).unwrap();
+        assert!(
+            t.contains("/newer/Lantern.AppImage") && !t.contains("/new/"),
+            "{t}"
+        );
+        assert!(t.contains("X-GNOME-Autostart-Delay=10\n"), "{t}");
+        assert!(!p.with_extension("desktop.tmp").exists());
         std::fs::write(&p, "[Desktop Entry]\nExec=something-else\n").unwrap();
         refresh_at(&p, Some(Path::new("/new/Lantern.AppImage")));
         assert_eq!(

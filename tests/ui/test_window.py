@@ -8,6 +8,7 @@ import os, re, sys, unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools"))
 from PySide6.QtCore import QMetaObject, QPointF, Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
 import shiboken6  # noqa: E402
 from qml_harness import Window, plain, wait  # noqa: E402
 
@@ -228,8 +229,11 @@ class Window_(unittest.TestCase):
 
     def test_rename_button_opens_settings_on_the_name(self):
         w = self.w
-        w.click("pcs:rename")
+        w.click("pcs:rename"); wait(80)
         self.assertEqual(w.win.property("page"), 3)
+        name = w.find("settings:name")
+        self.assertEqual(w.win.activeFocusItem().objectName(), "settings:name")
+        self.assertEqual(name.property("selectedText"), name.property("text"))
 
     # ---- what each PC sends and receives -----------------------------------
     def test_direction_shows_only_the_parts_that_apply(self):
@@ -431,6 +435,13 @@ class Window_(unittest.TestCase):
         w = self.w
         for n in ("tb:min", "tb:max", "tb:close"):
             self.assertTrue(w.find(n).property("activeFocusOnTab"), n)
+        before = w.win.visibility()
+        w.find("tb:max").forceActiveFocus(); wait(30)
+        QTest.keyClick(w.win, Qt.Key_Space); wait(150)
+        self.assertNotEqual(w.win.visibility(), before)
+        w.find("tb:max").forceActiveFocus(); wait(30)
+        QTest.keyClick(w.win, Qt.Key_Return); wait(150)
+        self.assertEqual(w.win.visibility(), before)
 
     def test_frameless_window_has_resize_edges(self):
         w = self.w
@@ -652,6 +663,49 @@ class Window_(unittest.TestCase):
         L.setProperty("found", [{"id": "f2", "name": "Desk PC"}, {"id": "f3", "name": "Laptop"}]); wait(150)
         self.assertEqual(w.win.activeFocusItem().objectName(), "add:pair:f2")
         self.assertIn("Desk PC", w.find("add:foundname:f2").property("text"))
+
+    def test_a_half_typed_name_is_saved_only_when_meant(self):
+        from PySide6.QtGui import QWindow
+        w, L = self.w, self.w.link
+        w.page(3); wait(60)
+        f = w.find("settings:name")
+        f.forceActiveFocus(); wait(20)
+        f.setProperty("text", "Half typ"); f.setProperty("edited", True)
+        # Switching to another app leaves it unsaved, as typed.
+        other = QWindow(); other.resize(100, 100); other.show(); other.requestActivate(); wait(150)
+        self.assertFalse(w.win.isActive())
+        self.assertEqual(L.property("name"), "Desk PC")
+        other.close(); w.win.requestActivate(); wait(150)
+        self.assertEqual(f.property("text"), "Half typ")
+        # Clicking away with the box emptied doesn't save an empty name...
+        f.setProperty("text", ""); f.setProperty("edited", True)
+        w.find("nav:0").forceActiveFocus(); wait(60)
+        self.assertEqual(L.property("name"), "Desk PC")
+        # ...but Enter does, which means "Lantern PC".
+        w.page(3); wait(60)
+        f.forceActiveFocus(); f.setProperty("text", ""); f.setProperty("edited", True)
+        QTest.keyClick(w.win, Qt.Key_Return); wait(60)
+        self.assertEqual(L.property("name"), "Lantern PC")
+
+    def test_focus_on_a_found_pc_that_leaves_stays_on_the_page(self):
+        w, L = self.w, self.w.link
+        L.setProperty("found", [{"id": "f1", "name": "Living room PC"}, {"id": "f2", "name": "Media PC"}])
+        w.page(1); wait(60)
+        w.find("add:pair:f2").forceActiveFocus(); wait(30)
+        L.setProperty("found", [{"id": "f1", "name": "Living room PC"}]); wait(150)
+        self.assertEqual(w.win.activeFocusItem().objectName(), "add:pair:f1")
+        L.setProperty("found", []); wait(150)
+        self.assertEqual(w.win.activeFocusItem().objectName(), "add:address")
+
+    def test_focus_on_a_pc_removed_from_the_other_pc_stays_on_the_page(self):
+        w, L = self.w, self.w.link
+        w.page(0); wait(60)
+        w.find("peer:p1:pause").forceActiveFocus(); wait(30)
+        w.call(L, "remove", "p1"); wait(150)
+        it = w.win.activeFocusItem()
+        self.assertIsNotNone(it.parentItem())
+        self.assertTrue(it.isVisible())
+        self.assertFalse(str(it.objectName()).startswith("nav:"), it.objectName())
 
     def test_a_pairing_finished_on_another_page_isnt_shown_later(self):
         w, L = self.w, self.w.link
@@ -1112,6 +1166,14 @@ class Window_(unittest.TestCase):
         self.assertFalse(w.win.property("trayWorks"))
         # With no tray the close button must never hide the window for good.
         self.assertEqual(w.call(w.win, "hideToTray"), False)
+        # And closing really closes it, even with "close to tray" on.
+        other = Window(tray=False)
+        try:
+            other.link.setProperty("closeToTray", True); wait(30)
+            other.win.close(); wait(100)
+            self.assertFalse(other.win.isVisible())
+        finally:
+            other.close()
 
 
 class NoTray(unittest.TestCase):

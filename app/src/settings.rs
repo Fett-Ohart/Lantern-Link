@@ -368,8 +368,12 @@ pub fn write_private(path: &Path, value: &Value) -> std::io::Result<()> {
             o.mode(0o600);
         }
         let mut f = o.open(&tmp)?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
+        let written = f.write_all(text.as_bytes()).and_then(|_| f.sync_all());
+        if let Err(e) = written {
+            // A half-written side file isn't left behind (a full disk, say).
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
     }
     std::fs::rename(&tmp, path)
 }

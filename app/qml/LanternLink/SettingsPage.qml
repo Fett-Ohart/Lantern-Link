@@ -43,6 +43,7 @@ Page {
                         activeFocusOnTab: true
                         Accessible.role: Accessible.RadioButton; Accessible.name: s.label; Accessible.checked: on
                         Accessible.onPressAction: pg.pickStyle(sc.modelData)
+                        Accessible.onToggleAction: pg.pickStyle(sc.modelData)
                         Keys.onPressed: (e) => { if (e.key === Qt.Key_Space || e.key === Qt.Key_Return || e.key === Qt.Key_Enter) { pg.pickStyle(sc.modelData); e.accepted = true } }
                         FocusRing { }
                         Column {
@@ -70,9 +71,9 @@ Page {
                 // Only a name the person typed is saved; otherwise show the current one.
                     property bool edited: false
                     onTextEdited: edited = true
-                    onEditingFinished: if (pg.link && !(pg.holdName && !pg.visible)) { if (edited) pg.link.rename(text.replace(/[\r\n\t\u0085\u2028\u2029]+/g, " ")); edited = false; text = pg.link.name }
+                    onEditingFinished: if (pg.link && !(pg.holdName && !pg.visible) && !leftForAnotherApp()) { if (meantToSave() && edited) pg.link.rename(text.replace(/[\r\n\t\u0085\u2028\u2029]+/g, " ")); edited = false; text = pg.link.name }
             }
-            Note { width: parent.width; text: "Your other PCs see this name. Your computer's own name is never sent. Leave it empty for \"Lantern PC\"." }
+            Note { width: parent.width; text: "Your other PCs see this name. Your computer's own name is never sent. To use \"Lantern PC\", empty the box and press Enter." }
         }
     }
 
@@ -119,8 +120,9 @@ Page {
             CopyButton { id: copyRep; visible: pg.showReport; objectName: "settings:copyreport"; label: "Copy the report"; what: rep.text; fresh: pg.refreshReport }
             // Made only while it shows (it reads the system's name and asks the
             // engine), and kept up to date every second, since packet counts
-            // change without anything else changing.
-            Timer { interval: 1000; repeat: true; triggeredOnStart: true; running: pg.showReport && pg.visible; onTriggered: pg.refreshReport() }
+            // change without anything else changing. Not while the window is
+            // hidden in the tray or minimized.
+            Timer { interval: 1000; repeat: true; triggeredOnStart: true; running: pg.showReport && pg.visible && pg.Window.visibility !== Window.Hidden && pg.Window.visibility !== Window.Minimized; onTriggered: pg.refreshReport() }
         }
     }
 

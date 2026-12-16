@@ -630,12 +630,14 @@ fn removing_a_pc_tells_the_other_one() {
 fn home_linking_off_closes_the_port_and_refuses_pairing() {
     let (a, b) = two("homeoff");
     found_id(&b, "Desk PC");
+    let other = found_id(&a, "Stream PC");
     a.e.call("setHome", &[json!(false)]);
     wait_for("Link to stop", 5, || a.e.my_addr().is_none());
     let s = snap(&a);
     assert_eq!(s["homeOn"], false);
     assert_eq!(s["found"].as_array().unwrap().len(), 0);
-    assert_eq!(a.e.call("startPair", &[json!("00")]), json!(false));
+    // A PC that was found a moment ago can't be paired with now.
+    assert_eq!(a.e.call("startPair", &[json!(other)]), json!(false));
     a.e.call("setHome", &[json!(true)]);
     addr(&a);
 }
@@ -646,7 +648,8 @@ fn nothing_goes_on_the_network_during_the_welcome_page() {
     let e = engine_in(&dir, Arc::new(Heard::default()));
     std::thread::sleep(Duration::from_millis(200));
     assert!(e.my_addr().is_none());
-    assert_eq!(e.call("startPair", &[json!("00")]), json!(false));
+    // A real-looking PC id, so the welcome page check is what refuses it.
+    assert_eq!(e.call("startPair", &[json!("7".repeat(32))]), json!(false));
     assert_eq!(
         e.call("connectTo", &[json!("192.168.0.42"), json!(false)]),
         json!("Finish the welcome page first.")
@@ -677,7 +680,23 @@ fn names_are_cleaned_and_a_rename_is_announced() {
 #[test]
 fn the_report_holds_no_names_addresses_or_codes() {
     let (a, b) = two("report");
-    pair(&a, &b);
+    // Taken while a pairing code shows: the code isn't in it.
+    let other = found_id(&a, "Stream PC");
+    assert_eq!(a.e.call("startPair", &[json!(other)]), json!(true));
+    let code = snap(&a)["shownCode"].as_str().unwrap().to_string();
+    assert_eq!(code.len(), 6);
+    let r = a.e.call("reportText", &[]);
+    assert!(
+        !r.as_str().unwrap().contains(&code),
+        "report shows the code: {r}"
+    );
+    wait_for("the other PC to ask for the code", 10, || {
+        state(&b) == "code"
+    });
+    assert_eq!(b.e.call("submitCode", &[json!(code)]), json!(true));
+    wait_for("both PCs to be paired", 10, || {
+        state(&a) == "done" && state(&b) == "done"
+    });
     let id = snap(&a)["peers"][0]["id"].as_str().unwrap().to_string();
     let r = a.e.call("reportText", &[]);
     let r = r.as_str().unwrap();
@@ -1262,10 +1281,12 @@ fn a_paired_pc_asked_to_pair_again_keeps_its_sound() {
 }
 
 #[test]
-fn a_typed_address_reaches_a_pc_that_answers_from_its_other_address() {
+fn a_pc_that_answers_from_its_other_address_is_named_not_paired_on_its_own() {
     // Media PC listens on every address (like the real app) and is typed by
     // one of its addresses; it answers from the address the system picks
-    // for the way back (a docked PC with Wi-Fi and a cable).
+    // for the way back (a docked PC with Wi-Fi and a cable). It may not be
+    // the PC typed, so it isn't paired with by itself: it's named, and the
+    // person can pick it from the found list.
     let a = pc("multi-a", "Desk PC");
     let dir = folder("multi-b");
     let key = dir.join("link-key");
@@ -1299,8 +1320,28 @@ fn a_typed_address_reaches_a_pc_that_answers_from_its_other_address() {
         ),
         json!("")
     );
-    wait_for("the code", 10, || snap(&a)["shownCode"] != "");
-    assert_eq!(snap(&a)["pairWith"], "Media PC");
+    wait_for("Media PC to show up", 10, || {
+        snap(&a)["found"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["name"] == "Media PC")
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        snap(&a)["shownCode"],
+        "",
+        "no pairing starts with another PC by itself"
+    );
+    a.e.skip(REACH_US + 1);
+    wait_for("it to give up", 5, || state(&a) == "failed");
+    let s = snap(&a);
+    assert_eq!(s["shownCode"], "");
+    let why = s["pairError"].as_str().unwrap_or_default().to_string();
+    assert!(
+        why.contains("No PC answered") && why.contains("Media PC"),
+        "{why}"
+    );
 }
 
 #[test]
@@ -1464,7 +1505,10 @@ fn files_it_may_not_open_are_never_written_over() {
     }
     let e = engine_in(&dir, Arc::new(Heard::default()));
     let t = snap_trouble(&e);
-    assert!(t.contains("isn't linking and won't save changes"), "{t}");
+    assert!(
+        t.contains("isn't linking, your paired PCs don't show and it won't save changes"),
+        "{t}"
+    );
     // Its saved choices can't be read: linking stays off (share less).
     assert_eq!(e.snapshot()["homeOn"], json!(false));
     assert_eq!(e.snapshot()["awayOn"], json!(false));
@@ -1568,4 +1612,145 @@ fn another_home_says_why_when_link_cant_start() {
     e.call("setAway", &[json!(true)]);
     wait_for("stopped", 10, || e.snapshot()["routerState"] == "stopped");
     assert!(snap_trouble(&e).contains("already using"));
+}
+
+/// With settings.json unreadable linking starts off, but once it's turned on
+/// by hand the text doesn't say it isn't linking.
+#[test]
+#[cfg(unix)]
+fn blocked_settings_text_after_linking_is_turned_on_by_hand() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = folder("blocked-on");
+    let s = Settings {
+        name: "Media PC".into(),
+        first_run: false,
+        ..Default::default()
+    };
+    write_private(&dir.join("settings.json"), &s.to_json()).unwrap();
+    std::fs::set_permissions(
+        dir.join("settings.json"),
+        std::fs::Permissions::from_mode(0o000),
+    )
+    .unwrap();
+    if std::fs::File::open(dir.join("settings.json")).is_ok() {
+        eprintln!("run as an ordinary user to check this");
+        return;
+    }
+    let e = engine_in(&dir, Arc::new(Heard::default()));
+    assert!(snap_trouble(&e).contains("isn't linking"));
+    e.call("setHome", &[json!(true)]);
+    wait_for("Link to start", 5, || e.my_addr().is_some());
+    let t = snap_trouble(&e);
+    assert!(
+        !t.contains("isn't linking") && t.contains("won't save changes"),
+        "{t}"
+    );
+}
+
+/// Only pcs.json is unreadable and Link can't start because its port is
+/// taken: the port is named, not hidden behind the files.
+#[test]
+#[cfg(unix)]
+fn blocked_pcs_doesnt_hide_why_link_cant_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = folder("blocked-pcs");
+    let s = Settings {
+        name: "Media PC".into(),
+        first_run: false,
+        away_on: true,
+        ..Default::default()
+    };
+    write_private(&dir.join("settings.json"), &s.to_json()).unwrap();
+    write_private(&dir.join("pcs.json"), &pcs_json(&[])).unwrap();
+    std::fs::set_permissions(dir.join("pcs.json"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::File::open(dir.join("pcs.json")).is_ok() {
+        eprintln!("run as an ordinary user to check this");
+        return;
+    }
+    let hold = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let bind = hold.local_addr().unwrap().to_string();
+    let router = lantern_link::upnp::fake::start(Default::default());
+    let e = engine_at(
+        &dir,
+        Arc::new(Heard::default()),
+        RouterLook::At(router.ssdp),
+        47920,
+        &bind,
+    );
+    wait_for("stopped", 10, || e.snapshot()["routerState"] == "stopped");
+    let t = snap_trouble(&e);
+    assert!(
+        t.contains("already using") && t.contains("paired PCs don't show"),
+        "{t}"
+    );
+    let c = e.call("connectTo", &[json!("198.51.100.7"), json!(true)]);
+    assert!(c.as_str().unwrap().contains("already using"), "{c}");
+}
+
+/// An administrator can open any file, so the tests above can't block
+/// anything when run as one: run them again as an ordinary user.
+#[test]
+#[cfg(unix)]
+fn blocked_file_tests_also_run_as_an_ordinary_user() {
+    let uid = std::process::Command::new("id").arg("-u").output();
+    let root = uid.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "0");
+    let setpriv = std::path::Path::new("/usr/bin/setpriv");
+    if !root || !setpriv.exists() {
+        return;
+    }
+    let dir = std::path::PathBuf::from(format!("/tmp/lantern-link-as-user-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let exe = dir.join("t");
+    std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = std::process::Command::new(setpriv)
+        .args([
+            "--reuid=nobody",
+            "--regid=nogroup",
+            "--clear-groups",
+            "env",
+            "-i",
+        ])
+        .arg(format!("HOME={}", dir.display()))
+        .arg(format!("TMPDIR={}", dir.display()))
+        .arg("PATH=/usr/bin:/bin")
+        .arg(&exe)
+        .args(["may_not_open", "blocked_settings", "blocked_pcs"])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{text}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(text.contains("3 passed"), "{text}");
+    assert!(!text.contains("ordinary user to check"), "{text}");
+}
+
+/// A quick off/on of "another home", then another PC in this home takes the
+/// way in: turning the switch off later leaves the other PC's way in alone.
+#[test]
+fn a_way_in_another_pc_took_survives_a_quick_flip_and_off() {
+    let (e, router) = away_with("flip-taken", Default::default(), 47921);
+    e.call("setAway", &[json!(true)]);
+    wait_for("open", 10, || e.snapshot()["routerState"] == "open");
+    e.call("setAway", &[json!(false)]);
+    e.call("setAway", &[json!(true)]);
+    wait_for("open again", 10, || e.snapshot()["routerState"] == "open");
+    std::thread::sleep(Duration::from_millis(500));
+    {
+        let mut s = router.state.lock().unwrap();
+        s.mappings.clear();
+        s.mappings.push((47921, "192.168.0.42".into(), 3600));
+    }
+    wait_for("taken", 10, || e.snapshot()["routerState"] == "taken");
+    e.call("setAway", &[json!(false)]);
+    drop(e);
+    let m = router.state.lock().unwrap().mappings.clone();
+    assert_eq!(m, vec![(47921, "192.168.0.42".to_string(), 3600)]);
 }

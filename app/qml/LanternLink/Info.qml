@@ -51,7 +51,8 @@ Item {
         Text {
             anchors.centerIn: parent; text: "?"; textFormat: Text.PlainText
             font.family: Theme.font; font.pixelSize: 11; font.weight: Font.Bold
-            color: info.shown ? info.t.accent : info.t.dim
+            // The ring shows it's open; the "?" stays readable on every style.
+            color: info.shown ? info.t.text : info.t.dim
         }
     }
     Rectangle {

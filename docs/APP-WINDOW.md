@@ -111,7 +111,7 @@ Lantern Audio mix) is `stream`, `personal` or `chat`.
 | `submitCode(code)` | bool | while `code`: the six digits the other PC shows; three wrong tries or 5 minutes end it |
 | `cancelPair()` | | Cancel while `showing`, Not now while `code` |
 | `setLock(on)`, `setHome(on)`, `setAway(on)` | | |
-| `reportText()` | string | what Report a problem copies: versions and states only, **never** addresses, keys, codes, PC names or ids. The window shows it live, so a C++ backend needs `revision` (or a change signal) to go up when what it reports changes. |
+| `reportText()` | string | what Report a problem copies: versions and states only, **never** addresses, keys, codes, PC names or ids. While it shows, the window asks for it again every second (not while the window is hidden or minimized), so packet counts stay current. |
 
 ## Privacy rules the window keeps
 

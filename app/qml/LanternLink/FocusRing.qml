@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Lantern Link contributors
 // The keyboard focus ring: a line just outside its parent, in the text
-// colour, so it shows even on a picked or switched-on control.
+// color, so it shows even on a picked or switched-on control.
 import QtQuick
 import LanternLink
 

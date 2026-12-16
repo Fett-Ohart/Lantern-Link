@@ -7,6 +7,7 @@
 // start-up if Widgets wasn't set up first. The window itself is all QML.
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QSystemTrayIcon>
+#include <QtGui/QIcon>
 #include <QtGui/QSessionManager>
 #include <QtCore/QString>
 #include <QtQml/QQmlApplicationEngine>
@@ -45,6 +46,10 @@ void* lantern_link_app_new(const char* name_utf8)
     auto* app = new QApplication(g_argc, g_argv);
     app->setApplicationName(QString::fromUtf8(name_utf8));
     app->setDesktopFileName(QStringLiteral("lantern-link"));
+    // The icon on the window, the taskbar and Alt-Tab: an installed
+    // "lantern-link" icon if there is one, else the app's own picture.
+    app->setWindowIcon(QIcon::fromTheme(QStringLiteral("lantern-link"),
+        QIcon(QStringLiteral(":/qt/qml/LanternLink/qml/LanternLink/images/lantern-link-256.png"))));
     // The desktop mustn't bring Lantern Link back when it restores a
     // session: its own login entry starts it (in the tray), and a second
     // start from the session would race it.
@@ -65,9 +70,13 @@ void* lantern_link_app_new(const char* name_utf8)
         sa.sa_handler = on_signal;
         sigemptyset(&sa.sa_mask);
         sa.sa_flags = SA_RESTART;
-        ::sigaction(SIGTERM, &sa, nullptr);
-        ::sigaction(SIGINT, &sa, nullptr);
-        ::sigaction(SIGHUP, &sa, nullptr);
+        // A signal started as ignored (nohup, say) stays ignored.
+        for (int sig : { SIGTERM, SIGINT, SIGHUP }) {
+            struct sigaction old {};
+            if (::sigaction(sig, nullptr, &old) == 0 && old.sa_handler == SIG_IGN)
+                continue;
+            ::sigaction(sig, &sa, nullptr);
+        }
     }
     return app;
 }

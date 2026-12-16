@@ -69,7 +69,8 @@ pub fn run() -> i32 {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(250));
             }
-            // The socket can't be made (no runtime folder): run without it.
+            // The socket can't be made (its folder isn't private, or the folder
+            // can't be written): run without it.
             Err(_) => break,
         }
     }

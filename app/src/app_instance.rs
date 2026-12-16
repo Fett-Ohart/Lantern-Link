@@ -26,9 +26,11 @@ pub fn socket_path() -> PathBuf {
     if let Some(p) = std::env::var_os("LANTERN_LINK_INSTANCE_SOCKET") {
         return PathBuf::from(p);
     }
+    // A runtime folder that isn't private (XDG_RUNTIME_DIR=/tmp on some
+    // small setups) can't hold the socket safely: use the next place.
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
+        .filter(|p| p.is_absolute() && private_or_missing(p))
         .unwrap_or_else(|| {
             // No runtime folder (rare): a folder of the person's own, not /tmp,
             // where someone else could make the folder first.
@@ -43,6 +45,13 @@ pub fn socket_path() -> PathBuf {
             }
         });
     dir.join("lantern-link.sock")
+}
+
+/// The folder is this user's own and only they can open it, or it isn't
+/// there yet (claim makes it private).
+fn private_or_missing(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(dir).map_or(true, |m| m.uid() == uid() && m.mode() & 0o077 == 0)
 }
 
 /// This user's id (the owner of this process's own /proc entry).

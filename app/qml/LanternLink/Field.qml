@@ -15,4 +15,13 @@ TextField {
     selectionColor: t.accent; selectedTextColor: t.onAccent
     leftPadding: 12; rightPadding: 12
     background: Rectangle { radius: 10; color: f.t.well; border.color: f.activeFocus ? f.t.accent : f.t.border }
+    // For boxes that save when you're done typing: Enter saves, and so does
+    // clicking away with something typed; switching to another app (the
+    // window stops being the active one) leaves the text unsaved, as typed.
+    // (Seen as the key goes down: Qt reports the end of editing before it
+    // reports Enter.)
+    property bool enterPressed: false
+    Keys.onPressed: (e) => { if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter) f.enterPressed = true; e.accepted = false }
+    function leftForAnotherApp() { return !f.Window.active }
+    function meantToSave() { var e = enterPressed; enterPressed = false; return e || f.text.trim() !== "" }
 }

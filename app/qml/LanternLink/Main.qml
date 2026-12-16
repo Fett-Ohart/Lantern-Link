@@ -52,6 +52,32 @@ ApplicationWindow {
         if (nav && nav.visible) nav.forceActiveFocus()
     }
     onPageChanged: { Qt.callLater(dropHiddenFocus); Qt.callLater(focusRail) }
+    // A focused button can go away because of something on another PC (a
+    // found PC that left the list, or a PC that removed this one): focus then
+    // falls to the bare window, so it goes to the top of the page instead and
+    // the next Tab carries on there. lastFocus turns null when the item it
+    // held is gone.
+    property Item lastFocus: null
+    property bool hadFocus: false
+    onActiveFocusItemChanged: {
+        var it = window.activeFocusItem
+        if (it === null) return
+        // The window's own top item, which has no parent, is where focus
+        // falls when the focused item goes away.
+        if (it.parent !== null) { lastFocus = it; hadFocus = true; return }
+        Qt.callLater(focusAfterLost)
+    }
+    function focusAfterLost() {
+        var it = window.activeFocusItem
+        if (it === null) return
+        if (it.parent !== null) return
+        if (lastFocus !== null) return
+        if (!hadFocus) return
+        if (area.welcome) return
+        if (page === 0) pcsPage.focusAfterRemove()
+        else if (page === 1) addPage.focusStart()
+        else focusRail()
+    }
     // Something may have been hidden while another window was in front.
     onActiveChanged: if (active) Qt.callLater(dropHiddenFocus)
     Connections {
@@ -202,7 +228,7 @@ ApplicationWindow {
             anchors.rightMargin: window.resizeEdges ? 6 : 0
             readonly property bool welcome: window.link ? window.link.firstRun : false
             WelcomePage { objectName: "page:welcome"; anchors.fill: parent; visible: area.welcome; link: window.link; windows: window.windows; trayWorks: window.trayWorks; onDone: { window.page = (window.link && window.link.pairState === "code") ? 1 : 0; Qt.callLater(window.focusRail) } }
-            PcsPage { objectName: "page:0"; anchors.fill: parent; visible: !area.welcome && window.page === 0; link: window.link; windows: window.windows; onRename: { window.page = 3; settingsPage.focusName() } onAddPc: window.page = 1 }
+            PcsPage { id: pcsPage; objectName: "page:0"; anchors.fill: parent; visible: !area.welcome && window.page === 0; link: window.link; windows: window.windows; onRename: { window.page = 3; settingsPage.focusName() } onAddPc: window.page = 1 }
             AddPage { id: addPage; objectName: "page:1"; anchors.fill: parent; visible: !area.welcome && window.page === 1; link: window.link; onFinished: window.page = 0 }
             AwayPage { objectName: "page:2"; anchors.fill: parent; visible: !area.welcome && window.page === 2; link: window.link; onCodeShown: { window.page = 1; Qt.callLater(addPage.showStep) } }
             SettingsPage { id: settingsPage; objectName: "page:3"; anchors.fill: parent; visible: !area.welcome && window.page === 3; link: window.link; windows: window.windows; trayWorks: window.trayWorks; ownBar: window.ownBar }

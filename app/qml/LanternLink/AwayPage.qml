@@ -88,7 +88,7 @@ Page {
         Column {
             width: parent.width; spacing: 10
             Note { width: parent.width; icon: "router"; tone: "warn"; size: 14; text: pg.router === "taken" ? "Your router's way in for Lantern Link is already open to another PC in your home, so PCs in other homes can't reach this one yet." : "Your router didn't open the way in, so PCs in other homes can't reach this one yet." }
-            Note { width: parent.width; text: pg.router === "taken" ? "Only one PC in a home can be reached this way at a time. To use this one, turn off \"Link with a PC in another home\" on the other PC, and this PC takes over the way in by itself within a minute. Or, if the other home's router opens the way in, connect to them below." : "To fix it, turn on UPnP in your router's settings, or let port 47801 (UDP) through to this PC by hand. Only one of the two PCs needs to be reachable, so if the other home's router opens the way in, you can connect to them below." }
+            Note { width: parent.width; text: pg.router === "taken" ? "Only one PC in a home can be reached this way at a time. To use this one, turn off \"Link with a PC in another home\" on the other PC, and this PC takes over the way in by itself in about a minute. Or, if the other home's router opens the way in, connect to them below." : "To fix it, turn on UPnP in your router's settings, or let port 47801 (UDP) through to this PC by hand. Only one of the two PCs needs to be reachable, so if the other home's router opens the way in, you can connect to them below." }
             Note { visible: pg.link ? pg.link.homeOn : false; width: parent.width; text: "Linking with your PCs at home still works." }
         }
     }

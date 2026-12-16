@@ -20,7 +20,9 @@ ap.add_argument("--windows", action="store_true", help="show the Windows wording
 ap.add_argument("--welcome", action="store_true", help="start on the welcome page")
 args = ap.parse_args()
 
-app = QApplication(sys.argv[:1])  # our own options (like --style) aren't Qt's  # Qt Widgets: the tray icon and its menu need it
+# Qt Widgets: the tray icon and its menu need it. Our own options (like
+# --style) aren't Qt's, so Qt only gets the program name.
+app = QApplication(sys.argv[:1])
 app.setApplicationName("Lantern Link")
 engine = QQmlApplicationEngine()
 engine.addImportPath(QML)

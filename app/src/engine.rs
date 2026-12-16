@@ -552,8 +552,8 @@ impl State {
             return "Another pairing is under way. Finish or stop it first.".into();
         }
         if self.link.is_none() {
-            return if self.blocked.any() {
-                self.blocked.text()
+            return if self.blocked.key {
+                self.blocked.text(false)
             } else if self.trouble.is_empty() {
                 "Lantern Link is still starting. Try again in a moment.".into()
             } else {
@@ -755,22 +755,7 @@ impl State {
                 away.then(|| fresh.iter().position(|(_, a)| same_place(*a, target)))
                     .flatten()
             };
-            // At home: the one PC that showed up since, answering from
-            // another address of the same PC.
-            let new_one = || {
-                let mut new = fresh
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, (p, _))| !before.contains(&p.id) && p.state != PeerState::Paired);
-                match (new.next(), new.next()) {
-                    (Some((i, _)), None) if !away => Some(i),
-                    _ => None,
-                }
-            };
-            exact
-                .or_else(near)
-                .or_else(new_one)
-                .map(|i| fresh[i].0.clone())
+            exact.or_else(near).map(|i| fresh[i].0.clone())
         });
         if let Some(p) = hit {
             if p.state == PeerState::Paired || self.saved.iter().any(|s| s.id() == p.id) {
@@ -792,12 +777,33 @@ impl State {
             return;
         }
         if now >= self.pair.deadline {
-            let extra = if self.pair.away {
-                " Over the internet, their router also has to let Lantern Link in (with UPnP on, or the port opened by hand)."
+            // At home the one PC that showed up meanwhile may be the one
+            // typed, answering from its other address (Wi-Fi and a cable
+            // both on). It isn't paired with on its own: it's named, and
+            // the person picks it from the found list if it's the one.
+            let new_one = (!away)
+                .then_some(self.link.as_ref())
+                .flatten()
+                .map(|l| {
+                    l.peers()
+                        .into_iter()
+                        .filter(|p| !before.contains(&p.id) && p.state != PeerState::Paired)
+                        .filter(|p| !self.saved.iter().any(|s| s.id() == p.id))
+                        .collect::<Vec<_>>()
+                })
+                .filter(|new| new.len() == 1)
+                .map(|new| clean_name(&new[0].name))
+                .filter(|n| !n.is_empty());
+            let text = if let Some(name) = new_one {
+                format!(
+                    "No PC answered at that address. {name} showed up on your home network meanwhile, so if that's the one, pair with it from \"PCs found at home\"."
+                )
+            } else if self.pair.away {
+                "Lantern Link couldn't reach that PC. Check the address, and that Lantern Link is open on it. Over the internet, their router also has to let Lantern Link in (with UPnP on, or the port opened by hand).".into()
             } else {
-                ""
+                "Lantern Link couldn't reach that PC. Check the address, and that Lantern Link is open on it.".into()
             };
-            self.fail_pairing(&format!("Lantern Link couldn't reach that PC. Check the address, and that Lantern Link is open on it.{extra}"));
+            self.fail_pairing(&text);
         }
     }
 
@@ -1010,7 +1016,14 @@ impl State {
     fn shown_trouble(&self) -> String {
         use std::io::ErrorKind as K;
         if self.blocked.any() {
-            self.blocked.text()
+            // Another reason Link can't run (its port taken, say) comes
+            // first, else it would be hidden behind the files.
+            let b = self.blocked.text(self.link.is_some());
+            if self.blocked.key || self.trouble.is_empty() {
+                b
+            } else {
+                format!("{} {b}", self.trouble)
+            }
         } else if !self.trouble.is_empty() {
             self.trouble.clone()
         } else if self.save_failed() {
@@ -1523,11 +1536,23 @@ impl Blocked {
         self.settings || self.pcs || self.key
     }
 
-    fn text(self) -> String {
-        let what = match (self.key || self.settings, self.settings || self.pcs) {
-            (true, true) => "so it isn't linking and won't save changes",
-            (true, false) => "so it isn't linking",
-            _ => "so your paired PCs don't show and it won't save changes",
+    /// `linking`: Link is running anyway (turned on by hand after the
+    /// settings couldn't be read), so the text doesn't say it isn't.
+    fn text(self, linking: bool) -> String {
+        let mut parts = Vec::new();
+        if (self.key || self.settings) && !linking {
+            parts.push("it isn't linking");
+        }
+        if self.pcs {
+            parts.push("your paired PCs don't show");
+        }
+        if self.settings || self.pcs {
+            parts.push("it won't save changes");
+        }
+        let what = match parts.as_slice() {
+            [] => "so some of it won't work".to_string(),
+            [one] => format!("so {one}"),
+            [rest @ .., last] => format!("so {} and {last}", rest.join(", ")),
         };
         format!(
             "Lantern Link isn't allowed to open some of its saved files (in the lantern-link folder, inside the .config folder in your home folder), {what} until that's fixed. This usually happens after Lantern Link was run as administrator (with sudo), because the files then belong to the administrator. The files haven't been changed."
@@ -1548,7 +1573,7 @@ fn system_name() -> String {
         .and_then(|t| {
             t.lines().find_map(|l| {
                 l.strip_prefix("PRETTY_NAME=")
-                    .map(|v| v.trim_matches('"').to_string())
+                    .map(|v| v.trim_matches(|c| c == '"' || c == '\'').to_string())
             })
         })
         .filter(|v| {
@@ -1557,9 +1582,6 @@ fn system_name() -> String {
         .unwrap_or_else(|| std::env::consts::OS.into())
 }
 
-/// "" when the text looks like an address (four numbers 0-255, or a plain
-/// host name, either one perhaps with ":" and a port), else a plain reason.
-/// Nothing is looked up.
 /// Whether typed address text names a port ("192.168.0.42:47801",
 /// "[::1]:47801"), as opposed to a bare address ("192.168.0.42", "::1").
 fn has_port(t: &str) -> bool {
@@ -1571,6 +1593,9 @@ fn has_port(t: &str) -> bool {
         .is_some_and(|(host, _)| !host.contains(':'))
 }
 
+/// "" when the text looks like an address (four numbers 0-255, or a plain
+/// host name, either one perhaps with ":" and a port), else a plain reason.
+/// Nothing is looked up.
 pub fn check_address(text: &str) -> String {
     let mut a = text.trim();
     if a.is_empty() {
@@ -1921,7 +1946,9 @@ impl Engine {
                         } else {
                             s.restart_without_switched_off();
                         }
-                        // Off: the router's opening closes (RouterRun's drop).
+                        // The old run stops: turned off, its opening closes
+                        // (quitting waits for that); turned on, a new run
+                        // starts on the next tick and takes the opening over.
                         s.drop_router();
                         s.save_settings();
                     }

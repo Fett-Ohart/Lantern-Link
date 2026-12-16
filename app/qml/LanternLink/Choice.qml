@@ -58,6 +58,7 @@ Flow {
             Accessible.description: ch.about
             Accessible.checked: on
             Accessible.onPressAction: ch.picked(pillItem.modelData[0])
+            Accessible.onToggleAction: ch.picked(pillItem.modelData[0])
             FocusRing { }
             Keys.onPressed: (e) => { if (e.key === Qt.Key_Space || e.key === Qt.Key_Return || e.key === Qt.Key_Enter) { ch.picked(pillItem.modelData[0]); e.accepted = true } }
             Txt { id: lbl; anchors.centerIn: parent; text: pillItem.modelData[1]; font.weight: Font.DemiBold; color: pillItem.on ? ch.t.onAccent : ch.t.text }

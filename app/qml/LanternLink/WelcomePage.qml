@@ -47,7 +47,7 @@ Flickable {
                     // Only a name the person typed is saved; otherwise show the current one.
                     property bool edited: false
                     onTextEdited: edited = true
-                    onEditingFinished: if (pg.link) { if (edited) pg.link.rename(text.replace(/[\r\n\t\u0085\u2028\u2029]+/g, " ")); edited = false; text = pg.link.name }
+                    onEditingFinished: if (pg.link && !leftForAnotherApp()) { if (meantToSave() && edited) pg.link.rename(text.replace(/[\r\n\t\u0085\u2028\u2029]+/g, " ")); edited = false; text = pg.link.name }
                 }
                 Toggle { objectName: "welcome:home"; label: "Link with my PCs at home"; checked: pg.link ? pg.link.homeOn : true; onToggled: (on) => pg.link.setHome(on) }
                 Toggle { objectName: "welcome:login"; label: (pg.windows ? "Start with Windows" : "Start when I log in") + (pg.trayWorks ? ", waiting quietly in the tray" : ""); checked: pg.link ? pg.link.startAtLogin : true; onToggled: (on) => pg.link.startAtLogin = on }

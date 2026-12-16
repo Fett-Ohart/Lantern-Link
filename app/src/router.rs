@@ -45,8 +45,9 @@ const ASK_AGAIN: Duration = Duration::from_secs(60);
 
 /// What the router said, in the window's words: `checking`, `open`,
 /// `refused` (no UPnP, or it said no: the port has to be forwarded by
-/// hand) or `shared` (the provider shares one internet address between
-/// homes, so nobody outside can reach this one).
+/// hand), `taken` (another PC in this home already has the way in) or
+/// `shared` (the provider shares one internet address between homes, so
+/// nobody outside can reach this one).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RouterInfo {
     pub state: &'static str,
@@ -102,7 +103,17 @@ fn release(port: u16, turn: u64, router: Option<upnp::Router>, ending: bool) {
         }
     };
     for (p, r) in to_close {
-        let _ = r.close(p);
+        close_if_mine(&r, p);
+    }
+}
+
+/// Close the way in only if it still leads to this PC. Closing names just
+/// the port, so after a router restart it could remove another home PC's
+/// way in; asking for it again first tells the two apart (the router says
+/// "taken" when it's another PC's, and then it's left alone).
+fn close_if_mine(router: &upnp::Router, port: u16) {
+    if !matches!(router.open(port, 60), Err(upnp::UpnpError::PortTaken)) {
+        let _ = router.close(port);
     }
 }
 
@@ -435,5 +446,23 @@ mod tests {
             "the old address isn't shown: {after:?}"
         );
         run.finish();
+    }
+
+    /// After a router restart another PC in this home got the port first,
+    /// and this PC quits before its next renewal notices: the other PC's
+    /// way in stays.
+    #[test]
+    fn quitting_leaves_a_way_in_that_another_pc_took_after_a_router_restart() {
+        let fake = upnp::fake::start(Default::default());
+        let run = RouterRun::start(RouterLook::At(fake.ssdp), 47919);
+        assert_eq!(wait_until(&run, 10, |i| i.state == "open").state, "open");
+        {
+            let mut s = fake.state.lock().unwrap();
+            s.mappings.clear();
+            s.mappings.push((47919, "192.168.0.42".into(), 3600));
+        }
+        run.finish();
+        let m = fake.state.lock().unwrap().mappings.clone();
+        assert!(m.iter().any(|x| x.1 == "192.168.0.42"), "{m:?}");
     }
 }
