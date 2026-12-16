@@ -129,6 +129,6 @@ jobs:
           if [ "$GITHUB_REF_NAME" = windows-release ]; then
             echo "::notice::Draft release $tag is ready. Publish it on the Releases page."
           else
-            gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+            gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes
             echo "::notice title=draft test::A test draft was made with all files and deleted again."
           fi
