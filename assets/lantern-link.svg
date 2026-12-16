@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Lantern Link icon. Our own drawing: a lantern sending sound both ways. -->
+  <defs>
+    <radialGradient id="ll-glow" cx="50%" cy="56%" r="40%">
+      <stop offset="0" stop-color="#bff6ff"/>
+      <stop offset="0.5" stop-color="#3fe0ff"/>
+      <stop offset="1" stop-color="#3fe0ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ll-tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1a1f45"/>
+      <stop offset="1" stop-color="#0b1024"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#ll-tile)"/>
+  <circle cx="32" cy="35" r="15" fill="url(#ll-glow)" opacity="0.5"/>
+  <path d="M15 24 a14 14 0 0 0 0 20" fill="none" stroke="#3fe0ff" stroke-width="3" stroke-linecap="round"/>
+  <path d="M9 19 a21 21 0 0 0 0 30" fill="none" stroke="#3fe0ff" stroke-width="3" stroke-linecap="round" opacity="0.55"/>
+  <path d="M49 24 a14 14 0 0 1 0 20" fill="none" stroke="#ff5fd2" stroke-width="3" stroke-linecap="round"/>
+  <path d="M55 19 a21 21 0 0 1 0 30" fill="none" stroke="#ff5fd2" stroke-width="3" stroke-linecap="round" opacity="0.55"/>
+  <path d="M26 17 a6 5.5 0 0 1 12 0" fill="none" stroke="#eef0ff" stroke-width="2.6" stroke-linecap="round"/>
+  <rect x="24.5" y="17.5" width="15" height="4.5" rx="1.8" fill="#eef0ff"/>
+  <path d="M25.5 22 h13 l2.3 19 h-17.6 z" fill="#3fe0ff" fill-opacity="0.25" stroke="#eef0ff" stroke-width="2.2" stroke-linejoin="round"/>
+  <path d="M32 26 c3.2 4 3.2 7.2 0 10.4 c-3.2 -3.2 -3.2 -6.4 0 -10.4 z" fill="#ff5fd2"/>
+  <path d="M32 29.4 c1.6 2.3 1.6 3.9 0 5.5 c-1.6 -1.6 -1.6 -3.2 0 -5.5 z" fill="#ffe3f6"/>
+  <rect x="22.5" y="41" width="19" height="4.5" rx="1.8" fill="#eef0ff"/>
+</svg>

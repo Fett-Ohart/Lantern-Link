@@ -1,0 +1,92 @@
+<p align="center">
+  <img src="assets/banner.png" alt="Lantern Link: send sound between your own PCs, paired with a code" width="100%">
+</p>
+
+# Lantern Link
+
+Lantern Link sends sound from one of your PCs to another over your own
+network, for example from a gaming PC to a streaming PC, or from a desktop
+to a laptop in another room. You pair two PCs once with a six-digit code,
+they remember each other, and the sound between them is locked
+(encrypted) by default.
+
+> **Early, not released yet.** There is no download yet. Today Lantern Link
+> is built into [Lantern Audio](https://github.com/Fett-Ohart/Lantern-Audio),
+> a native Linux app for Beacn audio gear. This repo is where it will become
+> its own app, so that anyone with two PCs can use it, with or without Beacn
+> gear. The code will move here once two-way Link is finished and tested
+> inside Lantern Audio (see [Moving the code here](docs/MOVING-THE-CODE.md)).
+
+> **Not Beacn Link.** Lantern Link is Lantern's own design. It shares no
+> code with Beacn's Link feature and does not work with Beacn's Link app.
+> Lantern Link and Lantern Audio are independent projects, not made by,
+> approved by or affiliated with Beacn.
+
+## What it looks like
+
+These are mock-ups of the planned standalone app, drawn in Lantern's
+default Midnight look. They are not screenshots of a finished app.
+
+| Pair a PC | Your PCs |
+| --- | --- |
+| <img src="assets/screens/pairing.png" alt="Mock-up: one PC shows a six-digit code and the other PC types it in to pair"> | <img src="assets/screens/connected.png" alt="Mock-up: a list of paired PCs, each with what it sends or receives, its delay and a locked sign"> |
+
+## How it works
+
+- **Pairing:** one PC shows a six-digit code and you type it on the other.
+  The code itself is never sent over the network. The two PCs use it to
+  prove to each other that they know it (SPAKE2), then swap and remember
+  each other's keys (Noise). After that they find each other again without
+  a new code. Three wrong codes end a pairing attempt.
+- **Locked sound:** every sound packet between paired PCs is sealed
+  (ChaCha20-Poly1305) and checked against replays. Over the internet the
+  sound is always locked. At home you can choose to turn the lock off for
+  the sound only; pairing, keys and every other message stay locked.
+- **No outside services:** the PCs talk straight to each other over UDP
+  port 47800. Nothing goes through a server of ours or anyone else's. For a
+  PC somewhere else, Lantern Link can ask your home router (UPnP) to open
+  that one port, only while it is in use, and closes it again afterwards.
+- **Steady sound:** sound goes in 5 ms blocks. The receiving PC keeps a
+  small buffer that grows when the connection is uneven and shrinks again
+  when it settles, so the delay stays as low as the connection allows.
+- **Well-known security libraries:** the locking uses
+  [snow](https://github.com/mcginty/snow) (the Noise Protocol Framework) and
+  [spake2](https://github.com/RustCrypto/PAKEs) from RustCrypto. We don't
+  write our own cryptography.
+
+## Tested so far
+
+- **Two Linux PCs at home (December 16, 2026):** one desktop running
+  SteamOS and one laptop running Linux Mint, on the same home network, with
+  the sound locked. Over 4.6 minutes, 21,312 of 21,312 sound blocks arrived
+  exactly, none were lost, and the average delay was about 43 ms, with 2
+  short moments where the buffer ran dry. Music and test tones played
+  smoothly.
+- **Windows:** the Windows receiver has only been tested under Wine so far,
+  where every block arrived exactly with the lock on. It still needs a test
+  on a real Windows PC.
+- **Automated tests:** every build runs unit tests, shared checks for the
+  network code, tests with hostile packets, and a test where two separate
+  copies pair and send sound both ways.
+
+## Plans
+
+- Two-way Link: each paired PC can send, receive or both, and you pick
+  which sound goes where. This is being built inside Lantern Audio now.
+- A standalone Lantern Link app for Linux that works with any sound device
+  through PipeWire.
+- A small Windows app that can send and receive.
+- Finding your other PCs on the network by themselves, so you don't need to
+  type an address.
+
+## License
+
+Lantern Link is free software under the GNU General Public License,
+version 3 or later (GPL-3.0-or-later). See [LICENSE](LICENSE) and
+[AUTHORS](AUTHORS). Outside libraries will be copied into this repo with
+their own licenses kept, and listed in a third-party notices file, when the
+code moves here.
+
+The pictures in `assets/` are our own drawings, made by
+`tools/make_pictures.py`. The text in them uses the Manrope font (SIL Open
+Font License 1.1).

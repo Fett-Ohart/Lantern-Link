@@ -1,0 +1,8 @@
+# Rust build output (once the code moves here).
+/target
+# Notes for the AI helper; kept outside the repo.
+/CLAUDE.md
+# Never commit Link keys or test reports.
+link-key
+*.key
+lantern-link-report*.txt
