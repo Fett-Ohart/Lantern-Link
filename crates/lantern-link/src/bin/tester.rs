@@ -17,7 +17,6 @@ use lantern_link::link_udp::UdpLink;
 use lantern_link::net;
 use lantern_link::report::{TestReport, utc_text};
 use std::sync::atomic::{AtomicBool, Ordering};
-use lantern_link::tailscale::{self, Look};
 use lantern_link::test_sound::{Pacer, Sound, identify};
 use std::io::{BufRead, Write};
 use std::net::SocketAddr;
@@ -52,7 +51,6 @@ struct Opts {
     port: u16,
     sound: Sound,
     skew_ms: i64,
-    tailscale_json: Option<PathBuf>,
 }
 
 /// Print the options. With a problem (an unknown option, a file dropped on
@@ -100,7 +98,6 @@ fn parse_opts() -> Opts {
         port: net::LINK_PORT,
         sound: Sound::Music,
         skew_ms: 0,
-        tailscale_json: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -120,8 +117,6 @@ fn parse_opts() -> Opts {
             }
             // Developers' test: pretend this PC's clock is off.
             "--skew-ms" => o.skew_ms = number("--skew-ms", val()),
-            // Developers' test: read Tailscale's list from a file.
-            "--tailscale-json" => o.tailscale_json = Some(val().into()),
             "--version" | "version" => {
                 println!("Lantern Link test app {VERSION}");
                 std::process::exit(0)
@@ -178,55 +173,23 @@ fn flush() {
     let _ = std::io::stdout().flush();
 }
 
-/// Tell the person what Tailscale says, in plain words.
-fn say_look(l: &Look) {
-    match l {
-        Look::NotInstalled => {
-            println!();
-            println!("Tailscale isn't on this PC yet.");
-            println!("- Testing from somewhere else: install Tailscale from tailscale.com/download,");
-            println!("  sign in, then open the invite link you were sent. This app keeps checking,");
-            println!("  so you can leave it open.");
-            println!("- Both PCs at home: type the address shown on Lantern Audio's Link page,");
-            println!("  then press Enter.");
-            flush();
-            return;
-        }
-        Look::NotConnected => {
-            println!();
-            println!("Tailscale is on this PC but not connected. Click the Tailscale icon");
-            println!("near the clock (it may be under the small ^ arrow) and sign in or");
-            println!("press Connect. This app keeps checking.");
-        }
-        Look::NoPeers => {
-            println!();
-            println!("Tailscale is connected, but the other PC isn't in your list yet.");
-            println!("Open the invite link you were sent, and accept it. This app keeps checking.");
-        }
-        Look::Peers(_) => println!("Tailscale is connected. Trying to reach Lantern Audio..."),
-        Look::NoAnswer => return,
-    }
-    println!("(If you were given an address, you can also type it here and press Enter.)");
-    flush();
-}
-
 fn platform() -> &'static str {
     if cfg!(windows) { "Windows" } else if cfg!(target_os = "linux") { "Linux" } else { "other" }
 }
 
 fn print_addresses() {
-    let (ts, home) = net::my_addresses();
-    match (ts, home) {
-        (None, None) => println!("This PC's address: none found (is it connected to a network?)"),
-        _ => {
-            if let Some(t) = ts {
-                println!("This PC's Tailscale address: {t}");
-            }
-            if let Some(h) = home {
-                println!("This PC's home network address: {h}");
-            }
-        }
+    match net::home_address() {
+        Some(h) => println!("This PC's home network address: {h}"),
+        None => println!("This PC's address: none found (is it connected to a network?)"),
     }
+}
+
+/// Ask for the other PC's address.
+fn ask_address() {
+    println!();
+    println!("Type the address the other person sent you (numbers with dots,");
+    println!("like 81.2.69.160), then press Enter:");
+    flush();
 }
 
 fn main() {
@@ -381,11 +344,11 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
     println!("plays it here. It never records or sends sound from this PC.");
     println!();
 
-    // Where to look. Normally the app finds the other PC by itself through
-    // Tailscale; an address typed at any time is tried too.
+    // Where to look: the address the person types (or --connect). Another
+    // address typed later is tried too.
     let mut targets: Vec<SocketAddr> = Vec::new();
     if let Some(c) = &o.connect {
-        match net::parse_address(c) {
+        match net::parse_address_any(c) {
             Ok(a) => targets.push(a),
             Err(e) => {
                 println!("{e}");
@@ -393,7 +356,6 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
             }
         }
     }
-    let auto = o.connect.is_none();
     let bind = if targets.first().is_some_and(|a| a.is_ipv6()) { "[::]:0" } else { "0.0.0.0:0" };
     let mut link = match UdpLink::new("Link test app", bind) {
         Ok(l) => l,
@@ -403,24 +365,24 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
         }
     };
     link.clock_skew_us = o.skew_ms * 1000;
+    // The other PC may well be in another home, on the open internet. Only
+    // the address typed here is said hello to; this PC isn't reachable from
+    // outside (it isn't asked to open anything on its router).
+    link.set_allow_internet(true);
 
     // Get the speakers ready first, so nothing waits on them once sound comes.
     let mut out = Output::open(o.no_sound);
 
     // Find Lantern Audio and pair.
-    if auto {
-        println!("Looking for the other PC through Tailscale. This can take a minute...");
-    } else {
-        println!("Looking for Lantern Audio at {}...", targets[0]);
+    match targets.first() {
+        None => ask_address(),
+        Some(t) => {
+            println!("Looking for Lantern Audio at {t}...");
+            flush();
+        }
     }
-    flush();
     let started_looking = Instant::now();
     let mut last_hello = Instant::now() - Duration::from_secs(5);
-    let mut look_said: Option<Look> = None;
-    let mut looking: Option<Receiver<Look>> = None;
-    let mut no_answers = 0u32;
-    let mut last_look: Option<Instant> = None;
-    let mut found_list: Vec<SocketAddr> = Vec::new();
     let mut trying_since: Option<Instant> = None;
     let mut last_hint = Instant::now();
     let mut peer: Option<LinkId> = None;
@@ -447,15 +409,21 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
             if digits.len() == 6 && digits.chars().all(|c| c.is_ascii_digit()) {
                 println!("No need to type the code here. Read it out to the other person; they type it.");
             } else {
-                match net::parse_address(&l) {
+                match net::parse_address_any(&l) {
                     Ok(a) if a.is_ipv6() && !bind.starts_with('[') => {
                         println!("This app can't use that kind of address (IPv6). Please type the other address, with dots.")
                     }
                     Ok(a) => {
-                        println!("Trying {a} too...");
-                        if !targets.contains(&a) {
+                        if targets.is_empty() {
+                            println!("Looking for Lantern Audio at {a}...");
+                        } else {
+                            println!("Trying {a} too...");
+                        }
+                        if !targets.contains(&a) && targets.len() < 8 {
                             targets.push(a);
                         }
+                        // Said hello to straight away.
+                        last_hello = Instant::now() - Duration::from_secs(5);
                         trying_since.get_or_insert_with(Instant::now);
                     }
                     Err(e) => println!("{e}"),
@@ -463,53 +431,11 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
             }
             flush();
         }
-        // Ask Tailscale for its list now and then (in the background, one
-        // ask at a time), so accepting the invite while this app is open
-        // still works.
-        if auto && peer.is_none() && looking.is_none() && last_look.is_none_or(|t| t.elapsed() >= Duration::from_secs(5)) {
-            last_look = Some(Instant::now());
-            let (tx, rx) = channel();
-            let file = o.tailscale_json.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(match file {
-                    Some(f) => tailscale::read_status(&std::fs::read_to_string(f).unwrap_or_default()),
-                    None => tailscale::look(),
-                });
-            });
-            looking = Some(rx);
-        }
-        if let Some(rx) = &looking
-            && let Ok(now) = rx.try_recv()
-        {
-            looking = None;
-            last_look = Some(Instant::now());
-            if now == Look::NoAnswer {
-                no_answers += 1;
-                if no_answers == 3 {
-                    println!();
-                    println!("Tailscale isn't answering. Try closing Tailscale and opening it again");
-                    println!("(its icon is near the clock). This app keeps checking.");
-                    flush();
-                }
-            } else {
-                no_answers = 0;
-            }
-            if let Look::Peers(p) = &now {
-                found_list = p.clone();
-                trying_since.get_or_insert_with(Instant::now);
-            }
-            // A slow answer keeps what was said before.
-            let kind = std::mem::discriminant(&now);
-            if now != Look::NoAnswer && look_said.as_ref().map(std::mem::discriminant) != Some(kind) {
-                say_look(&now);
-                look_said = Some(now);
-            }
-        }
         // Keep saying hello until paired, so a restarted Lantern Audio (or
         // a lost packet) is found again.
         if last_hello.elapsed() >= Duration::from_secs(1) {
             last_hello = Instant::now();
-            for a in targets.iter().chain(found_list.iter()) {
+            for a in &targets {
                 let _ = link.introduce(&a.to_string());
             }
         }
@@ -518,14 +444,22 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
             && last_hint.elapsed() >= Duration::from_secs(20)
         {
             last_hint = Instant::now();
-            println!("No answer from Lantern Audio yet. Please ask the other person to check that");
-            println!("Lantern Audio is open on the Link page with \"Let the test app connect\" on.");
-            println!("Still trying...");
+            println!("No answer from Lantern Audio yet. Please check the address you typed,");
+            println!("and ask the other person to check that Lantern Audio is open on the Link");
+            println!("page with \"Let the test app connect\" on and the way in shown as open.");
+            println!("Still trying. (You can type the address again if it was wrong.)");
             flush();
         }
         for ev in link.poll() {
             match ev {
                 LinkEvent::Found(info) => {
+                    // Only the PC at an address typed here counts; anything
+                    // else that says hello is ignored.
+                    let typed = link.peer_addr(info.id).is_some_and(|a| targets.iter().any(|t| t.ip() == a.ip()));
+                    if !typed {
+                        let _ = link.forget(info.id);
+                        continue;
+                    }
                     let same_place = peer.and_then(|p| link.peer_addr(p)).is_some_and(|a| a.to_string() == info.address);
                     if peer.is_none() {
                         println!("Found Lantern Audio on the other PC.");
@@ -581,7 +515,7 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    let from_kind = link.peer_addr(paired).map(|a| net::kind(a.ip())).unwrap_or(net::NetKind::Tailscale);
+    let from_kind = link.peer_addr(paired).map(|a| net::kind(a.ip())).unwrap_or(net::NetKind::Outside);
 
     // Receive and play.
     println!();

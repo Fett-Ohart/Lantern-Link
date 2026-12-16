@@ -259,8 +259,8 @@ pub struct LinkTotals {
     pub refused: u64,
     /// Packets that aren't Lantern Link packets at all, dropped.
     pub malformed: u64,
-    /// Packets from outside the home network or a private network like
-    /// Tailscale, dropped unread.
+    /// Packets from addresses Link doesn't talk to (the open internet,
+    /// unless Link with a PC somewhere else is on), dropped unread.
     pub outside: u64,
 }
 

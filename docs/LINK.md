@@ -17,7 +17,8 @@ Audio (Linux) or the small Lantern Link receiver (Windows, later).
 | Link interface (`link_api.rs`, `LinkTransport`) | Done. Like the device interface: the window never talks to the network itself. |
 | Shared checks (`link_api::contract`) | Done. Every transport must pass them; the full Link will run the same ones. |
 | `UdpLink` (`link_udp.rs`) | Done for testing: real UDP packets, pairing steps with a six-digit code, 5 ms blocks, reordering, silence for lost blocks, clock matching with pings, a buffer that adapts to the connection, reports from the receiver. No keys yet. |
-| Which addresses are allowed (`net.rs`) | Done: this PC, home networks, Tailscale and other private networks. Everything else is dropped and counted. Typing an address works; finding PCs by themselves comes later. |
+| Which addresses are allowed (`net.rs`) | Done: this PC, home networks and private networks (VPNs) always; ordinary internet addresses only while Link with a PC somewhere else is on. Everything else is dropped and counted. Typing an address works; finding PCs by themselves comes later. |
+| Router (`upnp.rs`) | Done: asks the home router (UPnP) to let UDP port 47800 through to this PC only while Link with a PC somewhere else is on, with a one-hour time limit renewed every half hour, and closes it when turned off. Spots providers that share one address between homes. Only the router on the home network is asked; nothing goes to any outside service. |
 | Test sounds (`test_sound.rs`) | Done: test tones, an original music loop, and a left-then-right beep. The receiver checks every block sample for sample. |
 | Lantern Link test app (`src/bin/tester.rs`) | Done: Windows and Linux builds. Receives, plays (Windows sound or `aplay`/`pacat`/`pw-play`), shows delay and gaps, saves a report. See `LINK-TEST.md`. |
 | Lantern Audio side (`src/link_net.rs`, Link page) | Done in demo mode: "Test with a PC somewhere else" lets the test app connect, pair and receive a test sound. |
@@ -27,8 +28,8 @@ Audio (Linux) or the small Lantern Link receiver (Windows, later).
 | Keys, finding PCs on the network, saved pairings | Later: the full Link, below. |
 
 The pairing in `UdpLink` checks the steps but is not a lock yet. So outside
-the automatic tests it only ever sends test sounds, and the test with a PC
-somewhere else goes through Tailscale, which locks the connection itself.
+the automatic tests it only ever sends test sounds, and the way in from the
+internet is only open while the test is on.
 
 ## Keeping sound steady: the adaptive buffer
 
@@ -92,10 +93,11 @@ themselves, on both screens, and nothing on the network can listen in.
    A changed key means pairing again, never a silent switch.
 5. **Limits:** three wrong codes end a pairing; a code is good for two
    minutes and one use; pairing only works while both screens show it.
-6. **Home and private networks only.** Lantern Link answers only on this
-   PC, home network addresses and private networks like Tailscale, and
-   never asks a router to open ports. Using it between two places goes
-   through a private network like Tailscale that the user sets up.
+6. **Home first; the internet only when asked.** Lantern Link answers on
+   this PC, home network addresses and private networks. Only when the user
+   turns on Link with a PC somewhere else does it take internet addresses
+   too, and ask the home router (UPnP) to let its one port through to this
+   PC, closing it again when turned off. No outside service is used.
 7. **Unpairing** deletes the other PC's key at once and tells it, if it is
    reachable.
 
@@ -141,7 +143,8 @@ sound; Lantern Audio itself does not come to Windows.
 
 ### Test plan with real PCs
 
-1. **Test 1:** a Windows PC somewhere else, over Tailscale, with the test
+1. **Test 1:** a Windows PC somewhere else, straight over the internet (the
+   router lets it in while the test is on), with the test
    app (`LINK-TEST.md`).
 2. **Test 2:** two Linux PCs on one home network, with the Linux test app.
 

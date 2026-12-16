@@ -13,3 +13,7 @@ publish = false
 [[bin]]
 name = "lantern-link-tester"
 path = "src/bin/tester.rs"
+
+[features]
+# A pretend home router, for Lantern Audio's own tests.
+test-router = []

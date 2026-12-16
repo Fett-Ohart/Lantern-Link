@@ -19,7 +19,8 @@
 //! clocks (small Ping and Pong messages), so the delay it reports is right
 //! between two PCs too, and it holds back more or less sound depending on
 //! how even the connection is. It only talks to this PC, the home network
-//! and private networks such as Tailscale (see `net::allowed`).
+//! and private networks (see `net::allowed`), and to ordinary internet
+//! addresses only while `allow_internet` is on.
 //!
 //! Packet layout (all numbers little-endian):
 //! `"LLNK"`, version (1), kind, sender id (16 bytes), then the body.
@@ -463,6 +464,9 @@ pub struct UdpLink {
     events: Vec<LinkEvent>,
     /// Test helper: pretend this copy's clock is off by this much.
     pub clock_skew_us: i64,
+    /// Also talk to ordinary internet addresses (a PC in another home).
+    /// Off unless the user turned on Link with a PC somewhere else.
+    allow_internet: bool,
 }
 
 impl UdpLink {
@@ -481,7 +485,27 @@ impl UdpLink {
             held: None,
             events: Vec::new(),
             clock_skew_us: 0,
+            allow_internet: false,
         })
+    }
+
+    /// Also take PCs on the open internet (a PC in another home), or stop.
+    /// Turning it off forgets every PC that isn't on the home network or a
+    /// private network, paired or not.
+    pub fn set_allow_internet(&mut self, on: bool) {
+        self.allow_internet = on;
+        if !on {
+            let gone: Vec<LinkId> = self.peers.iter().filter(|(_, p)| !crate::net::allowed(p.addr.ip())).map(|(id, _)| *id).collect();
+            for id in gone {
+                let _ = self.forget(id);
+                self.peers.remove(&id);
+            }
+        }
+    }
+
+    /// True when packets from `ip` are read at all.
+    pub fn accepts(&self, ip: std::net::IpAddr) -> bool {
+        crate::net::allowed_with(ip, self.allow_internet)
     }
 
     /// The other PC's clock minus this one's, in microseconds, once measured.
@@ -597,7 +621,7 @@ impl UdpLink {
     }
 
     fn handle(&mut self, from: SocketAddr, data: &[u8]) {
-        if !crate::net::allowed(from.ip()) {
+        if !self.accepts(from.ip()) {
             self.totals.outside += 1;
             return;
         }
@@ -890,7 +914,7 @@ impl LinkTransport for UdpLink {
     }
 
     fn introduce(&mut self, address: &str) -> Result<(), LinkError> {
-        let addr = crate::net::parse_address(address).map_err(LinkError::Io)?;
+        let addr = if self.allow_internet { crate::net::parse_address_any(address) } else { crate::net::parse_address(address) }.map_err(LinkError::Io)?;
         let pkt = self.packet(Kind::Hello, &self.hello_body());
         self.send_to(addr, &pkt)
     }
@@ -1897,5 +1921,23 @@ mod tests {
         assert_eq!(s.received, 302);
         assert_eq!(s.played + s.late + s.trimmed, s.received, "{s:?}");
         assert_eq!(silent, 0);
+    }
+
+    #[test]
+    fn the_open_internet_only_while_allowed() {
+        let mut l = UdpLink::new("x", "127.0.0.1:0").unwrap();
+        let far: std::net::IpAddr = "81.2.69.160".parse().unwrap();
+        assert!(!l.accepts(far));
+        assert!(l.introduce("81.2.69.160").is_err(), "nothing is sent to the internet while it's off");
+        l.set_allow_internet(true);
+        assert!(l.accepts(far));
+        for never in ["224.0.0.1", "255.255.255.255", "0.0.0.0", "100.70.0.1"] {
+            let ip: std::net::IpAddr = never.parse().unwrap();
+            assert_eq!(l.accepts(ip), crate::net::allowed(ip), "{never}");
+        }
+        assert!(l.introduce("224.0.0.1").is_err());
+        l.set_allow_internet(false);
+        assert!(!l.accepts(far));
+        assert!(l.accepts("192.168.4.4".parse().unwrap()));
     }
 }

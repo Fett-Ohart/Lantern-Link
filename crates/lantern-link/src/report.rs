@@ -120,7 +120,7 @@ impl TestReport {
         ));
         match self.from_kind {
             Some(k) if k.over_internet() => t.push_str(
-                "\nThis test went over the internet through a private network (like Tailscale), so the delay is higher than it will be at home with both PCs on one network. Don't judge the home delay from this number.\n",
+                "\nThis test went over the internet between two homes, so the delay is higher than it will be at home with both PCs on one network. Don't judge the home delay from this number.\n",
             ),
             Some(NetKind::Home) => t.push_str("\nThis test ran on one home network.\n"),
             _ => {}
@@ -204,7 +204,7 @@ mod tests {
 
     #[test]
     fn report_reads_plainly() {
-        let mut r = TestReport { seconds: 600.0, from_kind: Some(NetKind::Tailscale), sound: Some(Sound::Music), exact: 119_000, ..Default::default() };
+        let mut r = TestReport { seconds: 600.0, from_kind: Some(NetKind::Outside), sound: Some(Sound::Music), exact: 119_000, ..Default::default() };
         r.stats.received = 119_000;
         r.stats.played = 119_000;
         r.stats.lost = 12;

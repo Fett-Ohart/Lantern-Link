@@ -12,7 +12,7 @@ There are two tests:
 
 | Test | Who | Network | What it shows |
 | --- | --- | --- | --- |
-| 1 | A friend on **Windows**, somewhere else | Over the internet, through Tailscale | The Windows test app, pairing, sound arriving over a real, uneven connection |
+| 1 | A friend on **Windows**, somewhere else | Over the internet, straight to the owner's home | The Windows test app, pairing, sound arriving over a real, uneven connection |
 | 2 | The project owner, **two Linux PCs** at home | Home network | Pairing and sound at home, where the delay should be much lower |
 
 Over the internet the delay is always higher than at home (usually 30 to 150
@@ -27,51 +27,35 @@ with Lantern Link.
   (`Read me first - Lantern Link test.txt`). Send both, for example in a
   cloud folder or a chat app; some email services block .exe files.
 - For test 2: `lantern-link-tester` (the Linux version).
-- For test 1 only: Tailscale on both PCs (free for personal use). Tailscale
-  makes a private network between the two PCs, so no router settings or
-  port forwarding are needed. It also scrambles everything that goes between
-  them.
 
-A note on safety: the pairing code in this test build is a stand-in, not a
-real lock yet (real keys come later, see `LINK.md`). That's why the test only
-ever sends test sounds, and why test 1 goes through Tailscale, which does
-lock the connection.
+How test 1 reaches the owner's PC: while **Let the test app connect** is
+on, Lantern Audio asks the home router (with its automatic setting, called
+UPnP) to let the test app in on one port, UDP 47800, to this one PC. The
+way in closes when the switch is turned off, and by itself within an hour
+if Lantern Audio stops suddenly. Nothing else on the PC is opened, and
+nothing goes through anyone else's service. If the router can't do this,
+the Link page shows how to set it up by hand in the router's settings
+(forward UDP port 47800 to the PC), and how to undo it afterwards.
+
+Some internet providers share one internet address between several homes
+(called carrier-grade NAT), or there's a second router in front of the home
+one. Then no PC from outside can reach the owner's PC, and the Link page
+says so. Test 2 still works.
+
+A note on safety and privacy:
+
+- The friend sees the owner's home internet address, and the owner sees
+  the friend's. That's the same address every website they visit sees.
+- While the switch is on, anyone on the internet could send packets to port
+  47800. Lantern Audio only answers Lantern Link messages, limits how many
+  PCs it keeps track of, and only sends sound to a PC that was paired with
+  the code typed by the owner. The Link page always shows where a pairing
+  request came from: only type the code if it's the friend's.
+- The pairing code in this test build is a stand-in, not a real lock yet
+  (real keys come later, see `LINK.md`). That's why the test only ever sends
+  test sounds, and why the switch should only be on during the test.
 
 ## Test 1: a Windows PC somewhere else
-
-### Once, before the test
-
-**The owner (Linux PC):**
-
-1. Install Tailscale from tailscale.com/download (pick Linux) and sign in.
-   Some systems, like SteamOS or Bazzite, install it differently.
-2. Open the Tailscale admin page (login.tailscale.com/admin/machines) in a
-   browser. Next to your PC, press the **...** button, then **Share**.
-3. Choose **Copy invite link** (or share by email) and send the link to the
-   friend. Treat the link like a password.
-
-**The friend (Windows PC):**
-
-1. Install Tailscale from tailscale.com/download (pick Windows) and sign in.
-2. Open the invite link and accept it.
-
-The friend doesn't need to find or type any address: the test app asks
-Tailscale on the friend's PC for its list of PCs and tries each one until
-Lantern Audio answers. That list is never shown, saved or put in the report.
-
-Sharing works one way: the friend's PC can reach the owner's PC, not the
-other way round. That's why the friend's test app starts the connection.
-
-Privacy and safety with sharing:
-
-- Each of you sees the name and email on the other's Tailscale account.
-- The owner's PC can't reach the friend's PC through the share.
-- The friend's PC can reach **anything** on the owner's PC that listens on
-  the network, not just Lantern Link, unless the owner limits it in
-  Tailscale's access rules (allowing only port 47800 for shared users).
-  That's an optional step; at the least, share only for the test and stop
-  sharing right after.
-- Don't tick **Reusable link** for the invite.
 
 ### Running the test
 
@@ -80,7 +64,17 @@ Privacy and safety with sharing:
 1. Start Lantern Audio (demo mode) and open the **Link** page (the chain
    icon).
 2. Scroll down to **Test with a PC somewhere else** and turn on **Let the
-   test app connect**. It shows "Waiting for the test app to connect".
+   test app connect**. After a few seconds it says whether the router let
+   the test app in, and shows the address to send. Press **Copy the
+   address** and send it to the friend (in a chat app, for example).
+3. If it shows steps to set up the router by hand instead, follow them, or
+   ask someone who knows the router. Remove the setting again after the
+   test.
+4. If this PC has a firewall turned on (Bazzite and Fedora do, SteamOS
+   doesn't), it may block the test sound coming in. Allowing incoming UDP
+   port 47800 for the test fixes that (in KDE: System Settings, then
+   Firewall, if it's there). Only change this if you're sure, and undo it
+   after the test.
 
 **The friend:**
 
@@ -92,10 +86,11 @@ Privacy and safety with sharing:
    turn the antivirus off.
 3. If Windows Firewall asks about the app, press **Allow access**. If you
    press Cancel, the test should still work.
-4. Wait. The app finds the owner's PC by itself. If Tailscale isn't
-   installed, connected or hasn't got the share yet, the window says what
-   to do and keeps checking. When it finds Lantern Audio, it shows a box
-   with a **six-digit code**. Read it to the owner.
+4. The app asks for the address. Type (or right-click to paste) the
+   address the owner sent, and press Enter. When it finds Lantern Audio, it
+   shows a box with a **six-digit code**. Read it to the owner. If it keeps
+   saying there's no answer, check the address; it can be typed again at
+   any time.
 
 A stray click in the black window doesn't pause the test (Windows' "select
 text" mode is turned off in it).
@@ -103,8 +98,9 @@ text" mode is turned off in it).
 **The owner:**
 
 1. Lantern Audio shows that the test app wants to pair, with the address it
-   came from. If that's the friend's PC (a 100. address on Tailscale), type
-   the code and press **Pair**.
+   came from. If that's the friend's PC (the friend can check their own
+   address by searching "what is my IP" in a web browser), type the code and
+   press **Pair**.
 2. Pick a sound and turn on **Send the test sound**. A good order:
    - **Test tones** for a minute.
    - **Left, then right**: a beep in the left speaker, then a lower beep in
@@ -134,13 +130,11 @@ text" mode is turned off in it).
    names, only the test results. It's also saved every 30 seconds during
    the test, so closing the window early still leaves a report.
 
-**Afterwards:** the owner can stop sharing on the Tailscale admin page
-(**Share**, then **Revoke**). The friend can delete the test app and remove
-Tailscale if they like.
+**Afterwards:** the owner turns off **Let the test app connect**, which
+closes the way in on the router. If the router was set up by hand, remove
+that setting too. The friend can delete the test app.
 
 ## Test 2: two Linux PCs at home
-
-No Tailscale needed.
 
 1. **PC 1:** start Lantern Audio, open the Link page and turn on **Let the
    test app connect**. Note the home network address it shows (it starts
@@ -149,8 +143,7 @@ No Tailscale needed.
    **Properties**, then **Permissions**, and tick **Is executable**.
 3. In that folder, right-click an empty spot and choose **Open Terminal
    Here**. Type `./lantern-link-tester` and press Enter.
-4. Type PC 1's address and press Enter (if both PCs are on Tailscale, it
-   may find PC 1 by itself first). Then do the same steps as test 1: read
+4. Type PC 1's home network address and press Enter. Then do the same steps as test 1: read
    the code, type it on PC 1, pick a sound, send, end with Enter.
 5. The report is saved on PC 2's Desktop (or next to the test app if there's
    no Desktop folder).
@@ -162,10 +155,11 @@ silent.
 ## If something goes wrong
 
 - **The test app keeps saying it's looking for Lantern Audio:** check that
-  **Let the test app connect** is on, that Tailscale shows as connected on
-  both PCs, and that the address is right. A firewall on the Linux PC may
-  also be blocking the test sound coming in (Lantern Link uses UDP port
-  47800). Don't change firewall settings without being sure; ask first.
+  **Let the test app connect** is on, that the Link page says the router
+  let the test app in, and that the address is right. A firewall on the
+  Linux PC may also be blocking the test sound coming in (Lantern Link uses
+  UDP port 47800). Don't change firewall settings without being sure; ask
+  first.
 - **"Port 47800 is already in use":** another copy of Lantern Audio is
   running. Close it and turn the switch on again.
 - **The code was wrong:** just type it again. After 3 wrong tries, or if it

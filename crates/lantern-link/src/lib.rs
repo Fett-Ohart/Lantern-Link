@@ -9,5 +9,5 @@ pub mod link_api;
 pub mod link_udp;
 pub mod net;
 pub mod report;
-pub mod tailscale;
+pub mod upnp;
 pub mod test_sound;
