@@ -3,27 +3,28 @@
 #
 # How a release goes:
 #   1. Set the version in crates/lantern-link-windows/Cargo.toml and write
-#      the notes in docs/release-notes/<tag>.md (first line "# Title", the
-#      rest is the description). Without that file, GitHub writes plain
+#      the notes in docs/release-notes/windows-v<version>.md, or
+#      windows-v<version>-early.md and the like (first line "# Title", the
+#      rest is the description). The file's name is the release's tag.
+#      Without a file, the tag is windows-v<version> and GitHub writes plain
 #      notes itself.
-#   2. Push a tag named windows-v<version> on this branch, for example
-#      windows-v0.2.0-early. A tag with a dash after the version
-#      (windows-v0.2.0-early) becomes a pre-release.
+#   2. Push that commit to the branch "windows-release".
 #   3. This workflow runs the tests, builds the .exe (and a .zip of it),
 #      adds SHA256SUMS and makes a draft release with all of it attached.
+#      A dash after the version (windows-v0.2.0-early) makes a pre-release.
 #   4. The project owner opens the draft on the Releases page and presses
-#      Publish. Nothing is public until then.
+#      Publish. Nothing is public until then, and the tag is made then.
 #
 # The .exe isn't signed yet, so Windows shows a warning before it runs.
 #
-# "Run workflow" on the Actions page (or a push to windows-release-setup)
-# only builds and checks; it never makes a release.
+# "Run workflow" on the Actions page only builds and checks. A push to
+# windows-release-setup also makes a test draft and deletes it at once, to
+# check that releases can be made.
 name: Release (Windows)
 
 on:
   push:
-    tags: ["windows-v*"]
-    branches: ["windows-release-setup"]
+    branches: ["windows-release", "windows-release-setup"]
   workflow_dispatch:
 
 permissions:
@@ -45,19 +46,24 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check the tag matches the version
+      - name: Pick the release's tag and notes
         id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/lantern-link-windows/Cargo.toml | head -n 1)
-          name=$version
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            tag=$GITHUB_REF_NAME
-            case "$tag" in
-              "windows-v$version"|"windows-v$version"-*) name=${tag#windows-v} ;;
-              *) echo "::error::Tag $tag doesn't match the version $version in crates/lantern-link-windows/Cargo.toml"; exit 1 ;;
-            esac
+          [ -n "$version" ] || { echo "::error::No version in crates/lantern-link-windows/Cargo.toml"; exit 1; }
+          set -- $(ls docs/release-notes/"windows-v$version".md docs/release-notes/"windows-v$version"-*.md 2>/dev/null || true)
+          if [ $# -gt 1 ]; then echo "::error::More than one notes file for $version: $*"; exit 1; fi
+          notes=${1:-}
+          if [ -n "$notes" ]; then tag=$(basename "$notes" .md); else tag=windows-v$version; fi
+          if [ "$GITHUB_REF_NAME" = windows-release ] && gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::A release $tag already exists. Raise the version in crates/lantern-link-windows/Cargo.toml first."; exit 1
           fi
-          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "name=${tag#windows-v}" >> "$GITHUB_OUTPUT"
+          echo "notes=$notes" >> "$GITHUB_OUTPUT"
+          echo "::notice::This build is for $tag${notes:+ with notes from $notes}"
 
       - name: Install build tools
         run: |
@@ -93,18 +99,21 @@ jobs:
           cat SHA256SUMS
 
       - name: Make the draft release
-        if: github.ref_type == 'tag'
+        if: github.ref_name == 'windows-release' || github.ref_name == 'windows-release-setup'
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
           NAME: ${{ steps.version.outputs.name }}
+          NOTES: ${{ steps.version.outputs.notes }}
         run: |
-          tag=$GITHUB_REF_NAME
-          notes=docs/release-notes/$tag.md
-          set -- --draft --verify-tag --latest=false
+          tag=$TAG
+          # A push to windows-release-setup only tests that a draft can be made.
+          [ "$GITHUB_REF_NAME" = windows-release ] || tag=test-draft-$GITHUB_RUN_ID
+          set -- --draft --target "$GITHUB_SHA" --latest=false
           case "$NAME" in *-*) set -- "$@" --prerelease ;; esac
-          if [ -f "$notes" ]; then
-            title=$(head -n 1 "$notes" | sed 's/^# *//')
-            tail -n +2 "$notes" > "$RUNNER_TEMP/notes.md"
+          if [ -n "$NOTES" ]; then
+            title=$(head -n 1 "$NOTES" | sed 's/^# *//')
+            tail -n +2 "$NOTES" > "$RUNNER_TEMP/notes.md"
             sum=$(grep '\.exe$' "$RUNNER_TEMP/out/SHA256SUMS" | cut -d' ' -f1)
             printf '\nSHA-256 of the .exe: `%s`\n' "$sum" >> "$RUNNER_TEMP/notes.md"
             set -- "$@" --title "$title" --notes-file "$RUNNER_TEMP/notes.md"
@@ -115,4 +124,11 @@ jobs:
             "$RUNNER_TEMP"/out/Lantern-Link-for-Windows-*.exe \
             "$RUNNER_TEMP"/out/Lantern-Link-for-Windows-*.zip \
             "$RUNNER_TEMP"/out/SHA256SUMS
-          echo "::notice::Draft release for $tag is ready. Publish it on the Releases page."
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,assets \
+            --jq '"draft=\(.isDraft) files=\([.assets[].name]|join(","))"'
+          if [ "$GITHUB_REF_NAME" = windows-release ]; then
+            echo "::notice::Draft release $tag is ready. Publish it on the Releases page."
+          else
+            gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+            echo "::notice title=draft test::A test draft was made with all files and deleted again."
+          fi
