@@ -101,7 +101,7 @@ class Window_(unittest.TestCase):
     def test_three_wrong_codes_end_pairing(self):
         w = self.w
         w.page(1)
-        w.click("add:pair:f1")
+        w.call(w.link, "simIncoming", "Media PC"); wait(40)
         self.assertEqual(w.link.property("pairState"), "code")
         for i in range(3):
             self.assertFalse(w.call(w.link, "submitCode", "111111"))
@@ -110,10 +110,47 @@ class Window_(unittest.TestCase):
         # The right code no longer helps once it has stopped.
         self.assertFalse(w.call(w.link, "submitCode", "482917"))
 
-    def test_right_code_pairs_and_moves_the_pc_to_your_pcs(self):
+    def test_three_wrong_codes_typed_there_end_pairing_here(self):
         w = self.w
         w.page(1)
         w.click("add:pair:f1")
+        self.assertEqual(w.link.property("pairState"), "showing")
+        w.call(w.link, "simOtherTyped", False); wait(40)
+        self.assertEqual(w.link.property("pairState"), "showing", "one wrong try there doesn't end it")
+        w.call(w.link, "simOtherTyped", False)
+        w.call(w.link, "simOtherTyped", False)
+        self.assertEqual(w.link.property("pairState"), "failed")
+        self.assertEqual(w.link.property("shownCode"), "")
+
+    def test_pair_shows_a_code_to_type_on_the_other_pc(self):
+        # The way round the real Link works: the PC where Pair was pressed
+        # shows the code, and the person types it on the other PC.
+        w = self.w
+        w.page(1)
+        w.click("add:pair:f1"); wait(60)
+        self.assertEqual(w.link.property("pairState"), "showing")
+        self.assertTrue(w.find("add:showing").isVisible())
+        self.assertEqual(w.find("add:shown").property("text"), "482 917")
+        self.assertTrue(w.find("add:cancel").hasActiveFocus())
+        w.call(w.link, "simOtherTyped", True); wait(40)
+        self.assertEqual(w.link.property("pairState"), "done")
+        self.assertEqual(peer(w, "p3")["name"], "Living room PC")
+
+    def test_while_reaching_a_pc_no_code_shows_yet(self):
+        # A real backend may need a moment to reach a PC typed by address.
+        w = self.w
+        w.page(1)
+        w.find("add:address").setProperty("text", "192.168.0.42")
+        w.click("add:connect"); wait(40)
+        w.link.setProperty("shownCode", ""); wait(40)
+        self.assertFalse(w.find("add:shown").isVisible())
+        w.link.setProperty("shownCode", "482917"); wait(40)
+        self.assertTrue(w.find("add:shown").isVisible())
+
+    def test_right_code_pairs_and_moves_the_pc_to_your_pcs(self):
+        w = self.w
+        w.page(1)
+        w.call(w.link, "simIncoming", "Living room PC"); wait(40)
         w.find("code:input").setProperty("text", "482917")
         w.click("add:submit")
         self.assertEqual(w.link.property("pairState"), "done")
@@ -233,21 +270,22 @@ class Window_(unittest.TestCase):
         w.page(0)
         self.assertFalse(name.hasActiveFocus())
         w.page(1)
-        w.click("add:pair:f1")
+        w.call(w.link, "simIncoming", "Media PC"); wait(60)
         self.assertTrue(w.find("code:input").hasActiveFocus())
         w.page(0)
         self.assertFalse(w.find("code:input").hasActiveFocus())
 
-    def test_connect_from_another_home_goes_to_the_code(self):
+    def test_connect_from_another_home_shows_the_code(self):
         w = self.w
         w.page(2)
         w.call(w.link, "setAway", True)
         wait(40)
         w.find("away:theirs").setProperty("text", "198.51.100.7")
-        w.click("away:connect")
+        w.click("away:connect"); wait(60)
         self.assertEqual(w.win.property("page"), 1)
-        self.assertEqual(w.link.property("pairState"), "code")
-        self.assertTrue(w.find("code:input").hasActiveFocus())
+        self.assertEqual(w.link.property("pairState"), "showing")
+        self.assertTrue(w.find("add:shown").isVisible())
+        self.assertTrue(w.find("add:cancel").hasActiveFocus())
 
     def test_leaving_add_a_pc_clears_a_finished_pairing_and_errors(self):
         w = self.w
@@ -259,8 +297,7 @@ class Window_(unittest.TestCase):
         self.assertEqual(w.find("add:addresserror").property("text"), "")
         self.assertEqual(w.find("add:address").property("text"), "")
         w.click("add:pair:f1")
-        w.find("code:input").setProperty("text", "482917")
-        w.click("add:submit")
+        w.call(w.link, "simOtherTyped", True)
         w.page(0); w.page(1)
         self.assertEqual(w.link.property("pairState"), "idle")
 
@@ -327,7 +364,7 @@ class Window_(unittest.TestCase):
     def test_pasted_code_with_a_space(self):
         w = self.w
         w.page(1)
-        w.click("add:pair:f1")
+        w.call(w.link, "simIncoming", "Media PC"); wait(40)
         box = w.find("code:input")
         box.selectAll()
         box.insert(0, "482 917")
@@ -339,7 +376,7 @@ class Window_(unittest.TestCase):
     def test_a_short_code_keeps_the_digits_typed(self):
         w = self.w
         w.page(1)
-        w.click("add:pair:f1")
+        w.call(w.link, "simIncoming", "Media PC"); wait(40)
         w.find("code:input").setProperty("text", "4829")
         w.click("add:submit")
         self.assertEqual(w.find("code:input").property("text"), "4829")
@@ -360,7 +397,7 @@ class Window_(unittest.TestCase):
         w.click("welcome:start"); wait(40)
         self.assertFalse(start.hasActiveFocus())
         w.page(1)
-        w.click("add:pair:f1")
+        w.call(w.link, "simIncoming", "Media PC"); wait(40)
         for _ in range(3):
             w.find("code:input").setProperty("text", "111111")
             w.click("add:submit")
@@ -386,13 +423,15 @@ class Window_(unittest.TestCase):
         w.find("settings:report").forceActiveFocus(); wait(80)
         self.assertGreater(w.find("page:3").property("contentY"), 0)
 
-    def test_incoming_pairing_shows_the_code_to_type(self):
+    def test_incoming_pairing_asks_for_the_code_it_shows(self):
         w = self.w
         w.call(w.link, "simIncoming", "Media PC"); wait(40)
         self.assertEqual(w.win.property("page"), 1)
-        self.assertTrue(w.find("add:showing").isVisible())
-        self.assertEqual(w.find("add:shown").property("text"), "482 917")
-        w.call(w.link, "simOtherTyped", True); wait(40)
+        self.assertTrue(w.find("add:incoming").isVisible())
+        self.assertFalse(w.find("add:showing").isVisible())
+        self.assertTrue(w.find("code:input").hasActiveFocus())
+        w.type("code:input", "482917")
+        w.click("add:submit")
         self.assertEqual(w.link.property("pairState"), "done")
         w.call(w.link, "cancelPair")
         w.call(w.link, "simIncoming", "Media PC"); wait(40)
@@ -410,6 +449,22 @@ class Window_(unittest.TestCase):
         w.call(w.link, "setHome", True); wait(40)
         self.assertTrue(peer(w, "p1")["online"])
 
+    def test_link_problems_show_in_plain_words(self):
+        w = self.w
+        trouble, nosound = w.find("pcs:trouble"), w.find("pcs:nosound")
+        self.assertFalse(trouble.isVisible())
+        self.assertFalse(nosound.isVisible())
+        w.link.setProperty("trouble", "Link's network port is already in use.")
+        w.link.setProperty("soundWorks", False); wait(40)
+        self.assertTrue(trouble.isVisible())
+        self.assertEqual(trouble.property("text"), "Link's network port is already in use.")
+        self.assertTrue(nosound.isVisible())
+        self.assertIn("stay paired", nosound.property("text"))
+        w.link.setProperty("trouble", "")
+        w.link.setProperty("soundWorks", True); wait(40)
+        self.assertFalse(trouble.isVisible())
+        self.assertFalse(nosound.isVisible())
+
     def test_pc_in_another_home_is_always_locked(self):
         w = self.w
         w.call(w.link, "setLock", False)
@@ -419,8 +474,7 @@ class Window_(unittest.TestCase):
         self.assertTrue(w.find("away:connect").isVisible())    # works whatever the router did
         w.find("away:theirs").setProperty("text", "198.51.100.7")
         w.click("away:connect")
-        w.find("code:input").setProperty("text", "482917")
-        w.click("add:submit")
+        w.call(w.link, "simOtherTyped", True)
         w.click("add:next")
         lock = w.find("peer:p3:lock").property("text")
         self.assertTrue(lock.startswith("Locked"), lock)
@@ -473,7 +527,7 @@ class Window_(unittest.TestCase):
         w.call(w.link, "setAway", True); wait(40)
         w.find("away:theirs").setProperty("text", "198.51.100.7")
         w.click("away:connect")
-        self.assertEqual(w.link.property("pairState"), "code")
+        self.assertEqual(w.link.property("pairState"), "showing")
         w.call(w.link, "setAway", False); wait(40)
         self.assertEqual(w.link.property("pairState"), "failed")
         self.assertIn("another home", w.link.property("pairError"))
@@ -539,7 +593,7 @@ class Window_(unittest.TestCase):
     def test_focus_lands_somewhere_useful_after_each_step(self):
         w = self.w
         w.page(1)
-        w.click("add:pair:f1")
+        w.call(w.link, "simIncoming", "Media PC"); wait(40)
         for _ in range(3):
             w.find("code:input").setProperty("text", "111111")
             w.click("add:submit")
@@ -548,8 +602,7 @@ class Window_(unittest.TestCase):
         w.click("add:next"); wait(60)
         self.assertTrue(w.find("add:pair:f1").hasActiveFocus())
         w.click("add:pair:f1")
-        w.find("code:input").setProperty("text", "482917")
-        w.click("add:submit"); wait(60)
+        w.call(w.link, "simOtherTyped", True); wait(60)
         self.assertTrue(w.find("add:next").hasActiveFocus())
         w.call(w.link, "cancelPair"); wait(40)
         w.page(0)
@@ -600,6 +653,19 @@ class Window_(unittest.TestCase):
         w.call(w.win, "showFromTray"); wait(80)
         self.assertEqual(w.win.visibility(), V.Windowed)
 
+    def test_a_request_to_pair_doesnt_save_a_half_typed_name(self):
+        w = self.w
+        w.page(3)
+        box = w.find("settings:name")
+        box.forceActiveFocus(); wait(40)
+        w.type("settings:name", "Half typ")
+        w.call(w.link, "simIncoming", "Stream PC"); wait(200)
+        self.assertEqual(w.win.property("page"), 1)
+        self.assertEqual(w.link.property("name"), "Desk PC", "not saved")
+        w.click("add:notnow")
+        w.page(3); wait(40)
+        self.assertEqual(box.property("text"), "Half typ", "still there to finish")
+
     def test_untouched_name_box_takes_a_rename_from_elsewhere(self):
         w = self.w
         w.page(3)
@@ -644,8 +710,7 @@ class Window_(unittest.TestCase):
         w.click("add:notnow"); wait(60)
         self.assertTrue(w.find("add:pair:f1").hasActiveFocus())
         w.click("add:pair:f1")
-        w.find("code:input").setProperty("text", "482917")
-        w.click("add:submit"); wait(60)
+        w.call(w.link, "simOtherTyped", True); wait(60)
         w.click("add:next"); wait(80)
         self.assertEqual(w.win.property("page"), 0)
         self.assertTrue(w.find("nav:0").hasActiveFocus())
@@ -660,7 +725,7 @@ class Window_(unittest.TestCase):
     def test_pasted_code_with_spaces_keeps_all_six_digits(self):
         w = self.w
         w.page(1)
-        w.click("add:pair:f1")
+        w.call(w.link, "simIncoming", "Media PC"); wait(40)
         box = w.type("code:input", " 482 917")
         self.assertEqual(box.property("text"), "482917")
         self.assertGreaterEqual(box.property("maximumLength"), len(" 482 917 "))
@@ -722,11 +787,11 @@ class Window_(unittest.TestCase):
         self.assertEqual(w.link.property("name"), "Stream PC")
         self.assertTrue(w.find("nav:0").hasActiveFocus())
 
-    def test_incoming_request_focuses_not_now(self):
+    def test_incoming_request_focuses_the_code(self):
         w = self.w
         w.page(1)
         w.call(w.link, "simIncoming", "Media PC"); wait(80)
-        self.assertTrue(w.find("add:notnow").hasActiveFocus())
+        self.assertTrue(w.find("code:input").hasActiveFocus())
 
     def test_copy_says_copied_and_keyboard_bubble_closes_on_tab_away(self):
         from PySide6.QtCore import Qt
@@ -791,7 +856,7 @@ class Window_(unittest.TestCase):
     def test_enter_on_an_empty_code_does_nothing(self):
         w = self.w
         w.page(1)
-        w.click("add:pair:f1")
+        w.call(w.link, "simIncoming", "Media PC"); wait(40)
         w.click("add:submit")
         self.assertEqual(w.link.property("pairError"), "")
 

@@ -1,0 +1,1082 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lantern Link contributors
+//! Two working Lantern Links on this PC, talking over the loopback with the
+//! real lock and pretend sound: finding, pairing both ways round, wrong
+//! codes, running out of time, sound arriving, pausing, removing, home
+//! linking off, settings and the report.
+use super::*;
+use crate::sound::Device;
+use std::path::Path;
+use std::sync::atomic::AtomicUsize;
+use std::time::Instant;
+
+/// What one pretend PC has played, and how many blocks it was asked for.
+#[derive(Default)]
+struct Heard {
+    played: AtomicUsize,
+    loudest: Mutex<i16>,
+    opened_in: Mutex<Vec<InKind>>,
+    opened_out: Mutex<Vec<(String, String)>>,
+}
+
+/// A pretend device: a loud square wave, one 5 ms block every 5 ms.
+struct FakeIn {
+    t: u64,
+    since: Instant,
+}
+impl SoundIn for FakeIn {
+    fn take_block(&mut self) -> Option<Vec<i16>> {
+        if self.since.elapsed().as_micros() < u128::from(self.t) * u128::from(BLOCK_US) {
+            return None;
+        }
+        self.t += 1;
+        let v = if self.t.is_multiple_of(2) {
+            8000
+        } else {
+            -8000
+        };
+        Some(vec![v; BLOCK_SAMPLES])
+    }
+}
+
+struct FakeOut(Arc<Heard>);
+impl SoundOut for FakeOut {
+    fn push(&mut self, samples: &[i16]) {
+        self.0.played.fetch_add(samples.len(), Ordering::Relaxed);
+        let peak = samples
+            .iter()
+            .map(|s| s.saturating_abs())
+            .max()
+            .unwrap_or(0);
+        let mut l = self.0.loudest.lock().unwrap();
+        *l = (*l).max(peak);
+    }
+}
+
+fn pretend_sound(heard: Arc<Heard>) -> SoundSystem {
+    let (h_in, h_out) = (heard.clone(), heard);
+    SoundSystem {
+        open_in: Box::new(move |k| {
+            h_in.opened_in.lock().unwrap().push(k.clone());
+            Some(Box::new(FakeIn {
+                t: 0,
+                since: Instant::now(),
+            }) as Box<dyn SoundIn>)
+        }),
+        open_out: Box::new(move |name, label| {
+            h_out
+                .opened_out
+                .lock()
+                .unwrap()
+                .push((name.into(), label.into()));
+            Some(Box::new(FakeOut(h_out.clone())) as Box<dyn SoundOut>)
+        }),
+        list: Box::new(|| {
+            Some(Devices {
+                mics: vec![
+                    Device {
+                        name: "usb_mic".into(),
+                        label: "USB microphone".into(),
+                    },
+                    Device {
+                        name: "headset".into(),
+                        label: "Headset microphone".into(),
+                    },
+                ],
+                lantern: false,
+                handles_sound: true,
+            })
+        }),
+        works: true,
+    }
+}
+
+fn folder(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("lantern-link-engine-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn engine_in(dir: &Path, heard: Arc<Heard>) -> Engine {
+    engine_with(dir, heard, RouterLook::Off, 0)
+}
+
+fn engine_with(dir: &Path, heard: Arc<Heard>, router: RouterLook, router_port: u16) -> Engine {
+    let key = dir.join("link-key");
+    Engine::start(Options {
+        bind: "127.0.0.1:0".into(),
+        find_at: Vec::new(),
+        dir: Some(dir.to_path_buf()),
+        make_lock: Box::new(move || {
+            lantern_lock::key_file::load_or_make(&key)
+                .map(|l| Box::new(l) as Box<dyn Lock>)
+                .map_err(|e| e.to_string())
+        }),
+        sound: pretend_sound(heard),
+        router,
+        router_port,
+        plat: "linux",
+    })
+}
+
+/// A pretend PC, named, with the welcome page done.
+struct Pc {
+    e: Engine,
+    heard: Arc<Heard>,
+    dir: PathBuf,
+}
+
+fn pc(tag: &str, name: &str) -> Pc {
+    let dir = folder(tag);
+    let heard = Arc::new(Heard::default());
+    let e = engine_in(&dir, heard.clone());
+    assert_eq!(e.call("rename", &[json!(name)]), json!(name));
+    assert_eq!(
+        e.call("set", &[json!("firstRun"), json!(false)]),
+        json!(true)
+    );
+    Pc { e, heard, dir }
+}
+
+fn wait_for(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
+    let until = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < until {
+        if ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("timed out waiting for {what}");
+}
+
+fn addr(p: &Pc) -> SocketAddr {
+    let mut a = None;
+    wait_for("Link to start", 5, || {
+        a = p.e.my_addr();
+        a.is_some()
+    });
+    a.unwrap()
+}
+
+/// Two PCs that can find each other at home.
+fn two(tag: &str) -> (Pc, Pc) {
+    let a = pc(&format!("{tag}-a"), "Desk PC");
+    let b = pc(&format!("{tag}-b"), "Stream PC");
+    let (aa, ba) = (addr(&a), addr(&b));
+    a.e.set_find_at(vec![ba]);
+    b.e.set_find_at(vec![aa]);
+    (a, b)
+}
+
+fn snap(p: &Pc) -> Value {
+    p.e.snapshot()
+}
+
+fn found_id(p: &Pc, name: &str) -> String {
+    let mut id = String::new();
+    wait_for(&format!("{name} to be found"), 10, || {
+        let s = snap(p);
+        if let Some(f) = s["found"]
+            .as_array()
+            .and_then(|f| f.iter().find(|f| f["name"] == name))
+        {
+            id = f["id"].as_str().unwrap().to_string();
+            true
+        } else {
+            false
+        }
+    });
+    id
+}
+
+fn state(p: &Pc) -> String {
+    snap(p)["pairState"].as_str().unwrap().to_string()
+}
+
+/// Pair a with b: a presses Pair and shows the code, b types it.
+fn pair(a: &Pc, b: &Pc) -> String {
+    let id = found_id(a, "Stream PC");
+    assert_eq!(a.e.call("startPair", &[json!(id)]), json!(true));
+    let s = snap(a);
+    assert_eq!(s["pairState"], "showing");
+    assert_eq!(s["pairWith"], "Stream PC");
+    let code = s["shownCode"].as_str().unwrap().to_string();
+    assert!(
+        code.len() == 6 && code.bytes().all(|c| c.is_ascii_digit()),
+        "a six-digit code: {code}"
+    );
+    wait_for("the other PC to ask for the code", 10, || {
+        state(b) == "code"
+    });
+    assert_eq!(
+        snap(b)["pairWith"],
+        "Desk PC",
+        "the typing PC is told who asked"
+    );
+    assert_eq!(
+        snap(b)["shownCode"],
+        "",
+        "the typing PC never sees the code"
+    );
+    assert_eq!(b.e.call("submitCode", &[json!(code)]), json!(true));
+    wait_for("both PCs to be paired", 10, || {
+        state(a) == "done" && state(b) == "done"
+    });
+    id
+}
+
+#[test]
+fn pairing_with_a_pc_at_home_and_sound_both_ways() {
+    let (a, b) = two("pair");
+    pair(&a, &b);
+    let (sa, sb) = (snap(&a), snap(&b));
+    assert_eq!(sa["peers"].as_array().unwrap().len(), 1);
+    assert_eq!(sa["peers"][0]["name"], "Stream PC");
+    assert_eq!(sb["peers"][0]["name"], "Desk PC");
+    assert_eq!(sa["peers"][0]["mode"], "both", "new PCs send and receive");
+    assert_eq!(
+        sa["found"].as_array().unwrap().len(),
+        0,
+        "a paired PC isn't listed as found"
+    );
+    wait_for("both to be online", 10, || {
+        snap(&a)["peers"][0]["online"] == true && snap(&b)["peers"][0]["online"] == true
+    });
+    // Sound arrives on both PCs, and their meters move.
+    wait_for("sound both ways", 15, || {
+        a.heard.played.load(Ordering::Relaxed) > 48_000
+            && b.heard.played.load(Ordering::Relaxed) > 48_000
+    });
+    assert!(
+        *a.heard.loudest.lock().unwrap() >= 7000,
+        "the sound arrives as it was sent"
+    );
+    let id = sa["peers"][0]["id"].as_str().unwrap().to_string();
+    wait_for("a meter to move", 5, || {
+        a.e.levels()[&id][0].as_f64().unwrap_or(0.0) > 0.5
+    });
+    // Received sound has its own device, named after the PC it comes from.
+    assert!(
+        a.heard
+            .opened_out
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(n, l)| n.starts_with("lantern_link.") && l == "Lantern Link: from Stream PC")
+    );
+    assert!(
+        a.heard.opened_in.lock().unwrap().contains(&InKind::All),
+        "everything you hear is sent by default"
+    );
+    // Both remember the pairing.
+    assert!(
+        std::fs::read_to_string(a.dir.join("pcs.json"))
+            .unwrap()
+            .contains("Stream PC")
+    );
+    assert!(
+        std::fs::read_to_string(b.dir.join("pcs.json"))
+            .unwrap()
+            .contains("Desk PC")
+    );
+}
+
+#[test]
+fn a_wrong_code_counts_down_and_three_stop_the_pairing() {
+    let (a, b) = two("wrong");
+    let id = found_id(&a, "Stream PC");
+    assert_eq!(a.e.call("startPair", &[json!(id)]), json!(true));
+    let code = snap(&a)["shownCode"].as_str().unwrap().to_string();
+    let wrong = if code == "111111" { "222222" } else { "111111" };
+    wait_for("the code page", 10, || state(&b) == "code");
+    assert_eq!(b.e.call("submitCode", &[json!("12")]), json!(false));
+    assert_eq!(snap(&b)["pairError"], "The code has six digits.");
+    for left in [2, 1] {
+        b.e.call("submitCode", &[json!(wrong)]);
+        wait_for("the wrong code to be noticed", 10, || {
+            snap(&b)["triesLeft"] == left
+        });
+        assert!(
+            snap(&b)["pairError"]
+                .as_str()
+                .unwrap()
+                .starts_with("That code didn't match.")
+        );
+        assert_eq!(state(&b), "code");
+    }
+    b.e.call("submitCode", &[json!(wrong)]);
+    wait_for("the pairing to stop", 10, || {
+        state(&b) == "failed" && state(&a) == "failed"
+    });
+    assert!(
+        snap(&a)["pairError"]
+            .as_str()
+            .unwrap()
+            .contains("three times"),
+        "{}",
+        snap(&a)["pairError"]
+    );
+    assert_eq!(
+        snap(&a)["shownCode"],
+        "",
+        "a stopped code isn't shown any more"
+    );
+    assert_eq!(snap(&a)["peers"].as_array().unwrap().len(), 0);
+    // A fresh code works.
+    assert_eq!(a.e.call("cancelPair", &[]), json!(true));
+    b.e.call("cancelPair", &[]);
+    pair(&a, &b);
+}
+
+#[test]
+fn a_code_runs_out_after_five_minutes() {
+    let (a, b) = two("timeout");
+    let id = found_id(&a, "Stream PC");
+    a.e.call("startPair", &[json!(id)]);
+    wait_for("the code page", 10, || state(&b) == "code");
+    assert!(snap(&a)["secondsLeft"].as_u64().unwrap() > 290);
+    a.e.skip(301_000_000);
+    b.e.skip(301_000_000);
+    wait_for("time to run out", 5, || {
+        state(&a) == "failed" && state(&b) == "failed"
+    });
+    assert!(
+        snap(&a)["pairError"]
+            .as_str()
+            .unwrap()
+            .starts_with("The code ran out after 5 minutes.")
+    );
+}
+
+#[test]
+fn only_one_pairing_at_a_time_and_cancel_tells_nobody_a_code() {
+    let (a, b) = two("busy");
+    let id = found_id(&a, "Stream PC");
+    assert_eq!(a.e.call("startPair", &[json!(id)]), json!(true));
+    assert_eq!(
+        a.e.call("startPair", &[json!(id)]),
+        json!(false),
+        "already pairing"
+    );
+    assert_eq!(
+        a.e.call("connectTo", &[json!("192.168.1.20"), json!(false)]),
+        json!("Another pairing is under way. Finish or stop it first.")
+    );
+    wait_for("the code page", 10, || state(&b) == "code");
+    b.e.call("cancelPair", &[]);
+    assert_eq!(state(&b), "idle");
+    a.e.call("cancelPair", &[]);
+    assert_eq!(state(&a), "idle");
+    assert_eq!(snap(&a)["shownCode"], "");
+}
+
+#[test]
+fn pairing_by_typed_address() {
+    let (a, b) = two("address");
+    // No finding: only the address.
+    a.e.set_find_at(vec![]);
+    b.e.set_find_at(vec![]);
+    let to = addr(&b).to_string();
+    assert_eq!(a.e.call("connectTo", &[json!(to), json!(false)]), json!(""));
+    assert_eq!(state(&a), "showing");
+    assert_eq!(
+        snap(&a)["shownCode"],
+        "",
+        "no code until the other PC answers"
+    );
+    wait_for("the other PC to answer", 10, || {
+        !snap(&a)["shownCode"].as_str().unwrap().is_empty()
+    });
+    let code = snap(&a)["shownCode"].as_str().unwrap().to_string();
+    assert_eq!(snap(&a)["pairWith"], "Stream PC");
+    wait_for("the code page", 10, || state(&b) == "code");
+    b.e.call("submitCode", &[json!(code)]);
+    wait_for("paired", 10, || state(&a) == "done" && state(&b) == "done");
+    // Pairing again with the same PC is refused plainly.
+    a.e.call("cancelPair", &[]);
+    assert_eq!(a.e.call("connectTo", &[json!(to), json!(false)]), json!(""));
+    wait_for("the refusal", 10, || state(&a) == "failed");
+    assert!(
+        snap(&a)["pairError"]
+            .as_str()
+            .unwrap()
+            .contains("already paired")
+    );
+}
+
+#[test]
+fn nobody_at_the_address_gives_up_after_twenty_seconds() {
+    let a = pc("nobody", "Desk PC");
+    addr(&a);
+    // A port nobody listens on.
+    let free = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    assert_eq!(
+        a.e.call("connectTo", &[json!(free.to_string()), json!(false)]),
+        json!("")
+    );
+    a.e.skip(21_000_000);
+    wait_for("giving up", 5, || state(&a) == "failed");
+    assert!(
+        snap(&a)["pairError"]
+            .as_str()
+            .unwrap()
+            .starts_with("Lantern Link couldn't reach that PC.")
+    );
+}
+
+#[test]
+fn typed_addresses_are_checked() {
+    let a = pc("typed", "Desk PC");
+    addr(&a);
+    assert_eq!(check_address(""), "Type the other PC's address first.");
+    assert_eq!(
+        check_address("192.168.1.300"),
+        "That address has a number bigger than 255. Check it for a typo."
+    );
+    assert_eq!(
+        check_address("192.168.1"),
+        "That address needs four numbers with dots between them."
+    );
+    assert_eq!(
+        check_address("not an address!"),
+        "That doesn't look like an address. Check it for a typo."
+    );
+    assert_eq!(check_address(" 192.168.1.20 "), "");
+    assert_eq!(check_address("media-pc.local"), "");
+    assert_eq!(check_address("81.2.69.160:47800"), "");
+    assert_eq!(
+        check_address("81.2.69.160:0"),
+        "The number after the colon has to be between 1 and 65535."
+    );
+    assert_eq!(
+        check_address("81.2.69.160:99999"),
+        "The number after the colon has to be between 1 and 65535."
+    );
+    assert_eq!(
+        check_address(":47800"),
+        "That doesn't look like an address. Check it for a typo."
+    );
+    // A PC in another home needs that switch on, and an internet address.
+    assert_eq!(
+        a.e.call("connectTo", &[json!("81.2.69.160"), json!(true)]),
+        json!("Turn on \"Link with a PC in another home\" first.")
+    );
+    a.e.call("setAway", &[json!(true)]);
+    assert_eq!(
+        a.e.call("connectTo", &[json!("192.168.1.20"), json!(true)]),
+        json!("That's an address at home. Use Add a PC for PCs at home.")
+    );
+    a.e.call("setHome", &[json!(false)]);
+    assert_eq!(
+        a.e.call("connectTo", &[json!("192.168.1.20"), json!(false)]),
+        json!("Linking with your PCs at home is off.")
+    );
+}
+
+#[test]
+fn settings_paused_mode_and_source_are_kept() {
+    let (a, b) = two("settings");
+    pair(&a, &b);
+    let id = snap(&a)["peers"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        a.e.call("setMode", &[json!(id), json!("send")]),
+        json!(true)
+    );
+    assert_eq!(
+        a.e.call("setMode", &[json!(id), json!("loud")]),
+        json!(false)
+    );
+    assert_eq!(
+        a.e.call("setSource", &[json!(id), json!("mic")]),
+        json!(true)
+    );
+    assert_eq!(a.e.call("setMic", &[json!(id), json!(1)]), json!(true));
+    assert_eq!(a.e.call("setMic", &[json!(id), json!(9)]), json!(false));
+    assert_eq!(
+        a.e.call("setSource", &[json!(id), json!("lantern")]),
+        json!(false),
+        "no Lantern Audio running"
+    );
+    assert_eq!(a.e.call("setMix", &[json!(id), json!("chat")]), json!(true));
+    assert_eq!(
+        a.e.call("setOutput", &[json!(id), json!(0)]),
+        json!(false),
+        "Linux has no outputs to pick"
+    );
+    assert_eq!(
+        a.e.call("setPaused", &[json!(id), json!(true)]),
+        json!(true)
+    );
+    assert_eq!(
+        a.e.call("setMode", &[json!("00"), json!("send")]),
+        json!(false),
+        "unknown PC"
+    );
+    let p = &snap(&a)["peers"][0];
+    assert_eq!(
+        (
+            p["mode"].as_str(),
+            p["source"].as_str(),
+            p["mic"].as_u64(),
+            p["mix"].as_str(),
+            p["paused"].as_bool()
+        ),
+        (Some("send"), Some("mic"), Some(1), Some("chat"), Some(true))
+    );
+    // The microphone picked is the one opened, once unpaused.
+    a.e.call("setPaused", &[json!(id), json!(false)]);
+    wait_for("the microphone to open", 10, || {
+        a.heard
+            .opened_in
+            .lock()
+            .unwrap()
+            .contains(&InKind::Mic("headset".into()))
+    });
+    // Window settings.
+    for (k, v) in [
+        ("style", json!("ember")),
+        ("startAtLogin", json!(false)),
+        ("closeToTray", json!(false)),
+        ("minimizeToTray", json!(false)),
+        ("ownTitleBar", json!(false)),
+    ] {
+        assert_eq!(a.e.call("set", &[json!(k), v.clone()]), json!(true), "{k}");
+        assert_eq!(snap(&a)[k], v, "{k}");
+    }
+    assert_eq!(
+        a.e.call("set", &[json!("style"), json!("neon")]),
+        json!(false)
+    );
+    assert_eq!(
+        a.e.call("set", &[json!("firstRun"), json!(true)]),
+        json!(true)
+    );
+    assert_eq!(
+        snap(&a)["firstRun"],
+        false,
+        "the welcome page only ever finishes"
+    );
+    // All of it comes back after a restart.
+    let dir = a.dir.clone();
+    drop(a);
+    let again = engine_in(&dir, Arc::new(Heard::default()));
+    let s = again.snapshot();
+    assert_eq!(s["style"], "ember");
+    assert_eq!(s["name"], "Desk PC");
+    assert_eq!(s["firstRun"], false);
+    assert_eq!(s["peers"][0]["mode"], "send");
+    assert_eq!(s["peers"][0]["mix"], "chat");
+    assert_eq!(s["peers"][0]["name"], "Stream PC");
+}
+
+#[test]
+fn a_restarted_pc_links_again_without_pairing() {
+    let (a, b) = two("again");
+    pair(&a, &b);
+    let dir = a.dir.clone();
+    drop(a);
+    let heard = Arc::new(Heard::default());
+    let a2 = Pc {
+        e: engine_in(&dir, heard.clone()),
+        heard,
+        dir,
+    };
+    a2.e.set_find_at(vec![addr(&b)]);
+    b.e.set_find_at(vec![addr(&a2)]);
+    wait_for("linked again", 15, || {
+        snap(&a2)["peers"][0]["online"] == true && snap(&b)["peers"][0]["online"] == true
+    });
+    wait_for("sound again", 15, || {
+        a2.heard.played.load(Ordering::Relaxed) > 24_000
+    });
+}
+
+#[test]
+fn removing_a_pc_tells_the_other_one() {
+    let (a, b) = two("remove");
+    pair(&a, &b);
+    let id = snap(&a)["peers"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(a.e.call("remove", &[json!(id)]), json!(true));
+    assert_eq!(snap(&a)["peers"].as_array().unwrap().len(), 0);
+    wait_for("the other PC to forget too", 10, || {
+        snap(&b)["peers"].as_array().unwrap().is_empty()
+    });
+    assert!(
+        !std::fs::read_to_string(b.dir.join("pcs.json"))
+            .unwrap_or_default()
+            .contains("Desk PC")
+    );
+}
+
+#[test]
+fn home_linking_off_closes_the_port_and_refuses_pairing() {
+    let (a, b) = two("homeoff");
+    found_id(&b, "Desk PC");
+    a.e.call("setHome", &[json!(false)]);
+    wait_for("Link to stop", 5, || a.e.my_addr().is_none());
+    let s = snap(&a);
+    assert_eq!(s["homeOn"], false);
+    assert_eq!(s["found"].as_array().unwrap().len(), 0);
+    assert_eq!(a.e.call("startPair", &[json!("00")]), json!(false));
+    a.e.call("setHome", &[json!(true)]);
+    addr(&a);
+}
+
+#[test]
+fn nothing_goes_on_the_network_during_the_welcome_page() {
+    let dir = folder("welcome");
+    let e = engine_in(&dir, Arc::new(Heard::default()));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(e.my_addr().is_none());
+    assert_eq!(e.call("startPair", &[json!("00")]), json!(false));
+    assert_eq!(
+        e.call("connectTo", &[json!("192.168.1.20"), json!(false)]),
+        json!("Finish the welcome page first.")
+    );
+    e.call("set", &[json!("firstRun"), json!(false)]);
+    wait_for("Link to start", 5, || e.my_addr().is_some());
+}
+
+#[test]
+fn names_are_cleaned_and_a_rename_is_announced() {
+    let (a, b) = two("rename");
+    found_id(&b, "Desk PC");
+    assert_eq!(
+        a.e.call("rename", &[json!("  Office\u{202e}PC\n ")]),
+        json!("OfficePC")
+    );
+    assert_eq!(a.e.call("rename", &[json!("")]), json!("Lantern PC"));
+    assert_eq!(
+        a.e.call("rename", &[json!("Office PC")]),
+        json!("Office PC")
+    );
+    let aa = addr(&a);
+    b.e.set_find_at(vec![aa]);
+    a.e.set_find_at(vec![addr(&b)]);
+    found_id(&b, "Office PC");
+}
+
+#[test]
+fn the_report_holds_no_names_addresses_or_codes() {
+    let (a, b) = two("report");
+    pair(&a, &b);
+    let id = snap(&a)["peers"][0]["id"].as_str().unwrap().to_string();
+    let r = a.e.call("reportText", &[]);
+    let r = r.as_str().unwrap();
+    assert!(r.starts_with("Lantern Link "), "{r}");
+    for secret in [
+        "Desk PC",
+        "Stream PC",
+        "127.0.0.1",
+        &id[..8],
+        &addr(&a).port().to_string(),
+    ] {
+        assert!(!r.contains(secret), "report shows {secret}: {r}");
+    }
+    assert!(r.contains("Paired PCs: 1"), "{r}");
+}
+
+#[test]
+fn files_are_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let (a, b) = two("private");
+    pair(&a, &b);
+    for f in ["settings.json", "pcs.json", "link-key"] {
+        let mode = std::fs::metadata(a.dir.join(f))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "{f}");
+    }
+}
+
+#[test]
+fn bad_commands_are_refused() {
+    let a = pc("bad", "Desk PC");
+    assert_eq!(a.e.call("explode", &[]), json!(false));
+    assert_eq!(a.e.call("setMode", &[]), json!(false));
+    assert_eq!(a.e.call("setMic", &[json!("x"), json!(-1)]), json!(false));
+    assert_eq!(
+        a.e.call("submitCode", &[json!("123456")]),
+        json!(false),
+        "no pairing under way"
+    );
+    assert_eq!(
+        a.e.call("set", &[json!("closeToTray"), json!("yes")]),
+        json!(false)
+    );
+}
+
+#[test]
+fn a_taken_port_is_explained() {
+    let taken = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let dir = folder("taken");
+    let key = dir.join("link-key");
+    let e = Engine::start(Options {
+        bind: taken.local_addr().unwrap().to_string(),
+        find_at: Vec::new(),
+        dir: Some(dir.clone()),
+        make_lock: Box::new(move || {
+            lantern_lock::key_file::load_or_make(&key)
+                .map(|l| Box::new(l) as Box<dyn Lock>)
+                .map_err(|e| e.to_string())
+        }),
+        sound: pretend_sound(Arc::new(Heard::default())),
+        router: RouterLook::Off,
+        router_port: 0,
+        plat: "linux",
+    });
+    e.call("set", &[json!("firstRun"), json!(false)]);
+    wait_for("the trouble to be shown", 5, || {
+        snap_trouble(&e).contains("already in use")
+    });
+}
+
+fn snap_trouble(e: &Engine) -> String {
+    e.snapshot()["trouble"].as_str().unwrap_or("").to_string()
+}
+
+fn away_with(
+    tag: &str,
+    setup: lantern_link::upnp::fake::Setup,
+    port: u16,
+) -> (Engine, lantern_link::upnp::fake::FakeRouter) {
+    let router = lantern_link::upnp::fake::start(setup);
+    let e = engine_with(
+        &folder(tag),
+        Arc::new(Heard::default()),
+        RouterLook::At(router.ssdp),
+        port,
+    );
+    e.call("set", &[json!("firstRun"), json!(false)]);
+    (e, router)
+}
+
+#[test]
+fn the_router_is_asked_only_while_another_home_is_on() {
+    let (e, router) = away_with("router", Default::default(), 47911);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        router.state.lock().unwrap().questions.is_empty(),
+        "nothing asked while it's off"
+    );
+    assert_eq!(e.snapshot()["publicAddress"], "");
+    e.call("setAway", &[json!(true)]);
+    wait_for("the router to open the way in", 10, || {
+        e.snapshot()["routerState"] == "open"
+    });
+    assert_eq!(e.snapshot()["publicAddress"], "203.0.113.7");
+    assert!(
+        router
+            .state
+            .lock()
+            .unwrap()
+            .mappings
+            .iter()
+            .any(|m| m.0 == 47911)
+    );
+    e.call("setAway", &[json!(false)]);
+    wait_for("the way in to close", 10, || {
+        router.state.lock().unwrap().mappings.is_empty()
+    });
+    assert_eq!(
+        e.snapshot()["publicAddress"],
+        "",
+        "the address is only shown while it's open"
+    );
+}
+
+#[test]
+fn a_router_that_says_no_or_a_shared_address_is_explained() {
+    let no = lantern_link::upnp::fake::Setup {
+        refuse: Some(718),
+        ..Default::default()
+    };
+    let (e, _r) = away_with("router-no", no, 47912);
+    e.call("setAway", &[json!(true)]);
+    wait_for("refused", 10, || e.snapshot()["routerState"] == "refused");
+    assert_eq!(e.snapshot()["publicAddress"], "");
+    let shared = lantern_link::upnp::fake::Setup {
+        external_ip: "100.64.3.9".into(),
+        ..Default::default()
+    };
+    let (e, _r) = away_with("router-shared", shared, 47913);
+    e.call("setAway", &[json!(true)]);
+    wait_for("shared", 10, || e.snapshot()["routerState"] == "shared");
+    assert_eq!(e.snapshot()["publicAddress"], "");
+}
+
+/// A device that stopped working (PipeWire restarted, a mic unplugged).
+struct DeadIn;
+impl SoundIn for DeadIn {
+    fn take_block(&mut self) -> Option<Vec<i16>> {
+        None
+    }
+    fn alive(&self) -> bool {
+        false
+    }
+}
+
+/// A PC set up with one paired PC that gets "Apps you choose", on a sound
+/// system made for the test.
+fn engine_with_sound(tag: &str, sound: SoundSystem) -> (Engine, PathBuf) {
+    let d = folder(tag);
+    let s = Settings {
+        first_run: false,
+        ..Default::default()
+    };
+    write_private(&d.join("settings.json"), &s.to_json()).unwrap();
+    let mut other = SavedPc::new([5; 32], "Other", "10.0.0.50:47800", false);
+    other.source = "apps".into();
+    write_private(&d.join("pcs.json"), &pcs_json(&[other])).unwrap();
+    let key = d.join("link-key");
+    let e = Engine::start(Options {
+        bind: "127.0.0.1:0".into(),
+        find_at: Vec::new(),
+        dir: Some(d.clone()),
+        make_lock: Box::new(move || {
+            lantern_lock::key_file::load_or_make(&key)
+                .map(|l| Box::new(l) as Box<dyn Lock>)
+                .map_err(|e| e.to_string())
+        }),
+        sound,
+        router: RouterLook::Off,
+        router_port: 0,
+        plat: "linux",
+    });
+    (e, d)
+}
+
+#[test]
+fn a_device_that_stopped_working_is_opened_again_slowly() {
+    let opens = Arc::new(AtomicUsize::new(0));
+    let o = opens.clone();
+    let sound = SoundSystem {
+        open_in: Box::new(move |_| {
+            o.fetch_add(1, Ordering::Relaxed);
+            Some(Box::new(DeadIn) as Box<dyn SoundIn>)
+        }),
+        open_out: Box::new(|_, _| None),
+        list: Box::new(|| Some(Devices::default())),
+        works: true,
+    };
+    let (e, _d) = engine_with_sound("deadin", sound);
+    std::thread::sleep(Duration::from_millis(1500));
+    let n = opens.load(Ordering::Relaxed);
+    drop(e);
+    assert!((1..=2).contains(&n), "opened {n} times in 1.5 seconds");
+}
+
+#[test]
+fn no_answer_from_the_sound_system_shows_and_is_asked_less() {
+    let lists = Arc::new(AtomicUsize::new(0));
+    let l = lists.clone();
+    let sound = SoundSystem {
+        open_in: Box::new(|_| None),
+        open_out: Box::new(|_, _| None),
+        list: Box::new(move || {
+            l.fetch_add(1, Ordering::Relaxed);
+            None
+        }),
+        works: true,
+    };
+    let (e, _d) = engine_with_sound("noanswer", sound);
+    wait_for("sound shown as not working", 5, || {
+        e.snapshot()["soundWorks"] == json!(false)
+    });
+    assert!(
+        e.call("reportText", &[])
+            .as_str()
+            .unwrap()
+            .contains("PipeWire found but not answering or not handling sound")
+    );
+    let first = lists.load(Ordering::Relaxed);
+    e.skip(4_000_000);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+        lists.load(Ordering::Relaxed),
+        first,
+        "not asked again after 4 seconds"
+    );
+    e.skip(30_000_000);
+    wait_for("asked again after 30 seconds", 5, || {
+        lists.load(Ordering::Relaxed) > first
+    });
+}
+
+#[test]
+fn login_trouble_shows_until_it_works() {
+    let p = pc("logintrouble", "Desk PC");
+    p.e.set_login_trouble("Lantern Link couldn't add itself to your login programs.");
+    assert_eq!(
+        p.e.snapshot()["trouble"],
+        json!("Lantern Link couldn't add itself to your login programs.")
+    );
+    p.e.set_login_trouble("");
+    assert_eq!(p.e.snapshot()["trouble"], json!(""));
+}
+
+#[test]
+fn quitting_closes_the_way_in_at_the_router() {
+    let (e, router) = away_with("router-quit", Default::default(), 47914);
+    e.call("setAway", &[json!(true)]);
+    wait_for("the router to open the way in", 10, || {
+        e.snapshot()["routerState"] == "open"
+    });
+    drop(e);
+    assert!(
+        router.state.lock().unwrap().mappings.is_empty(),
+        "closed before quitting finished"
+    );
+}
+
+#[test]
+fn turning_home_off_with_away_on_leaves_pcs_at_home() {
+    let (a, b) = two("homeoff-away");
+    pair(&a, &b);
+    wait_for("online", 10, || {
+        snap(&a)["peers"][0]["online"] == true && snap(&b)["peers"][0]["online"] == true
+    });
+    a.e.call("setAway", &[json!(true)]);
+    a.e.call("setHome", &[json!(false)]);
+    std::thread::sleep(Duration::from_secs(18));
+    let before = b.heard.played.load(Ordering::Relaxed);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(
+        b.heard.played.load(Ordering::Relaxed),
+        before,
+        "no sound from A"
+    );
+    assert_eq!(
+        snap(&b)["peers"][0]["online"],
+        false,
+        "B should see A as not on"
+    );
+}
+
+#[test]
+fn quick_away_flips_leave_the_router_closed() {
+    let (e, router) = away_with("router-flip", Default::default(), 47931);
+    e.call("setAway", &[json!(true)]);
+    wait_for("open", 10, || e.snapshot()["routerState"] == "open");
+    e.call("setAway", &[json!(false)]);
+    e.call("setAway", &[json!(true)]);
+    std::thread::sleep(Duration::from_millis(15));
+    e.call("setAway", &[json!(false)]);
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(router.state.lock().unwrap().mappings.is_empty());
+}
+
+#[test]
+fn many_quick_away_flips_leave_the_router_closed() {
+    let (e, router) = away_with("router-flip2", Default::default(), 47932);
+    for d in [3u64, 5, 6, 7, 8, 9, 10, 12] {
+        e.call("setAway", &[json!(true)]);
+        wait_for("open", 10, || e.snapshot()["routerState"] == "open");
+        e.call("setAway", &[json!(false)]);
+        e.call("setAway", &[json!(true)]);
+        std::thread::sleep(Duration::from_millis(d));
+        e.call("setAway", &[json!(false)]);
+        std::thread::sleep(Duration::from_secs(1));
+        let m = router.state.lock().unwrap().mappings.clone();
+        if !m.is_empty() {
+            panic!("left open at delay {d}");
+        }
+    }
+}
+
+/// A PC set to get only a Lantern Audio mix never gets everything you
+/// hear while the first device list is still on its way.
+#[test]
+fn a_mix_only_pc_gets_nothing_before_the_device_list() {
+    let lantern_sound = |heard: Arc<Heard>, delay_ms: u64| {
+        let mut s = pretend_sound(heard);
+        s.list = Box::new(move || {
+            std::thread::sleep(Duration::from_millis(delay_ms));
+            Some(Devices {
+                mics: vec![],
+                lantern: true,
+                handles_sound: true,
+            })
+        });
+        s
+    };
+    let a = {
+        let dir = folder("mixfirst-a");
+        let heard = Arc::new(Heard::default());
+        let key = dir.join("link-key");
+        let e = Engine::start(Options {
+            bind: "127.0.0.1:0".into(),
+            find_at: vec![],
+            dir: Some(dir.clone()),
+            make_lock: Box::new(move || {
+                lantern_lock::key_file::load_or_make(&key)
+                    .map(|l| Box::new(l) as Box<dyn Lock>)
+                    .map_err(|e| e.to_string())
+            }),
+            sound: lantern_sound(heard.clone(), 0),
+            router: RouterLook::Off,
+            router_port: 0,
+            plat: "linux",
+        });
+        e.call("rename", &[json!("Desk PC")]);
+        e.call("set", &[json!("firstRun"), json!(false)]);
+        Pc { e, heard, dir }
+    };
+    let b = pc("mixfirst-b", "Stream PC");
+    let (aa, ba) = (addr(&a), addr(&b));
+    a.e.set_find_at(vec![ba]);
+    b.e.set_find_at(vec![aa]);
+    pair(&a, &b);
+    let id = snap(&a)["peers"][0]["id"].as_str().unwrap().to_string();
+    wait_for("lantern seen", 5, || {
+        snap(&a)["lanternAudioRunning"] == true
+    });
+    assert_eq!(
+        a.e.call("setSource", &[json!(id), json!("lantern")]),
+        json!(true)
+    );
+    assert_eq!(
+        a.e.call("setMode", &[json!(id), json!("send")]),
+        json!(true)
+    );
+    let dir = a.dir.clone();
+    drop(a);
+    // Start again; this time the device list takes 3 seconds to answer.
+    let heard = Arc::new(Heard::default());
+    let key = dir.join("link-key");
+    let e = Engine::start(Options {
+        bind: "127.0.0.1:0".into(),
+        find_at: vec![ba],
+        dir: Some(dir.clone()),
+        make_lock: Box::new(move || {
+            lantern_lock::key_file::load_or_make(&key)
+                .map(|l| Box::new(l) as Box<dyn Lock>)
+                .map_err(|e| e.to_string())
+        }),
+        sound: lantern_sound(heard.clone(), 3000),
+        router: RouterLook::Off,
+        router_port: 0,
+        plat: "linux",
+    });
+    let a2 = Pc { e, heard, dir };
+    b.e.set_find_at(vec![addr(&a2)]);
+    wait_for("online again", 10, || {
+        snap(&a2)["peers"][0]["online"] == true
+    });
+    std::thread::sleep(Duration::from_millis(3500));
+    let opened = a2.heard.opened_in.lock().unwrap().clone();
+    assert!(
+        !opened.contains(&InKind::All),
+        "sent everything you hear: {opened:?}"
+    );
+    assert!(
+        opened.contains(&InKind::Mix(lantern_mix_node("stream").into())),
+        "{opened:?}"
+    );
+}

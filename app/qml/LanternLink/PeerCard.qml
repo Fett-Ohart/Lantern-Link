@@ -63,7 +63,11 @@ Card {
                     width: Math.min(implicitWidth, headRow.width); elide: Text.ElideRight
                     objectName: "peer:" + pc.pid + ":lock"
                     // Over the internet the sound is always locked.
-                    text: (pc.link && (pc.link.lockOn || pc.peer.away === true) ? "Locked" : "Not locked")
+                    // The backend says when it knows (both PCs must turn
+                    // the lock off before sound goes unlocked).
+                    text: (pc.peer.locked === true || pc.peer.locked === false
+                           ? (pc.peer.locked ? "Locked" : "Not locked")
+                           : (pc.link && (pc.link.lockOn || pc.peer.away === true) ? "Locked" : "Not locked"))
                           + (pc.peer.away === true ? " · over the internet" : "") + " · delay " + Math.round(Number(pc.peer.delayMs) || 0) + " ms"
                 }
             }
@@ -160,7 +164,7 @@ Card {
             Note {
                 x: pc.labelW + 8; width: Math.min(600, parent.width - x)
                 text: pc.windows ? "Pick where this PC plays the sound. For OBS, pick a virtual cable. Lantern Link can't add its own sound device on Windows yet."
-                                 : "Pick that device in any app, like OBS, just like a microphone."
+                                 : "Pick that device in any app, such as OBS, the way you'd pick a microphone."
             }
         }
 

@@ -6,14 +6,29 @@ Daylight, Console), the Manrope font, Solar "Bold Duotone" icons, its own
 title bar, a left rail and pill buttons, and a (?) next to anything that
 needs explaining.
 
-Today the window runs against a **pretend backend**,
-`app/qml/LanternLink/sim/SimLink.qml`: no network, no sound, made-up PCs.
-When the Link core moves here from Lantern Audio (see
-[MOVING-THE-CODE.md](MOVING-THE-CODE.md)), a real backend object with the
-same properties and functions replaces it, set as the window's `link`
-property. The window itself shouldn't need to change.
+The window talks to one object, set as its `link` property. Two objects
+fit it:
+
+- `app/qml/LanternLink/RealLink.qml`, used by the app itself
+  (`App.qml`). It passes every call to the Rust side through `LinkCore`
+  (`app/src/core.rs`), which runs the Link core, the sound (PipeWire), the
+  router (UPnP) and the saved settings in `app/src/engine.rs`. `LinkCore`
+  answers with JSON: `poll()` returns what changed (or "" when nothing did,
+  checked every 100 ms), `levels()` the meters, and `call(name, args)` runs one
+  command.
+- `app/qml/LanternLink/sim/SimLink.qml`, a **pretend backend** with no
+  network and no sound and made-up PCs, for the tests, the pictures and
+  `tools/run_window.py`.
 
 ## Try it
+
+The app (needs Rust, Qt 6 with its development files, and PipeWire's
+development files to build; PipeWire is only opened when it runs):
+
+    cargo build --release -p lantern-link-app   # makes target/release/lantern-link
+    cargo test -p lantern-link-app           # two pretend PCs pairing and sending sound
+
+The window alone, on the pretend backend:
 
     pip install PySide6-Essentials          # Qt 6.5 or newer
     python3 tools/run_window.py              # --style ember|daylight|console, --windows, --welcome
@@ -29,7 +44,7 @@ they fail if the window prints any QML or JavaScript warning.
 | --- | --- | --- |
 | (first start) | Welcome | `WelcomePage.qml` |
 | Your PCs | paired PCs, what each sends or receives, Lock the sound | `PcsPage.qml`, `PeerCard.qml` |
-| Add a PC | PCs found at home, or an address; then the six-digit code. Also shows the code when another PC asks to pair. | `AddPage.qml`, `CodeBoxes.qml` |
+| Add a PC | PCs found at home, or an address; this PC then shows a six-digit code to type on the other one. When another PC starts pairing, this page asks for the code it shows. | `AddPage.qml`, `CodeBoxes.qml` |
 | A PC in another home | linking over the internet, router state, this home's address (hidden until Show), connecting to theirs | `AwayPage.qml` |
 | Settings | look, this PC's Link name, window and tray, Report a problem, credits | `SettingsPage.qml` |
 | tray | status, Hide/Show, Pause all sound, Settings, Quit | `Tray.qml` |
@@ -57,11 +72,11 @@ shows up through the properties. `revision` goes up whenever `peers` or
 | `style` | string | the saved look: `midnight`, `ember`, `daylight` or `console` |
 | `metering` | bool | set by the window: false while hidden or minimized, so meters stop |
 | `revision`, `levelTick` | int | change counters for redraws |
-| `peers` | list | paired PCs: `{id, name, online, paused, mode, source, mic, mix, output, delayMs, away}`; `away` is true for a PC in another home (its sound is always locked) |
+| `peers` | list | paired PCs: `{id, name, online, paused, mode, source, mic, mix, output, delayMs, away, locked}`; `away` is true for a PC in another home (its sound is always locked); `locked` (optional) is whether its sound is locked right now, which needs both PCs to turn the lock off before it's false. Without it the card goes by `lockOn`. |
 | `found` | list | unpaired PCs at home running Lantern Link: `{id, name}` |
 | `mics`, `outputs` | list of strings | microphones to send, outputs to play on |
-| `pairState` | string | `idle`, `code` (type the other PC's code), `showing` (another PC asked to pair: show `shownCode` for it to type; the window opens Add a PC and comes up from the tray or a minimized state), `done`, `failed`. Only one pairing runs at a time: a second request is refused while one is `code` or `showing`, and none is taken while the welcome page is up. |
-| `shownCode` | string | the six digits to show while `showing` |
+| `pairState` | string | `idle`, `showing` (this PC started pairing with Pair or Connect: show `shownCode` for the other PC to type), `code` (another PC asked to pair: type the code it shows; the window opens Add a PC and comes up from the tray or a minimized state), `done`, `failed`. This is the way round the Link core pairs: the PC that starts shows the code. Only one pairing runs at a time: a second request is refused while one is `showing` or `code`, and none is taken while the welcome page is up. |
+| `shownCode` | string | the six digits to show while `showing`; "" while the other PC is still being reached, and the window says so |
 | `pairWith` | string | the PC being paired, for the page title |
 | `triesLeft`, `secondsLeft` | int | 3 tries, 300 seconds |
 | `pairError` | string | a plain sentence, or "" |
@@ -69,6 +84,10 @@ shows up through the properties. `revision` goes up whenever `peers` or
 | `routerState` | string | `checking` (asking the router; start here when it's turned on), `open`, `refused` (UPnP off: port forward by hand), `shared` (shared internet address) |
 | `publicAddress` | string | this home's internet address, or "" when it isn't reachable. The window hides it until Show. |
 | `startAtLogin`, `closeToTray`, `minimizeToTray`, `ownTitleBar` | bool | window and tray settings |
+| `version` | string | Lantern Link's version, shown at the bottom of Settings. |
+| `loginTrouble` | string | why "Start when I log in" couldn't be turned on (the login entry couldn't be written), else "". Settings shows it under that switch. |
+| `trouble` | string | a plain sentence when something needs the person to know, else "": Link can't run (its network port is taken, say), changes couldn't be saved, or the start-at-login entry couldn't be written. Your PCs shows it. |
+| `soundWorks` | bool | false when this PC's sound system couldn't be reached. Your PCs says so; paired PCs stay paired. |
 
 `mode` is `send`, `receive`, `both` or `off`. `source` (what this PC sends)
 is `all` (everything you hear), `apps`, `mic` or `lantern`. `mix` (which
@@ -86,10 +105,10 @@ Lantern Audio mix) is `stream`, `personal` or `chat`.
 | `level(id, channel)` | number 0..1 | meter level for a connected PC, 0 when paused or off |
 | `rename(text)` | string | strips control characters, trims, keeps 40 characters; empty means "Lantern PC"; returns the name kept |
 | `startPair(foundId)` | bool | start pairing with a found PC; false while another pairing runs |
-| `checkAddress(text)` | string | "" when it looks like an address, else a plain reason |
+| `checkAddress(text)` | string | "" when it looks like an address (an IP address or name, with or without `:port`; the port is 47800 when left out), else a plain reason |
 | `connectTo(text, overInternet)` | string | start pairing by address (`overInternet` true from A PC in another home); "" or the reason it can't (also when another pairing runs) |
-| `submitCode(code)` | bool | six digits; three wrong tries or 5 minutes end it |
-| `cancelPair()` | | also "Not now" while `showing` |
+| `submitCode(code)` | bool | while `code`: the six digits the other PC shows; three wrong tries or 5 minutes end it |
+| `cancelPair()` | | Cancel while `showing`, Not now while `code` |
 | `setLock(on)`, `setHome(on)`, `setAway(on)` | | |
 | `reportText()` | string | what Report a problem copies: versions and states only, **never** addresses, keys, codes, PC names or ids. The window shows it live, so a C++ backend needs `revision` (or a change signal) to go up when what it reports changes. |
 
@@ -103,8 +122,9 @@ Lantern Audio mix) is `stream`, `personal` or `chat`.
 - Pause all sound (tray) pauses every paired PC, so it can always be undone.
 - The pretend backend uses made-up names (Desk PC, Stream PC, Laptop,
   Living room PC, Media PC) and a documentation-only address (203.0.113.24; the tests also type
-  198.51.100.7), so the pictures show nothing real. `simIncoming()` and
-  `simOtherTyped()` exist only in the pretend backend, for tests.
+  198.51.100.7), so the pictures show nothing real. `simIncoming()` (another PC asks to
+  pair) and `simOtherTyped()` (the other PC types the code shown here) exist
+  only in the pretend backend, for tests.
 - The window's `pretendTray` property is only for taking the pictures in
   `assets/app` on a machine with no screen (and so no tray). The app never
   sets it.

@@ -1,0 +1,409 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lantern Link contributors
+//! What Lantern Link keeps between starts, in its own folder
+//! (`~/.config/lantern-link`), readable by this user only:
+//!
+//! - `settings.json`: the window's choices, this PC's Link name and the
+//!   three switches (home, lock, another home).
+//! - `pcs.json`: each paired PC's public key, name, last address and the
+//!   choices made for it. No secrets.
+//! - `link-key`: this install's own key (made and read by lantern-lock).
+//!
+//! A damaged or missing file means the defaults; a damaged entry is skipped.
+
+use lantern_link::link_api::LinkId;
+use lantern_link::lock::KEY_LEN;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+/// The name other PCs see until it's changed. Never the computer's own name.
+pub const DEFAULT_NAME: &str = "Lantern PC";
+
+/// Most PCs kept in the saved list.
+pub const MAX_SAVED: usize = 32;
+
+/// Longest PC name kept.
+pub const NAME_MAX: usize = 40;
+
+/// Lantern Link's folder for settings and keys.
+pub fn config_dir() -> Option<PathBuf> {
+    // Only whole paths: a relative one would put the keys wherever
+    // Lantern Link happened to be started.
+    let base = match std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+    {
+        Some(d) => d,
+        None => std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())?
+            .join(".config"),
+    };
+    Some(base.join("lantern-link"))
+}
+
+/// A PC name as kept and shown: no control or invisible direction
+/// characters, trimmed, at most 40 characters; empty means the default.
+pub fn clean_name(text: &str) -> String {
+    // The core's cleaning (invisible and direction characters out, trimmed,
+    // kept short), then the default name for an empty one.
+    let t: String = lantern_link::link_api::clean_name(text)
+        .chars()
+        .take(NAME_MAX)
+        .collect();
+    let t = t.trim().to_string();
+    if t.is_empty() {
+        DEFAULT_NAME.to_string()
+    } else {
+        t
+    }
+}
+
+/// The window's choices and the switches.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub name: String,
+    pub home_on: bool,
+    pub lock_on: bool,
+    pub away_on: bool,
+    pub first_run: bool,
+    pub style: String,
+    pub start_at_login: bool,
+    pub close_to_tray: bool,
+    pub minimize_to_tray: bool,
+    pub own_title_bar: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            name: DEFAULT_NAME.into(),
+            home_on: true,
+            lock_on: true,
+            away_on: false,
+            first_run: true,
+            style: "midnight".into(),
+            start_at_login: true,
+            close_to_tray: true,
+            minimize_to_tray: true,
+            own_title_bar: true,
+        }
+    }
+}
+
+pub const STYLES: [&str; 4] = ["midnight", "ember", "daylight", "console"];
+
+impl Settings {
+    pub fn from_json(v: &Value) -> Settings {
+        let d = Settings::default();
+        let b = |k: &str, def: bool| v[k].as_bool().unwrap_or(def);
+        Settings {
+            name: v["name"].as_str().map(clean_name).unwrap_or(d.name),
+            home_on: b("homeOn", d.home_on),
+            lock_on: b("lockOn", d.lock_on),
+            away_on: b("awayOn", d.away_on),
+            first_run: b("firstRun", d.first_run),
+            style: v["style"]
+                .as_str()
+                .filter(|s| STYLES.contains(s))
+                .map(String::from)
+                .unwrap_or(d.style),
+            start_at_login: b("startAtLogin", d.start_at_login),
+            close_to_tray: b("closeToTray", d.close_to_tray),
+            minimize_to_tray: b("minimizeToTray", d.minimize_to_tray),
+            own_title_bar: b("ownTitleBar", d.own_title_bar),
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "name": self.name, "homeOn": self.home_on, "lockOn": self.lock_on, "awayOn": self.away_on,
+            "firstRun": self.first_run, "style": self.style, "startAtLogin": self.start_at_login,
+            "closeToTray": self.close_to_tray, "minimizeToTray": self.minimize_to_tray, "ownTitleBar": self.own_title_bar,
+        })
+    }
+
+    pub fn load(path: &Path) -> Settings {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .map(|v| Settings::from_json(&v))
+            .unwrap_or_default()
+    }
+}
+
+/// Which way sound goes between this PC and a paired PC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Send,
+    Receive,
+    Both,
+    Off,
+}
+
+impl Mode {
+    pub fn key(self) -> &'static str {
+        match self {
+            Mode::Send => "send",
+            Mode::Receive => "receive",
+            Mode::Both => "both",
+            Mode::Off => "off",
+        }
+    }
+    pub fn from_key(k: &str) -> Option<Mode> {
+        [Mode::Send, Mode::Receive, Mode::Both, Mode::Off]
+            .into_iter()
+            .find(|m| m.key() == k)
+    }
+    pub fn sends(self) -> bool {
+        matches!(self, Mode::Send | Mode::Both)
+    }
+    pub fn receives(self) -> bool {
+        matches!(self, Mode::Receive | Mode::Both)
+    }
+}
+
+pub const SOURCES: [&str; 4] = ["all", "apps", "mic", "lantern"];
+pub const MIXES: [&str; 3] = ["stream", "personal", "chat"];
+
+/// One paired PC, as saved.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedPc {
+    pub key: [u8; KEY_LEN],
+    pub name: String,
+    pub address: String,
+    /// Paired as a PC in another home (its sound is always locked).
+    pub away: bool,
+    pub mode: Mode,
+    pub source: String,
+    /// The microphone's device name (not its place in the list, which
+    /// changes as devices come and go).
+    pub mic: String,
+    pub mix: String,
+    /// Windows only: the output's name.
+    pub output: String,
+    pub paused: bool,
+}
+
+impl SavedPc {
+    pub fn new(key: [u8; KEY_LEN], name: &str, address: &str, away: bool) -> SavedPc {
+        SavedPc {
+            key,
+            name: clean_name(name),
+            address: address.into(),
+            away,
+            mode: Mode::Both,
+            source: "all".into(),
+            mic: String::new(),
+            mix: "stream".into(),
+            output: String::new(),
+            paused: false,
+        }
+    }
+
+    pub fn id(&self) -> LinkId {
+        LinkId::from_key(&self.key)
+    }
+}
+
+pub fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+pub fn unhex<const N: usize>(s: &str) -> Option<[u8; N]> {
+    if s.len() != N * 2 || !s.is_ascii() {
+        return None;
+    }
+    let mut out = [0u8; N];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+fn device_name(v: &Value) -> String {
+    v.as_str()
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect()
+}
+
+/// Read the saved list.
+pub fn load_pcs(path: &Path) -> Vec<SavedPc> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&text) else {
+        // Damaged: keep a copy before the next save writes over it, so the
+        // pairings could still be got back by hand.
+        if !text.trim().is_empty() {
+            let _ = std::fs::copy(path, path.with_extension("json.damaged"));
+        }
+        return Vec::new();
+    };
+    let mut out: Vec<SavedPc> = Vec::new();
+    for it in items.iter().take(MAX_SAVED) {
+        let Some(key) = it["key"].as_str().and_then(unhex::<KEY_LEN>) else {
+            continue;
+        };
+        let address = it["address"].as_str().unwrap_or("").to_string();
+        let Ok(addr) = address.parse::<std::net::SocketAddr>() else {
+            continue;
+        };
+        let away = it["away"].as_bool().unwrap_or(false);
+        // A PC at home is only ever saved with a home or private address.
+        if !away && !lantern_link::net::allowed(addr.ip()) {
+            continue;
+        }
+        let mut pc = SavedPc::new(
+            key,
+            it["name"].as_str().unwrap_or(""),
+            &addr.to_string(),
+            away,
+        );
+        pc.mode = it["mode"]
+            .as_str()
+            .and_then(Mode::from_key)
+            .unwrap_or(Mode::Both);
+        pc.source = it["source"]
+            .as_str()
+            .filter(|s| SOURCES.contains(s))
+            .unwrap_or("all")
+            .into();
+        pc.mix = it["mix"]
+            .as_str()
+            .filter(|s| MIXES.contains(s))
+            .unwrap_or("stream")
+            .into();
+        pc.mic = device_name(&it["mic"]);
+        pc.output = device_name(&it["output"]);
+        pc.paused = it["paused"].as_bool().unwrap_or(false);
+        if !out.iter().any(|o| o.key == pc.key) {
+            out.push(pc);
+        }
+    }
+    out
+}
+
+pub fn pcs_json(pcs: &[SavedPc]) -> Value {
+    Value::Array(
+        pcs.iter()
+            .take(MAX_SAVED)
+            .map(|p| {
+                json!({ "key": hex(&p.key), "name": p.name, "address": p.address, "away": p.away, "mode": p.mode.key(),
+                        "source": p.source, "mic": p.mic, "mix": p.mix, "output": p.output, "paused": p.paused })
+            })
+            .collect(),
+    )
+}
+
+/// Write a file readable by this user only, through a side file so a crash
+/// never leaves half a file.
+pub fn write_private(path: &Path, value: &Value) -> std::io::Result<()> {
+    let text = serde_json::to_string_pretty(value).unwrap_or_else(|_| "null".into());
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    let tmp = path.with_extension("tmp");
+    {
+        use std::io::Write;
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.mode(0o600);
+        }
+        let mut f = o.open(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_damaged_pc_list_is_kept_aside() {
+        let dir = std::env::temp_dir().join(format!("lantern-link-damaged-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pcs.json");
+        std::fs::write(&path, "[{\"key\": half").unwrap();
+        assert!(load_pcs(&path).is_empty());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("pcs.json.damaged")).unwrap(),
+            "[{\"key\": half"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn names_are_cleaned() {
+        assert_eq!(clean_name("  Desk\u{7}PC \n"), "DeskPC");
+        assert_eq!(clean_name("   "), DEFAULT_NAME);
+        assert_eq!(clean_name("\u{202e}Desk"), "Desk");
+        assert_eq!(clean_name(&"x".repeat(80)).chars().count(), NAME_MAX);
+    }
+
+    #[test]
+    fn damaged_settings_are_the_defaults() {
+        let d = std::env::temp_dir().join(format!("ll-set-{}", std::process::id()));
+        let p = d.join("settings.json");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(&p, "{not json").unwrap();
+        assert_eq!(Settings::load(&p), Settings::default());
+        std::fs::write(
+            &p,
+            r#"{"style":"neon","homeOn":"yes","name":"Den PC","awayOn":true}"#,
+        )
+        .unwrap();
+        let s = Settings::load(&p);
+        assert_eq!(s.style, "midnight");
+        assert!(s.home_on);
+        assert!(s.away_on);
+        assert_eq!(s.name, "Den PC");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn saved_pcs_round_trip_and_bad_entries_are_skipped() {
+        let d = std::env::temp_dir().join(format!("ll-pcs-{}", std::process::id()));
+        let p = d.join("pcs.json");
+        let mut a = SavedPc::new([7; KEY_LEN], "Stream PC", "192.168.4.2:47800", false);
+        a.mode = Mode::Send;
+        a.source = "mic".into();
+        a.mic = "USB microphone".into();
+        let b = SavedPc::new([9; KEY_LEN], "Friend", "203.0.113.24:47800", true);
+        write_private(&p, &pcs_json(&[a.clone(), b.clone()])).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        assert_eq!(load_pcs(&p), vec![a.clone(), b]);
+        // A home PC with an internet address, a bad key and junk are skipped.
+        std::fs::write(
+            &p,
+            format!(
+                r#"[{{"key":"{}","address":"8.8.8.8:47800","away":false}},{{"key":"zz"}},7,{}]"#,
+                hex(&[1; KEY_LEN]),
+                pcs_json(&[a.clone()])[0]
+            ),
+        )
+        .unwrap();
+        assert_eq!(load_pcs(&p), vec![a]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

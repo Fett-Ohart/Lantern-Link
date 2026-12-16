@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lantern Link contributors
+use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
+
+/// PipeWire's header folders, if its development files are installed. Only
+/// the headers are needed: the library itself is opened while the app runs,
+/// so the app still starts without PipeWire (and says sound can't move).
+fn pipewire_includes() -> Option<Vec<String>> {
+    println!("cargo::rerun-if-env-changed=PKG_CONFIG_PATH");
+    println!("cargo::rerun-if-changed=cpp/pw_api.h");
+    const MISSING: &str = "PipeWire's development files weren't found, so this build can't move sound. Install libpipewire-0.3-dev (Debian, Ubuntu), pipewire-devel (Fedora) or pipewire (Arch), and pkg-config, then build again.";
+    let found = std::process::Command::new("pkg-config")
+        .args(["--cflags-only-I", "libpipewire-0.3"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok());
+    let Some(text) = found else {
+        println!("cargo::warning={MISSING}");
+        // A path that doesn't exist makes Cargo run this again on every
+        // build, so installing PipeWire's files is noticed without a clean.
+        println!("cargo::rerun-if-changed=.pipewire-not-found-yet");
+        return None;
+    };
+    Some(
+        text.split_whitespace()
+            .filter_map(|f| f.strip_prefix("-I"))
+            .map(String::from)
+            .collect(),
+    )
+}
+
+/// Every .qml file in a folder, sorted, so a new part of the window is
+/// picked up without editing this list.
+fn qml_in(dir: &str) -> Vec<String> {
+    println!("cargo::rerun-if-changed={dir}");
+    let mut files: Vec<String> = std::fs::read_dir(dir)
+        .expect("the window's folder")
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "qml"))
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    files
+}
+
+fn main() {
+    let pipewire = pipewire_includes();
+    const DIR: &str = "qml/LanternLink";
+    let mut parts = qml_in(DIR);
+    parts.extend(qml_in(&format!("{DIR}/sim")));
+    let module = QmlModule::new("LanternLink")
+        .qml_file(QmlFile::from(format!("{DIR}/style/Theme.qml")).singleton(true))
+        .qml_file(QmlFile::from(format!("{DIR}/style/IconPaths.qml")).singleton(true))
+        .qml_files(parts);
+    let fonts = [
+        "Manrope-Bold.ttf",
+        "Manrope-Medium.ttf",
+        "Manrope-Regular.ttf",
+        "Manrope-SemiBold.ttf",
+    ];
+    let mut resources: Vec<String> = fonts.iter().map(|f| format!("{DIR}/fonts/{f}")).collect();
+    resources.push(format!("{DIR}/images/lantern-link-64.png"));
+    resources.push(format!("{DIR}/images/lantern-link-256.png"));
+    let builder = CxxQtBuilder::new_qml_module(module)
+        .files(["src/core.rs"])
+        .qrc_resources(resources)
+        .qt_module("Widgets")
+        .cpp_file("cpp/widgets_app.cpp")
+        // Link sound in and out through PipeWire (cpp/pw_link_sound.cpp).
+        .cpp_file("cpp/pw_link_sound.cpp");
+    // SAFETY: only adds include folders and one define for our own file.
+    let builder = unsafe {
+        builder.cc_builder(|cc| {
+            if let Some(dirs) = &pipewire {
+                for d in dirs {
+                    cc.include(d);
+                }
+                cc.define("LANTERN_HAVE_PIPEWIRE", None);
+            }
+        })
+    };
+    builder.build();
+    if pipewire.is_some() {
+        // dlopen lives in libdl on older C libraries.
+        println!("cargo::rustc-link-lib=dl");
+    }
+}

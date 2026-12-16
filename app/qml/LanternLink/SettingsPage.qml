@@ -12,9 +12,12 @@ Page {
     property bool trayWorks: true
     property bool ownBar: true
     title: "Settings"
-    onVisibleChanged: if (!visible) showReport = false
     // The look is saved with the other settings, so it's the same next time.
     function pickStyle(n) { Theme.name = n; if (link) link.style = n }
+    // Set when another PC's request takes the window away mid-typing: the
+    // name isn't saved then, and is still there to finish on coming back.
+    property bool holdName: false
+    onVisibleChanged: { if (visible) holdName = false; else showReport = false }
     function focusName() { nameField.forceActiveFocus(); nameField.selectAll() }
 
     Card {
@@ -64,7 +67,7 @@ Page {
                 // Only a name the person typed is saved; otherwise show the current one.
                     property bool edited: false
                     onTextEdited: edited = true
-                    onEditingFinished: if (pg.link) { if (edited) pg.link.rename(text.replace(/[\r\n\t\u0085\u2028\u2029]+/g, " ")); edited = false; text = pg.link.name }
+                    onEditingFinished: if (pg.link && !(pg.holdName && !pg.visible)) { if (edited) pg.link.rename(text.replace(/[\r\n\t\u0085\u2028\u2029]+/g, " ")); edited = false; text = pg.link.name }
             }
             Note { width: parent.width; text: "Your other PCs see this name. Your computer's own name is never sent. Leave it empty for \"Lantern PC\"." }
         }
@@ -76,6 +79,7 @@ Page {
             width: parent.width; spacing: 12
             Txt { text: "Window and tray"; font.pixelSize: 15; font.weight: Font.Bold }
             Toggle { objectName: "settings:login"; label: pg.windows ? "Start with Windows" : "Start when I log in"; checked: pg.link ? pg.link.startAtLogin : true; onToggled: (on) => pg.link.startAtLogin = on }
+            Note { objectName: "settings:logintrouble"; width: parent.width; tone: "warn"; icon: "warn"; text: pg.link && pg.link.loginTrouble ? pg.link.loginTrouble : ""; visible: text !== "" }
             Toggle { objectName: "settings:close"; enabled: pg.trayWorks; label: "Close button hides to the tray"; checked: pg.trayWorks && (pg.link ? pg.link.closeToTray : true); onToggled: (on) => pg.link.closeToTray = on }
             Toggle { objectName: "settings:min"; enabled: pg.trayWorks && pg.ownBar; label: "Minimize button hides to the tray"; checked: pg.trayWorks && pg.ownBar && (pg.link ? pg.link.minimizeToTray : true); onToggled: (on) => pg.link.minimizeToTray = on }
             Toggle { objectName: "settings:bar"; label: "Use Lantern Link's own title bar"; checked: pg.link ? pg.link.ownTitleBar : true; onToggled: (on) => pg.link.ownTitleBar = on }
@@ -115,7 +119,7 @@ Page {
 
     Txt {
         width: pg.contentW; wrapMode: Text.WordWrap; font.pixelSize: 12; color: pg.t.dim; lineHeight: 1.2
-        text: "Lantern Link 0.1 · free and open source (GPL-3.0-or-later) · made for Lantern Audio and works on its own. Not made by or linked to Beacn. Font: Manrope (SIL Open Font License). Solar icons by 480 Design, CC BY 4.0."
+        text: "Lantern Link" + (pg.link && pg.link.version ? " " + pg.link.version : "") + " · free and open source (GPL-3.0-or-later) · made for Lantern Audio and works on its own. Not made by or linked to Beacn. Font: Manrope (SIL Open Font License). Solar icons by 480 Design, CC BY 4.0."
     }
     // A new name from elsewhere shows here, but never over a name being typed.
     onLinkChanged: nameField.text = link ? link.name : ""

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Lantern Link contributors
-// Add a PC: pick one found at home (or type its address), then type the
-// six-digit code the other PC shows. The code never goes over the network.
+// Add a PC: pick one found at home (or type its address). This PC then
+// shows a six-digit code to type on the other PC. When another PC starts
+// pairing instead, this page asks for the code it shows. The code never goes
+// over the network.
 import QtQuick
 import LanternLink
 
@@ -11,9 +13,10 @@ Page {
     signal finished()
     readonly property string step: link ? link.pairState : "idle"
     title: "Add a PC"
-    // Used by "A PC in another home" after Connect: the code goes here.
-    function codeStep() { code.clear(); code.focusIt() }
-    function focusShowing() { if (visible && step === "showing") notNow.forceActiveFocus() }
+    // Used by "A PC in another home" after Connect: the code shows here.
+    function showStep() { if (visible && step === "showing") cancelShow.forceActiveFocus() }
+    // Another PC asked to pair: the code it shows is typed here.
+    function focusIncoming() { if (visible && step === "code") { code.clear(); code.focusIt() } }
     // Keep keyboard focus on something useful when a step changes.
     function focusStart() {
         var first = foundRep.count > 0 ? foundRep.itemAt(0) : null
@@ -38,27 +41,35 @@ Page {
     }
     sub: "Pair once with a six-digit code. After that, your PCs find each other by themselves."
 
-    // Another PC asked to pair with this one: show the code to type there.
+    // This PC started pairing: show the code to type on the other PC.
     Card {
         objectName: "add:showing"
         visible: pg.step === "showing"
         width: pg.contentW
         Column {
             width: parent.width; spacing: 14
-            Txt { text: Theme.pcName(pg.link ? pg.link.pairWith : "") + " wants to pair with this PC"; font.pixelSize: 15; font.weight: Font.Bold; width: parent.width; wrapMode: Text.Wrap }
-            Txt { text: "Type this code on " + Theme.pcName(pg.link ? pg.link.pairWith : "") + ":"; color: pg.t.dim; width: parent.width; wrapMode: Text.Wrap }
+            readonly property bool reaching: !pg.link || pg.link.shownCode === ""
+            Txt { text: "Pair with " + Theme.pcName(pg.link ? pg.link.pairWith : ""); font.pixelSize: 15; font.weight: Font.Bold; width: parent.width; wrapMode: Text.Wrap }
+            Txt {
+                text: parent.reaching ? "Reaching " + Theme.pcName(pg.link ? pg.link.pairWith : "") + ". Check that Lantern Link is open there."
+                                      : "Type this code on " + Theme.pcName(pg.link ? pg.link.pairWith : "") + ":"
+                color: pg.t.dim; width: parent.width; wrapMode: Text.Wrap
+            }
             Txt {
                 objectName: "add:shown"
+                visible: !parent.reaching
                 readonly property string c: pg.link ? pg.link.shownCode : ""
                 text: c.length === 6 ? c.substring(0, 3) + " " + c.substring(3) : c
                 font.pixelSize: 40; font.weight: Font.ExtraBold; font.letterSpacing: 6; color: pg.t.accent
             }
             Note {
                 width: parent.width
-                text: "If you didn't start this, press Not now. Nothing is paired until the code is typed there. It works for "
+                visible: !parent.reaching
+                text: "The code never travels over the network, so nobody else can listen in. Nothing is paired until it's typed there. It works for "
                       + (pg.link ? Theme.clock(pg.link.secondsLeft) : "5:00") + " more."
             }
-            PillButton { id: notNow; objectName: "add:notnow"; text: "Not now"; onClicked: pg.link.cancelPair() }
+            Note { objectName: "add:showerror"; width: parent.width; tone: "warn"; icon: "warn"; text: pg.link ? pg.link.pairError : ""; visible: text !== "" }
+            PillButton { id: cancelShow; objectName: "add:cancel"; text: "Cancel"; onClicked: pg.link.cancelPair() }
         }
     }
 
@@ -98,7 +109,7 @@ Page {
                         objectName: "add:pair:" + modelData.id
                         anchors.right: parent.right; anchors.rightMargin: 14; anchors.verticalCenter: parent.verticalCenter
                         text: "Pair"; primary: true
-                        onClicked: { pg.link.startPair(modelData.id); code.clear(); code.focusIt() }
+                        onClicked: { if (pg.link.startPair(modelData.id)) Qt.callLater(pg.showStep) }
                     }
                 }
             }
@@ -113,31 +124,39 @@ Page {
                 Field { id: addr; objectName: "add:address"; width: 260; placeholderText: "for example 192.168.0.42"; Accessible.name: "Its address on your home network"; onAccepted: if (go.enabled) go.clicked() }
                 PillButton {
                     id: go; objectName: "add:connect"; enabled: pg.link ? pg.link.homeOn : false; text: "Connect"; anchors.verticalCenter: parent.verticalCenter
-                    onClicked: { addrError.text = pg.link.connectTo(addr.text, false); if (addrError.text === "") { code.clear(); code.focusIt() } }
+                    onClicked: { addrError.text = pg.link.connectTo(addr.text, false); if (addrError.text === "") Qt.callLater(pg.showStep) }
                 }
             }
             Note { id: addrError; objectName: "add:addresserror"; width: parent.width; tone: "warn"; visible: text !== "" }
         }
     }
 
-    // Step 2: type the code
+    // Another PC asked to pair: type the code it shows.
     Card {
+        objectName: "add:incoming"
         visible: pg.step === "code"
         width: pg.contentW
         Column {
             width: parent.width; spacing: 14
-            Txt { text: "Type the code shown on " + Theme.pcName(pg.link ? pg.link.pairWith : ""); font.pixelSize: 15; font.weight: Font.Bold; width: parent.width; wrapMode: Text.Wrap }
+            Txt { text: Theme.pcName(pg.link ? pg.link.pairWith : "") + " wants to pair with this PC"; font.pixelSize: 15; font.weight: Font.Bold; width: parent.width; wrapMode: Text.Wrap }
+            Txt { text: "Type the code shown on " + Theme.pcName(pg.link ? pg.link.pairWith : "") + ":"; color: pg.t.dim; width: parent.width; wrapMode: Text.Wrap }
             CodeBoxes { id: code; onSubmitted: pairBtn.clicked() }
+            // A wrong code can be told later (the real Link asks the other
+            // PC first), so the boxes empty when a try is used up.
+            Connections {
+                target: pg.link
+                function onTriesLeftChanged() { if (pg.step === "code" && pg.link.triesLeft < 3) code.clear() }
+            }
             Note {
                 width: parent.width
-                text: "The code never travels over the network, so nobody else can listen in. Three wrong tries and the code stops working. It works for "
+                text: "If you didn't start pairing on that PC, press Not now. Three wrong tries and the code stops working. It works for "
                       + (pg.link ? Theme.clock(pg.link.secondsLeft) : "5:00") + " more."
             }
             Note { objectName: "add:codeerror"; width: parent.width; tone: "warn"; icon: "warn"; text: pg.link ? pg.link.pairError : ""; visible: text !== "" }
             Row {
                 spacing: 8
                 PillButton { id: pairBtn; objectName: "add:submit"; text: "Pair"; primary: true; onClicked: { if (code.text === "") return; if (!pg.link.submitCode(code.text) && code.text.length === 6) code.clear() } }
-                PillButton { objectName: "add:cancel"; text: "Cancel"; onClicked: pg.link.cancelPair() }
+                PillButton { id: notNow; objectName: "add:notnow"; text: "Not now"; onClicked: pg.link.cancelPair() }
             }
         }
     }

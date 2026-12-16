@@ -22,3 +22,76 @@ project's own drawings.
 
 Lantern Link is not made by, approved by or affiliated with Beacn. It uses
 none of Beacn's code or artwork.
+
+## The Lantern Link app
+
+The app (`app/`, program `lantern-link`) is built on the shared Link code
+above. It also uses:
+
+- **Qt 6** (Qt Quick, Qt Widgets, Qt Gui, Qt Core), The Qt Company and
+  others, under the GNU LGPL 3.0. Qt is not copied into this repo: the app
+  uses the Qt already on the PC, as a shared library. When we hand out a
+  build that bundles Qt (an AppImage, say), Qt's license texts and a way to
+  get its source must go with it.
+- **PipeWire**, under the MIT license, also not copied in: the app uses the
+  PipeWire already on the PC to move sound.
+- **CXX-Qt** 0.10.0 (Klarälvdalens Datakonsult AB, a KDAB Group company,
+  MIT OR Apache-2.0), copied unchanged into `crates/cxx-qt/` with both
+  license texts in `crates/cxx-qt/LICENSES/` (see
+  `crates/cxx-qt/UPSTREAM.md`).
+- **CXX** 1.0.206 (David Tolnay, MIT OR Apache-2.0), copied unchanged into
+  `crates/cxx/`, each crate with its own license files (see
+  `crates/cxx/UPSTREAM.md`).
+
+Checked on 2026-12-16 with `cargo tree -p lantern-link-app` for x86_64
+Linux: these are the libraries the app adds on top of the ones in
+[crates/THIRD_PARTY_NOTICES.md](crates/THIRD_PARTY_NOTICES.md). All are
+permissive (MIT, Apache-2.0, Zlib or Unlicense); none is GPL or any other
+copyleft license. Some are only used while building and don't end up in
+the program. When we hand out built copies, the license text of each
+library in the program must ship with them.
+
+| Library | Version | License | Source |
+|---|---|---|---|
+| anyhow | 1.0.105 | MIT OR Apache-2.0 | https://github.com/dtolnay/anyhow |
+| cc | 1.14.0 | MIT OR Apache-2.0 | https://github.com/rust-lang/cc-rs |
+| clang-format | 0.3.0 | MIT OR Apache-2.0 | https://github.com/KDAB/clang-format-rs |
+| codespan-reporting | 0.11.1 | Apache-2.0 | https://github.com/brendanzab/codespan |
+| codespan-reporting | 0.13.1 | Apache-2.0 | https://github.com/brendanzab/codespan |
+| convert_case | 0.6.0 | MIT | https://github.com/rutrum/convert-case |
+| cxx | 1.0.206 | MIT OR Apache-2.0 | https://github.com/dtolnay/cxx |
+| cxx-gen | 0.7.206 | MIT OR Apache-2.0 | https://github.com/dtolnay/cxx |
+| cxx-qt | 0.10.0 | MIT OR Apache-2.0 | https://github.com/KDAB/cxx-qt |
+| cxx-qt-build | 0.10.0 | MIT OR Apache-2.0 | https://github.com/KDAB/cxx-qt |
+| cxx-qt-gen | 0.10.0 | MIT OR Apache-2.0 | https://github.com/KDAB/cxx-qt |
+| cxx-qt-lib | 0.10.0 | MIT OR Apache-2.0 | https://github.com/KDAB/cxx-qt |
+| cxx-qt-macro | 0.10.0 | MIT OR Apache-2.0 | https://github.com/KDAB/cxx-qt |
+| cxxbridge-flags | 1.0.206 | MIT OR Apache-2.0 | https://github.com/dtolnay/cxx |
+| cxxbridge-macro | 1.0.206 | MIT OR Apache-2.0 | https://github.com/dtolnay/cxx |
+| equivalent | 1.0.3 | Apache-2.0 OR MIT | https://github.com/indexmap-rs/equivalent |
+| find-msvc-tools | 0.1.18 | MIT OR Apache-2.0 | https://github.com/rust-lang/cc-rs |
+| foldhash | 0.2.0 | Zlib | https://github.com/orlp/foldhash |
+| hashbrown | 0.17.2 | MIT OR Apache-2.0 | https://github.com/rust-lang/hashbrown |
+| indexmap | 2.15.0 | Apache-2.0 OR MIT | https://github.com/indexmap-rs/indexmap |
+| indoc | 2.0.9 | MIT OR Apache-2.0 | https://github.com/dtolnay/indoc |
+| itoa | 1.0.19 | MIT OR Apache-2.0 | https://github.com/dtolnay/itoa |
+| jobserver | 0.1.36 | MIT OR Apache-2.0 | https://github.com/rust-lang/jobserver-rs |
+| link-cplusplus | 1.0.12 | MIT OR Apache-2.0 | https://github.com/dtolnay/link-cplusplus |
+| memchr | 2.8.4 | Unlicense OR MIT | https://github.com/BurntSushi/memchr |
+| qt-build-utils | 0.10.0 | MIT OR Apache-2.0 | https://github.com/KDAB/cxx-qt |
+| rustversion | 1.0.23 | MIT OR Apache-2.0 | https://github.com/dtolnay/rustversion |
+| serde | 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
+| serde_core | 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
+| serde_derive | 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
+| serde_json | 1.0.157 | MIT OR Apache-2.0 | https://github.com/serde-rs/json |
+| shlex | 2.0.1 | MIT OR Apache-2.0 | https://github.com/comex/rust-shlex |
+| static_assertions | 1.1.0 | MIT OR Apache-2.0 | https://github.com/nvzqz/static-assertions-rs |
+| syn | 3.0.10 | MIT OR Apache-2.0 | https://github.com/dtolnay/syn |
+| termcolor | 1.4.1 | Unlicense OR MIT | https://github.com/BurntSushi/termcolor |
+| thiserror | 1.0.69 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror |
+| thiserror-impl | 1.0.69 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror |
+| unicode-segmentation | 1.14.0 | MIT OR Apache-2.0 | https://github.com/unicode-rs/unicode-segmentation |
+| unicode-width | 0.1.14 | MIT OR Apache-2.0 | https://github.com/unicode-rs/unicode-width |
+| unicode-width | 0.2.3 | MIT OR Apache-2.0 | https://github.com/unicode-rs/unicode-width |
+| which | 8.0.7 | MIT | https://github.com/harryfei/which-rs |
+| zmij | 1.0.23 | MIT | https://github.com/dtolnay/zmij |

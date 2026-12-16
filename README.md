@@ -21,24 +21,24 @@ can use it to:
 - send sound to a friend's or a second home's PC over the internet
 
 > **Early, not released yet.** There is no download yet. The shared Lantern
-> Link code (pairing, the lock and the sound link) and its test app now live
-> in this repo, and [Lantern Audio](https://github.com/Fett-Ohart/Lantern-Audio)
-> builds on it. The standalone app's window is here too, running on a pretend
-> backend until it's joined to that code (see
-> [Moving the code here](docs/MOVING-THE-CODE.md)).
+> Link code (pairing, the lock and the sound link), its test app and the
+> standalone app now live in this repo, and
+> [Lantern Audio](https://github.com/Fett-Ohart/Lantern-Audio) builds on the
+> same code (see [Moving the code here](docs/MOVING-THE-CODE.md)).
 
 ## The app
 
 The Lantern Link window is built and in this repo ([app/qml](app/qml)). It
 uses the same look as Lantern Audio: the Manrope font, Solar icons and the
-four styles (Midnight, Ember, Daylight and Console). For now it runs on a
-pretend backend with made-up PCs, so you can see and try every screen, but it
-doesn't send sound yet. It gets the real sound code when that moves here from
-Lantern Audio. These pictures are taken from the real window.
+four styles (Midnight, Ember, Daylight and Console). It runs on the real Link
+code in this repo: it finds and pairs PCs, sends and plays sound through
+PipeWire, and opens the router only while "Link with a PC in another home"
+is on. These
+pictures are taken from the real window, with made-up PCs.
 
 | Your PCs | Add a PC |
 | --- | --- |
-| <img src="assets/app/your-pcs-midnight.png" alt="Your PCs: a paired PC that sends and receives, with its sound meters, and one that isn't on"> | <img src="assets/app/add-a-pc-code.png" alt="Add a PC: typing the six-digit code shown on the other PC"> |
+| <img src="assets/app/your-pcs-midnight.png" alt="Your PCs: a paired PC that sends and receives, with its sound meters, and one that isn't on"> | <img src="assets/app/add-a-pc-show-code.png" alt="Add a PC: the six-digit code to type on the other PC"> |
 
 | A PC in another home | Settings |
 | --- | --- |
@@ -54,7 +54,14 @@ The other looks:
 | --- | --- | --- |
 | <img src="assets/app/your-pcs-ember.png" alt="Your PCs in the Ember look"> | <img src="assets/app/your-pcs-daylight.png" alt="Your PCs in the Daylight look"> | <img src="assets/app/your-pcs-console.png" alt="Your PCs in the Console look"> |
 
-To try the window yourself (needs Python and PySide6 6.5 or newer):
+To build the app (needs Rust, Qt 6 and PipeWire's development files):
+
+```
+cargo build --release -p lantern-link-app
+./target/release/lantern-link
+```
+
+To try just the window on made-up PCs (needs Python and PySide6 6.5 or newer):
 
 ```
 python3 tools/run_window.py
@@ -66,8 +73,9 @@ sound code is written down in [docs/APP-WINDOW.md](docs/APP-WINDOW.md).
 
 ## What it looks like
 
-These are mock-ups of the planned standalone app, drawn in Lantern's
-default Midnight look. They are not screenshots of a finished app.
+These drawings were made before the app was built, in Lantern's default
+Midnight look. The pictures under [The app](#the-app) are from the real
+window.
 
 | Pair a PC | Your PCs |
 | --- | --- |
@@ -81,20 +89,20 @@ PCs has to be reachable from outside on UDP port 47800:
 
 - **Router with UPnP on:** most home routers have an automatic setting
   called UPnP. When it's on, Lantern Link asks the router to open that one
-  port to this one PC while you're linked, and closes it again afterwards.
+  port to this one PC while "Link with a PC in another home" is on, and
+  closes it again when you turn that off.
   Nothing else on the PC is opened.
 - **Router with UPnP off:** you can open the port by hand in the router's
   settings ("port forwarding": UDP port 47800 to this PC). Lantern Link
-  shows how, and how to undo it.
+  tells you which port, and you can remove it the same way.
 - **Shared internet address:** some internet providers share one address
   between several homes (called carrier-grade NAT), or there's a second
   router in front of yours. Then nothing from outside can reach that PC, and
   Lantern Link says so. The other PC can often be the reachable one instead.
 
 Only one of the two PCs needs to be reachable. Over the internet the sound
-is always locked. Linking two homes is built into the Link test app today
-and comes to the apps next. It hasn't been tested between two real homes
-yet.
+is always locked. Linking two homes is built into the app, but it hasn't
+been tested between two real homes yet.
 
 ## How it works
 
@@ -107,12 +115,12 @@ yet.
   (ChaCha20-Poly1305) and checked against replays. Over the internet the
   sound is always locked. At home you can choose to turn the lock off for
   the sound only; pairing, keys and every other message stay locked.
-- **No outside services:** the PCs talk straight to each other over UDP:
-  port 47801 between PCs at home, and port 47800 for a PC in another home
-  (in the Link test app today). Nothing goes through a server of ours or
+- **No outside services:** the PCs talk straight to each other over UDP
+  port 47800 (Lantern Audio uses port 47801 between PCs at home). Nothing
+  goes through a server of ours or
   anyone else's. For a PC somewhere else, Lantern Link can ask your home
-  router (UPnP) to open that one port while it is in use, and closes it
-  again afterwards.
+  router (UPnP) to open that one port while "Link with a PC in another
+  home" is on, and closes it again when you turn that off.
 - **Steady sound:** sound goes in 5 ms blocks. The receiving PC keeps a
   small buffer that grows when the connection is uneven and shrinks again
   when it settles, so the delay stays as low as the connection allows.
@@ -140,14 +148,12 @@ yet.
 
 - Two-way Link: each paired PC can send, receive or both, and you pick
   which sound goes where. This is being built inside Lantern Audio now.
-- A standalone Lantern Link app for Linux that works with any sound device
-  through PipeWire.
 - A small Windows app that can send and receive.
-- Finding your other PCs on the network by themselves, so you don't need to
-  type an address.
 
 ## What's in this repo
 
+- `app`: the Lantern Link app: its window (`app/qml`), the code that joins
+  the window to the core (`app/src`) and its PipeWire sound (`app/cpp`).
 - `crates/lantern-link`: the shared core: the network transport, pairing
   steps, which addresses are allowed, the router (UPnP) helper, test sounds
   and privacy-safe reports. Plain Rust with no outside libraries.
@@ -155,17 +161,21 @@ yet.
   sealing, and the key file.
 - `crates/snow`, `crates/spake2`: the copied security libraries, with their
   licenses and `UPSTREAM.md` notes.
+- `crates/cxx`, `crates/cxx-qt`: the copied libraries that join the app's
+  Rust code to its Qt window, with their licenses and `UPSTREAM.md` notes.
 - `crates/lantern-link-tester`: the small test app (Linux and Windows).
 - `docs/LINK.md` and `docs/LINK-TEST.md`: the design notes and test steps.
 
 The copied libraries and their licenses are listed in
-[crates/THIRD_PARTY_NOTICES.md](crates/THIRD_PARTY_NOTICES.md).
+[crates/THIRD_PARTY_NOTICES.md](crates/THIRD_PARTY_NOTICES.md) and, for the
+app, in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 To build and test it you need Rust 1.88 or newer:
 
 ```
 cargo test --release --workspace
 cargo build --release -p lantern-link-tester
+cargo build --release -p lantern-link-app   # also needs Qt 6 and PipeWire's development files
 ```
 
 ## Works great with Lantern Audio
@@ -183,8 +193,9 @@ Lantern Link is free software under the GNU General Public License,
 version 3 or later (GPL-3.0-or-later). See [LICENSE](LICENSE) and
 [AUTHORS](AUTHORS). Outside libraries, fonts and icons are copied into this
 repo with their own licenses kept, and listed in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): so far the Manrope font
-(SIL Open Font License) and Solar icons by 480 Design (CC BY 4.0).
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): the Manrope font (SIL
+Open Font License), Solar icons by 480 Design (CC BY 4.0), and the CXX and
+CXX-Qt libraries (MIT or Apache-2.0).
 
 The pictures in `assets/` are our own drawings, made by
 `tools/make_pictures.py`. The text in them uses the Manrope font (SIL Open

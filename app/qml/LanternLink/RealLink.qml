@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lantern Link contributors
+// The working Lantern Link, as the window sees it: the same properties and
+// functions as the pretend one (sim/SimLink.qml, docs/APP-WINDOW.md), read
+// from and passed to LinkCore (src/core.rs), which runs the Link core.
+//
+// LinkCore answers in JSON. Everything here is a thin copy of its answers:
+// the core decides, this only passes things along.
+import QtQuick
+import LanternLink
+
+QtObject {
+    id: link
+
+    property int revision: 0
+
+    // ---- This PC ---------------------------------------------------------
+    property string name: "Lantern PC"
+    property bool homeOn: true
+    property bool lockOn: true
+    property bool lanternAudioRunning: false
+    property bool firstRun: true
+    property string style: "midnight"
+    property bool metering: true
+
+    // ---- PCs -------------------------------------------------------------
+    property var peers: []
+    property var found: []
+    property var mics: []
+    property var outputs: []
+
+    // ---- Pairing ---------------------------------------------------------
+    property string pairState: "idle"
+    property string shownCode: ""
+    property string pairWith: ""
+    property int triesLeft: 3
+    property int secondsLeft: 300
+    property string pairError: ""
+
+    // ---- A PC in another home --------------------------------------------
+    property bool awayOn: false
+    property string routerState: "checking"
+    property string publicAddress: ""
+
+    // ---- Window and tray -------------------------------------------------
+    property bool startAtLogin: true
+    property bool closeToTray: true
+    property bool minimizeToTray: true
+    property bool ownTitleBar: true
+
+    // ---- Only in the working version ---------------------------------------
+    // A plain sentence when Link can't run (its network port is taken, say),
+    // otherwise "".
+    property string trouble: ""
+    property string loginTrouble: ""
+    property string version: ""
+    // False when PipeWire couldn't be reached, so no sound can move.
+    property bool soundWorks: true
+
+    // ---- Talking to the core -----------------------------------------------
+    // A question that changes nothing (safe inside a binding).
+    function _ask(cmd, args) {
+        var answer = LinkCore.call(cmd, JSON.stringify(args || []))
+        try { return JSON.parse(answer) } catch (e) { return false }
+    }
+    // A command: the window shows its result at once.
+    function _call(cmd, args) {
+        var v = _ask(cmd, args)
+        _poll()
+        return v
+    }
+
+    // True while copying the core's answer in, so the settings written
+    // below aren't sent straight back to it.
+    property bool _syncing: false
+    property string _peersText: "[]"
+    property string _foundText: "[]"
+    property string _reportKey: ""
+    function _poll() {
+        // Not inside itself: a window handler that sends a command while an
+        // answer is being copied in waits for the next poll (100 ms).
+        if (_syncing) return
+        var text = LinkCore.poll()
+        if (text === "") return
+        var s
+        try { s = JSON.parse(text) } catch (e) { return }
+        // Only a whole answer: one with a missing piece is skipped, so the
+        // window keeps what it last showed.
+        if (!_whole(s)) return
+        _syncing = true
+        try { _copy(s) } catch (e) { console.warn("Lantern Link: skipped an answer it couldn't read") }
+        _syncing = false
+    }
+    function _whole(s) {
+        if (s === null || typeof s !== "object" || Array.isArray(s)) return false
+        var text = ["name", "style", "pairWith", "shownCode", "pairError", "routerState", "publicAddress", "trouble", "pairState"]
+        var flags = ["homeOn", "lockOn", "awayOn", "lanternAudioRunning", "firstRun", "startAtLogin", "closeToTray", "minimizeToTray", "ownTitleBar", "soundWorks"]
+        for (var i = 0; i < text.length; ++i) if (typeof s[text[i]] !== "string") return false
+        for (i = 0; i < flags.length; ++i) if (typeof s[flags[i]] !== "boolean") return false
+        if (typeof s.triesLeft !== "number" || typeof s.secondsLeft !== "number") return false
+        return Array.isArray(s.peers) && Array.isArray(s.found) && Array.isArray(s.mics) && Array.isArray(s.outputs)
+    }
+    function _copy(s) {
+        name = s.name; homeOn = s.homeOn; lockOn = s.lockOn; awayOn = s.awayOn
+        lanternAudioRunning = s.lanternAudioRunning; firstRun = s.firstRun
+        style = s.style; startAtLogin = s.startAtLogin; closeToTray = s.closeToTray
+        minimizeToTray = s.minimizeToTray; ownTitleBar = s.ownTitleBar
+        if (JSON.stringify(s.mics) !== JSON.stringify(mics)) mics = s.mics
+        if (JSON.stringify(s.outputs) !== JSON.stringify(outputs)) outputs = s.outputs
+        pairWith = s.pairWith; shownCode = s.shownCode; triesLeft = s.triesLeft
+        secondsLeft = s.secondsLeft; pairError = s.pairError
+        routerState = s.routerState; publicAddress = s.publicAddress
+        trouble = s.trouble; soundWorks = s.soundWorks
+        loginTrouble = typeof s.loginTrouble === "string" ? s.loginTrouble : ""
+        if (typeof s.version === "string") version = s.version
+        var changed = false
+        var p = JSON.stringify(s.peers), f = JSON.stringify(s.found)
+        if (p !== _peersText) { _peersText = p; peers = s.peers; changed = true }
+        if (f !== _foundText) { _foundText = f; found = s.found; changed = true }
+        // Report a problem redraws on revision, so it also goes up when
+        // something the report tells changes.
+        var k = JSON.stringify([s.lockOn, s.homeOn, s.awayOn, s.routerState, s.soundWorks, s.trouble, s.pairState])
+        if (k !== _reportKey) { _reportKey = k; changed = true }
+        // Last, so the step's details are in place when the window reacts.
+        pairState = s.pairState
+        if (changed) revision++
+    }
+    Component.onCompleted: _poll()
+
+    // Settings the window writes as plain property changes.
+    onStyleChanged: if (!_syncing) _call("set", ["style", style])
+    onFirstRunChanged: if (!_syncing) _call("set", ["firstRun", firstRun])
+    onCloseToTrayChanged: if (!_syncing) _call("set", ["closeToTray", closeToTray])
+    onMinimizeToTrayChanged: if (!_syncing) _call("set", ["minimizeToTray", minimizeToTray])
+    onOwnTitleBarChanged: if (!_syncing) _call("set", ["ownTitleBar", ownTitleBar])
+    // The login entry can fail to save: the core then turns the switch back
+    // off, and the next poll shows it.
+    onStartAtLoginChanged: if (!_syncing) _call("set", ["startAtLogin", startAtLogin])
+
+    function peer(id) {
+        for (var i = 0; i < peers.length; i++) if (peers[i].id === id) return peers[i]
+        return null
+    }
+    function setMode(id, mode) { return _call("setMode", [id, mode]) === true }
+    function setSource(id, source) { return _call("setSource", [id, source]) === true }
+    function setMix(id, mix) { return _call("setMix", [id, mix]) === true }
+    function setMic(id, index) { return _call("setMic", [id, index]) === true }
+    function setOutput(id, index) { return _call("setOutput", [id, index]) === true }
+    function setPaused(id, on) { return _call("setPaused", [id, !!on]) === true }
+    function remove(id) { return _call("remove", [id]) === true }
+    function rename(newName) { var n = _call("rename", [String(newName)]); return typeof n === "string" ? n : name }
+
+    // ---- Meters ------------------------------------------------------------
+    property int levelTick: 0
+    property var _levels: ({})
+    function level(id, ch) {
+        var l = _levels[id]
+        return l ? l[ch ? 1 : 0] : 0
+    }
+
+    // ---- Pairing -------------------------------------------------------------
+    function startPair(foundId) { return _call("startPair", [foundId]) === true }
+    function checkAddress(text) { var v = _ask("checkAddress", [String(text)]); return typeof v === "string" ? v : "" }
+    function connectTo(text, overInternet) { var v = _call("connectTo", [String(text), !!overInternet]); return typeof v === "string" ? v : "" }
+    function submitCode(code) { return _call("submitCode", [String(code)]) === true }
+    function cancelPair() { _call("cancelPair", []) }
+
+    // ---- Settings ------------------------------------------------------------
+    function setLock(on) { _call("setLock", [!!on]) }
+    function setHome(on) { _call("setHome", [!!on]) }
+    function setAway(on) { _call("setAway", [!!on]) }
+    function reportText() { var v = _ask("reportText", []); return typeof v === "string" ? v : "" }
+
+    property Timer _pollTimer: Timer {
+        interval: 100; repeat: true; running: true
+        onTriggered: link._poll()
+    }
+    property Timer _meterTimer: Timer {
+        interval: 60; repeat: true; running: link.metering
+        onTriggered: {
+            var text = LinkCore.levels()
+            try { link._levels = JSON.parse(text) } catch (e) { link._levels = ({}) }
+            link.levelTick++
+        }
+    }
+}

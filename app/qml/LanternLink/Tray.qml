@@ -21,7 +21,7 @@ Platform.SystemTrayIcon {
                 return (p.mode === "receive" ? "Playing from " : (p.mode === "both" ? "Linked with " : "Sending to ")) + (p.name || "the other PC")
         }
         if (online === 0) return "No PCs connected"
-        return paused > 0 ? "Sound paused" : "Connected, no sound set to go"
+        return paused > 0 ? "Sound paused" : "Connected, sound is off"
     }
     // Shown once the icon is set, so the desktop never gets an empty one.
     Component.onCompleted: visible = true

@@ -1,0 +1,265 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lantern Link contributors
+//! "Start Lantern Link when I log in": a desktop entry in the person's own
+//! autostart folder (`$XDG_CONFIG_HOME/autostart`, usually
+//! `~/.config/autostart`), the standard place KDE, GNOME and the other
+//! desktops look. It lives in the person's home folder, so it needs no
+//! password and survives SteamOS updates. Started that way, Lantern Link
+//! waits in the tray, ready to link with your PCs.
+//!
+//! On by default once the welcome page is done. The file itself is the setting: turning it off removes
+//! the file.
+
+use std::path::{Path, PathBuf};
+
+/// The file's name. Desktops match autostart entries by name, so a
+/// system-wide entry of the same name (from a distro package, later) is
+/// replaced by the person's own choice here.
+pub const FILE_NAME: &str = "lantern-link.desktop";
+/// Marks the entry as ours.
+const MARK: &str = "X-Lantern-Link-Login=true";
+
+pub mod msg {
+    pub const NOT_WRITTEN: &str = "Lantern Link couldn't add itself to your login programs. Check that your home folder has free space.";
+    pub const NOT_REMOVED: &str = "Lantern Link couldn't take itself out of your login programs.";
+    pub const NO_PROGRAM: &str =
+        "Lantern Link couldn't tell where it's installed, so it can't start itself at login.";
+}
+
+/// `~/.config/autostart/lantern-link.desktop`.
+pub fn autostart_path() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(base.join("autostart").join(FILE_NAME))
+}
+
+/// The program to start at login. An AppImage runs from a folder that is
+/// gone after it quits, so its own file (`$APPIMAGE`) is used instead.
+pub fn program() -> Option<PathBuf> {
+    // Only when this program really runs from inside that AppImage: the
+    // value can be passed on from another AppImage that started this one.
+    let exe = std::env::current_exe().ok();
+    let inside = std::env::var_os("APPDIR")
+        .map(PathBuf::from)
+        .is_some_and(|d| d.is_absolute() && exe.as_ref().is_some_and(|e| e.starts_with(&d)));
+    let appimage = std::env::var_os("APPIMAGE")
+        .map(PathBuf::from)
+        .filter(|p| inside && p.is_absolute() && p.is_file());
+    appimage
+        .or_else(|| std::env::current_exe().ok())
+        .filter(|p| p.is_absolute())
+}
+
+/// Quote a path for a desktop entry's `Exec=` line. The quoting rules
+/// apply on top of the file's own backslash escapes, so a backslash needs
+/// four, and `"`, `` ` `` and `$` need two before them. `%` is doubled.
+/// Paths with line breaks or other control characters are refused.
+pub fn exec_quote(path: &Path) -> Option<String> {
+    let s = path.to_str()?;
+    if s.chars().any(char::is_control) {
+        return None;
+    }
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\\\\\"),
+            '"' | '`' | '$' => {
+                out.push_str("\\\\");
+                out.push(c);
+            }
+            '%' => out.push_str("%%"),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    Some(out)
+}
+
+/// The desktop entry that starts `program` hidden in the tray.
+pub fn entry(program: &Path) -> Option<String> {
+    let exec = exec_quote(program)?;
+    Some(format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Name=Lantern Link\n\
+         Comment=Waits in the tray, ready to link your PCs\n\
+         Exec={exec} login\n\
+         Icon=lantern-link\n\
+         Terminal=false\n\
+         NoDisplay=true\n\
+         X-GNOME-Autostart-enabled=true\n\
+         X-KDE-autostart-phase=2\n\
+         {MARK}\n"
+    ))
+}
+
+/// Whether the entry is there.
+pub fn is_on_at(path: &Path) -> bool {
+    path.is_file() && !std::fs::read_to_string(path).is_ok_and(|t| turned_off_elsewhere(&t))
+}
+
+/// The desktop's own startup settings can switch an entry off without
+/// removing it (Linux Mint's Startup Applications, GNOME Tweaks, KDE).
+fn turned_off_elsewhere(text: &str) -> bool {
+    text.lines().map(str::trim).any(|l| {
+        let l = l.replace(' ', "");
+        l.eq_ignore_ascii_case("Hidden=true")
+            || l.eq_ignore_ascii_case("X-GNOME-Autostart-enabled=false")
+    })
+}
+
+/// Add or remove the entry.
+pub fn set_at(path: &Path, on: bool, program: Option<&Path>) -> Result<(), &'static str> {
+    if !on {
+        return match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(msg::NOT_REMOVED),
+        };
+    }
+    let text = entry(program.ok_or(msg::NO_PROGRAM)?).ok_or(msg::NO_PROGRAM)?;
+    write_whole(path, &text).map_err(|_| msg::NOT_WRITTEN)
+}
+
+/// If the entry is on but points at an old place (an AppImage that was
+/// moved, say), point it at this copy. Entries that aren't ours are left
+/// alone.
+pub fn refresh_at(path: &Path, program: Option<&Path>) {
+    let Ok(old) = std::fs::read_to_string(path) else {
+        return;
+    };
+    if !old.contains(MARK) || turned_off_elsewhere(&old) {
+        return;
+    }
+    let Some(new) = program.and_then(entry) else {
+        return;
+    };
+    if old != new && write_whole(path, &new).is_err() {
+        eprintln!("Lantern Link couldn't update its login entry.");
+    }
+}
+
+fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("no folder"))?;
+    std::fs::create_dir_all(dir)?;
+    let tmp = path.with_extension("desktop.tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path)
+}
+
+/// The same, for the person's own autostart folder.
+pub fn is_on() -> bool {
+    autostart_path().is_some_and(|p| is_on_at(&p))
+}
+
+pub fn set(on: bool) -> Result<(), &'static str> {
+    let path = autostart_path().ok_or(if on {
+        msg::NOT_WRITTEN
+    } else {
+        msg::NOT_REMOVED
+    })?;
+    set_at(&path, on, program().as_deref())
+}
+
+pub fn refresh() {
+    if let Some(path) = autostart_path() {
+        refresh_at(&path, program().as_deref());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d =
+            std::env::temp_dir().join(format!("lantern-autostart-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d.join("autostart").join(FILE_NAME)
+    }
+
+    #[test]
+    fn quoting_follows_the_desktop_entry_rules() {
+        assert_eq!(
+            exec_quote(Path::new("/usr/bin/lantern-link")).unwrap(),
+            "\"/usr/bin/lantern-link\""
+        );
+        assert_eq!(
+            exec_quote(Path::new("/home/a b/Lantern Link.AppImage")).unwrap(),
+            "\"/home/a b/Lantern Link.AppImage\""
+        );
+        assert_eq!(
+            exec_quote(Path::new("/x/$HOME/`a`/\"q\"")).unwrap(),
+            "\"/x/\\\\$HOME/\\\\`a\\\\`/\\\\\"q\\\\\"\""
+        );
+        assert_eq!(
+            exec_quote(Path::new("/x/back\\slash")).unwrap(),
+            "\"/x/back\\\\\\\\slash\""
+        );
+        assert_eq!(exec_quote(Path::new("/x/100%")).unwrap(), "\"/x/100%%\"");
+        assert!(exec_quote(Path::new("/x/line\nbreak")).is_none());
+        assert!(exec_quote(Path::new("/x/tab\there")).is_none());
+    }
+
+    #[test]
+    fn the_entry_starts_hidden_and_is_marked_as_ours() {
+        let e = entry(Path::new("/opt/Lantern Link.AppImage")).unwrap();
+        assert!(e.starts_with("[Desktop Entry]\n"));
+        assert!(e.contains("\nExec=\"/opt/Lantern Link.AppImage\" login\n"));
+        assert!(e.contains("\nTerminal=false\n"));
+        assert!(e.contains(MARK));
+        assert_eq!(e.lines().filter(|l| l.starts_with("Exec=")).count(), 1);
+    }
+
+    #[test]
+    fn turning_it_on_and_off() {
+        let p = tmp("onoff");
+        assert!(!is_on_at(&p));
+        set_at(&p, true, Some(Path::new("/usr/bin/lantern-link"))).unwrap();
+        assert!(is_on_at(&p));
+        assert!(
+            std::fs::read_to_string(&p)
+                .unwrap()
+                .contains("Exec=\"/usr/bin/lantern-link\" login")
+        );
+        assert!(!p.with_extension("desktop.tmp").exists());
+        set_at(&p, false, None).unwrap();
+        assert!(!is_on_at(&p));
+        // Off twice is fine.
+        set_at(&p, false, None).unwrap();
+        // No program known: says so, writes nothing.
+        assert_eq!(set_at(&p, true, None), Err(msg::NO_PROGRAM));
+        // Switched off in the desktop's own startup settings: off here too,
+        // and left as the desktop wrote it.
+        set_at(&p, true, Some(Path::new("/usr/bin/lantern-link"))).unwrap();
+        let off = std::fs::read_to_string(&p).unwrap() + "X-GNOME-Autostart-enabled=false\n";
+        std::fs::write(&p, &off).unwrap();
+        assert!(!is_on_at(&p));
+        refresh_at(&p, Some(Path::new("/opt/other/lantern-link")));
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), off);
+        assert!(!is_on_at(&p));
+    }
+
+    #[test]
+    fn a_moved_program_is_followed_but_other_entries_are_left_alone() {
+        let p = tmp("refresh");
+        set_at(&p, true, Some(Path::new("/old/Lantern.AppImage"))).unwrap();
+        refresh_at(&p, Some(Path::new("/new/Lantern.AppImage")));
+        let t = std::fs::read_to_string(&p).unwrap();
+        assert!(t.contains("/new/Lantern.AppImage") && !t.contains("/old/"));
+        std::fs::write(&p, "[Desktop Entry]\nExec=something-else\n").unwrap();
+        refresh_at(&p, Some(Path::new("/new/Lantern.AppImage")));
+        assert_eq!(
+            std::fs::read_to_string(&p).unwrap(),
+            "[Desktop Entry]\nExec=something-else\n"
+        );
+        // Nothing there: nothing is made.
+        let q = tmp("none");
+        refresh_at(&q, Some(Path::new("/new/Lantern.AppImage")));
+        assert!(!q.exists());
+    }
+}

@@ -34,8 +34,10 @@ QtObject {
     readonly property var outputs: ["Speakers (default)", "Headphones", "A virtual cable, for OBS"]
 
     // ---- Pairing ---------------------------------------------------------
-    // idle, code (typing the other PC's code), showing (another PC asked to
-    // pair: show shownCode for it to type), done, failed
+    // idle, showing (this PC started pairing: show shownCode for the other
+    // PC to type), code (another PC asked to pair: type the code it shows),
+    // done, failed. This is the way round the real Link pairs: the PC where
+    // Pair was pressed shows the code.
     property string pairState: "idle"
     property string shownCode: ""
     property bool _pairAway: false
@@ -43,13 +45,21 @@ QtObject {
     property int triesLeft: 3
     property int secondsLeft: 300
     property string pairError: ""
-    readonly property string simCode: "482917"   // what the other PC "shows" in this pretend version
+    readonly property string simCode: "482917"   // the code in this pretend version, shown here or "shown" on the other PC
 
     // ---- A PC in another home --------------------------------------------
     property bool awayOn: false
     // routerState: "checking" | "open" | "refused" | "shared"
     property string routerState: "open"
     readonly property string publicAddress: awayOn && routerState === "open" ? "203.0.113.24" : ""
+
+    // ---- Problems --------------------------------------------------------
+    // A plain sentence when Link can't run (its network port is taken, say).
+    property string trouble: ""
+    property string version: "0.1.0"
+    property string loginTrouble: ""             // why "Start when I log in" turned itself off
+    // False when this PC's sound system couldn't be reached.
+    property bool soundWorks: true
 
     // ---- Window and tray -------------------------------------------------
     property bool startAtLogin: true
@@ -123,17 +133,25 @@ QtObject {
             if (found[i].id === foundId) {
                 pairWith = found[i].name
                 _pairAway = false
-                pairState = "code"; triesLeft = 3; secondsLeft = 300; pairError = ""
+                shownCode = simCode
+                pairState = "showing"; triesLeft = 3; secondsLeft = 300; pairError = ""
                 return true
             }
         }
         return false
     }
-    // An address typed by hand: four numbers 0-255, or a plain host name.
+    // An address typed by hand: four numbers 0-255, or a plain host name,
+    // either one perhaps with ":" and a port.
     // Returns "" when it looks fine, or a plain reason when it doesn't.
     function checkAddress(text) {
         var a = String(text).trim()
         if (a === "") return "Type the other PC's address first."
+        var colon = a.lastIndexOf(":")
+        if (colon > 0 && a.indexOf(":") === colon) {
+            var port = a.substring(colon + 1)
+            if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) return "The number after the colon has to be between 1 and 65535."
+            a = a.substring(0, colon)
+        }
         var m = a.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
         if (m) {
             for (var i = 1; i <= 4; i++) if (Number(m[i]) > 255) return "That address has a number bigger than 255. Check it for a typo."
@@ -151,48 +169,57 @@ QtObject {
         if (pairState === "code" || pairState === "showing") return "Another pairing is under way. Finish or stop it first."
         _pairAway = !!overInternet
         pairWith = "the other PC"
-        pairState = "code"; triesLeft = 3; secondsLeft = 300; pairError = ""
+        shownCode = simCode
+        pairState = "showing"; triesLeft = 3; secondsLeft = 300; pairError = ""
         return ""
     }
     function submitCode(code) {
         if (pairState !== "code") return false
         var c = String(code).replace(/\s/g, "")
         if (!/^\d{6}$/.test(c)) { pairError = "The code has six digits."; return false }
-        if (c === simCode) {
-            pairState = "done"; pairError = ""
-            // A PC paired by address tells its name while pairing.
-            var name = pairWith === "the other PC" ? "Media PC" : pairWith
-            var n = 1
-            while (_peer("p" + n) >= 0) n++
-            peers = peers.concat([{ id: "p" + n, name: name, online: true, paused: false, mode: "both", source: "all", mic: 0, mix: "stream", output: 0, delayMs: 38, away: _pairAway }])
-            pairWith = name
-            found = found.filter(function (f) { return f.name !== name })
-            revision++
-            return true
-        }
+        if (c === simCode) { _paired(); return true }
         triesLeft -= 1
         if (triesLeft <= 0) {
             pairState = "failed"
-            pairError = "Three wrong tries, so this code has stopped working. Start pairing again to get a new code."
+            pairError = "Three wrong tries, so this code has stopped working. To try again, start pairing on the other PC."
         } else {
             pairError = "That code didn't match. " + (triesLeft === 1 ? "One more try." : "Two more tries.")
         }
         return false
     }
+    function _paired() {
+        pairState = "done"; pairError = ""; shownCode = ""
+        // A PC paired by address tells its name while pairing.
+        var name = pairWith === "the other PC" ? "Media PC" : pairWith
+        var n = 1
+        while (_peer("p" + n) >= 0) n++
+        peers = peers.concat([{ id: "p" + n, name: name, online: true, paused: false, mode: "both", source: "all", mic: 0, mix: "stream", output: 0, delayMs: 38, away: _pairAway }])
+        pairWith = name
+        found = found.filter(function (f) { return f.name !== name })
+        revision++
+    }
     function cancelPair() { pairState = "idle"; pairError = ""; pairWith = ""; shownCode = "" }
 
-    // Pretend only: another PC asks to pair, then types the code shown here.
+    // Pretend only: another PC asks to pair, and shows a code to type here.
     // A request is turned away while home linking is off, during the welcome
     // page, or while another pairing is under way.
     function simIncoming(otherName) {
         if (!homeOn || firstRun || pairState === "code" || pairState === "showing") return false
-        pairWith = otherName; _pairAway = false; shownCode = simCode
-        pairState = "showing"; secondsLeft = 300; pairError = ""
+        pairWith = otherName; _pairAway = false; shownCode = ""
+        pairState = "code"; triesLeft = 3; secondsLeft = 300; pairError = ""
         return true
     }
+    // Pretend only: the other PC types the code shown here, right or wrong.
     function simOtherTyped(right) {
         if (pairState !== "showing") return
-        if (right) { pairState = "code"; submitCode(shownCode) } else { cancelPair() }
+        if (right) { _paired(); return }
+        triesLeft -= 1
+        if (triesLeft <= 0) {
+            pairState = "failed"; shownCode = ""
+            pairError = "The code was typed wrong three times on the other PC, so it has stopped working. Start pairing again to get a new code."
+        }
+        // Like the real Link, a wrong try there isn't told here; only the
+        // end of the pairing is.
     }
 
     // ---- Settings --------------------------------------------------------
@@ -212,7 +239,7 @@ QtObject {
         }
         peers = copy
         if (!on && (pairState === "code" || pairState === "showing") && _pairAway === away) {
-            pairState = "failed"
+            pairState = "failed"; shownCode = ""
             pairError = away ? "Pairing stopped because \"Link with a PC in another home\" was turned off."
                              : "Pairing stopped because \"Link with my PCs at home\" was turned off."
         }
@@ -244,8 +271,9 @@ QtObject {
             if (link.secondsLeft === 0) {
                 var wasShowing = link.pairState === "showing"
                 link.pairState = "failed"
-                link.pairError = wasShowing ? "The code ran out after 5 minutes. To try again, start pairing on the other PC."
-                                            : "The code ran out after 5 minutes. Start pairing again to get a new code."
+                link.shownCode = ""
+                link.pairError = wasShowing ? "The code ran out after 5 minutes. Start pairing again to get a new code."
+                                            : "The code ran out after 5 minutes. To try again, start pairing on the other PC."
             }
         }
     }

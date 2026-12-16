@@ -1,0 +1,1744 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lantern Link contributors
+//! The working Lantern Link behind the window: the Link core
+//! (crates/lantern-link) with the real lock, finding PCs at home, pairing
+//! with a code, remembering paired PCs, the router for a PC in another
+//! home, and moving sound to and from each paired PC.
+//!
+//! The window talks to it through `call` (one command and its arguments,
+//! as JSON) and reads `snapshot` and `levels`; see docs/APP-WINDOW.md for
+//! what each one means. Everything runs on one background thread; every
+//! call returns at once.
+//!
+//! Privacy:
+//! - This PC is announced by the name the person gave it ("Lantern PC" until
+//!   then), never the computer's own name.
+//! - Pairing, keys and every message are always locked. Sound is locked too
+//!   unless both PCs turned "Lock the sound" off and they're at home.
+//! - Turning off "Link with my PCs at home" and "Link with a PC in another
+//!   home" closes Link's network port altogether.
+//! - The router is asked to let Link in only while "Link with a PC in
+//!   another home" is on, and the opening is closed when it goes off.
+//! - `report` (Report a problem) holds versions, switches and counts only.
+
+use crate::router::{RouterInfo, RouterLook, RouterRun};
+use crate::settings::*;
+// The app's own: the core's cleaning plus the default name.
+use crate::settings::clean_name;
+use crate::sound::{Devices, InKind, SoundIn, SoundOut, SoundSystem, lantern_mix_node};
+use lantern_link::link_api::*;
+use lantern_link::link_udp::UdpLink;
+use lantern_link::lock::Lock;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// How often PCs at home are looked for.
+const FIND_EVERY_US: u64 = 3_000_000;
+/// A paired PC not heard from for this long counts as not on (paired PCs
+/// ping each other four times a second).
+const GONE_US: u64 = 15_000_000;
+/// A found PC not heard from for this long leaves the list.
+const FOUND_GONE_US: u64 = 10_000_000;
+/// A code works for 5 minutes, as in the core.
+const PAIR_US: u64 = 300_000_000;
+/// How long to try reaching a PC by its address.
+const REACH_US: u64 = 20_000_000;
+/// How often to say hello while reaching it.
+const HELLO_EVERY_US: u64 = 1_000_000;
+/// How often the sound devices are listed again.
+const LIST_EVERY_US: u64 = 3_000_000;
+/// How long to wait before listing again when the sound system didn't answer.
+/// How often a file that couldn't be saved is tried again.
+const SAVE_AGAIN_US: u64 = 5_000_000;
+const LIST_AGAIN_AFTER_FAIL_US: u64 = 30_000_000;
+/// Wait before opening a sound device again after it failed.
+const RETRY_US: u64 = 3_000_000;
+/// The most 5 ms blocks read from one device per round (half a second).
+const MAX_BLOCKS_PER_TICK: usize = 100;
+
+pub type MakeLock = Box<dyn FnMut() -> Result<Box<dyn Lock>, String> + Send>;
+
+/// How to start the engine.
+pub struct Options {
+    /// Where Link listens, like "0.0.0.0:47800".
+    pub bind: String,
+    /// Where to say hello to find PCs at home (the broadcast address).
+    pub find_at: Vec<SocketAddr>,
+    /// Where settings and paired PCs are kept; None keeps nothing (tests).
+    pub dir: Option<PathBuf>,
+    /// This install's lock (made or read again whenever Link starts).
+    pub make_lock: MakeLock,
+    pub sound: SoundSystem,
+    pub router: RouterLook,
+    /// The port the router is asked to let in.
+    pub router_port: u16,
+    /// "linux" or "windows".
+    pub plat: &'static str,
+}
+
+#[derive(Debug)]
+enum Step {
+    Idle,
+    /// Trying to reach a PC by the address typed.
+    Reaching {
+        addr: Option<SocketAddr>,
+        lookup: Option<Receiver<Result<SocketAddr, String>>>,
+        last_hello: u64,
+    },
+    /// This PC started: it shows the code for the other PC to type.
+    Showing(LinkId),
+    /// The other PC started: the code it shows is typed here.
+    Code(LinkId),
+    Done,
+    Failed,
+}
+
+struct Pairing {
+    step: Step,
+    away: bool,
+    with: String,
+    code: String,
+    tries: u8,
+    error: String,
+    started: u64,
+    deadline: u64,
+}
+
+impl Pairing {
+    fn idle() -> Pairing {
+        Pairing {
+            step: Step::Idle,
+            away: false,
+            with: String::new(),
+            code: String::new(),
+            tries: 3,
+            error: String::new(),
+            started: 0,
+            deadline: 0,
+        }
+    }
+    fn busy(&self) -> bool {
+        matches!(
+            self.step,
+            Step::Reaching { .. } | Step::Showing(_) | Step::Code(_)
+        )
+    }
+    fn peer(&self) -> Option<LinkId> {
+        match self.step {
+            Step::Showing(id) | Step::Code(id) => Some(id),
+            _ => None,
+        }
+    }
+    fn key(&self) -> &'static str {
+        match self.step {
+            Step::Idle => "idle",
+            Step::Reaching { .. } | Step::Showing(_) => "showing",
+            Step::Code(_) => "code",
+            Step::Done => "done",
+            Step::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Meter {
+    l: f32,
+    r: f32,
+    at: u64,
+}
+
+struct State {
+    bind: String,
+    find_at: Vec<SocketAddr>,
+    dir: Option<PathBuf>,
+    make_lock: MakeLock,
+    sound: SoundSystem,
+    router_look: RouterLook,
+    router_port: u16,
+    plat: &'static str,
+
+    settings: Settings,
+    saved: Vec<SavedPc>,
+    link: Option<UdpLink>,
+    /// Why Link isn't running, in plain words ("" when it is or is off).
+    trouble: String,
+    /// The kind of the last problem, for the report (no details).
+    last_problem: &'static str,
+    link_retry: u64,
+    restart_link: bool,
+    last_find: u64,
+    pair: Pairing,
+    router: Option<RouterRun>,
+    ins: HashMap<InKind, Box<dyn SoundIn>>,
+    outs: HashMap<LinkId, Box<dyn SoundOut>>,
+    retry: HashMap<String, u64>,
+    seq: HashMap<LinkId, u32>,
+    meters: HashMap<LinkId, Meter>,
+    devices: Devices,
+    /// Set once the first device list has come in.
+    devices_known: bool,
+    last_list: u64,
+    /// The sound system answered the last time devices were listed (the
+    /// library can be there with no PipeWire running).
+    list_answered: bool,
+    /// Asks the device-list thread for a list, and its answers.
+    list_ask: Option<std::sync::mpsc::Sender<()>>,
+    list_answers: Option<Receiver<Option<Devices>>>,
+    list_pending: bool,
+    /// Why "Start when I log in" couldn't be set, or "".
+    login_trouble: String,
+    /// The last save failed (a full or read-only home folder).
+    unsaved_settings: bool,
+    unsaved_pcs: bool,
+    last_save_try: u64,
+    /// Test helper: pretend time has moved on by this much.
+    skew_us: u64,
+}
+
+fn plain_lock_error() -> String {
+    "Lantern Link couldn't set up its lock (the part that keeps everything private), so it isn't connecting. Nothing was sent.".into()
+}
+
+impl State {
+    fn now(&self) -> u64 {
+        now_us() + self.skew_us
+    }
+
+    fn kind_on(&self, away: bool) -> bool {
+        if away {
+            self.settings.away_on
+        } else {
+            self.settings.home_on
+        }
+    }
+
+    fn save_settings(&mut self) {
+        if let Some(d) = &self.dir {
+            let ok = write_private(&d.join("settings.json"), &self.settings.to_json()).is_ok();
+            self.unsaved_settings = !ok;
+            self.saved_ok(ok, "settings couldn't be saved");
+        }
+    }
+
+    fn save_pcs(&mut self) {
+        if let Some(d) = &self.dir {
+            let ok = write_private(&d.join("pcs.json"), &pcs_json(&self.saved)).is_ok();
+            self.unsaved_pcs = !ok;
+            self.saved_ok(ok, "paired PCs couldn't be saved");
+        }
+    }
+
+    fn saved_ok(&mut self, ok: bool, problem: &'static str) {
+        self.last_save_try = self.now().max(1);
+        if !ok {
+            self.last_problem = problem;
+        }
+    }
+
+    /// A file that couldn't be saved is shown on Your PCs and tried again
+    /// every few seconds, since the change would be lost when Lantern Link
+    /// closes. The warning goes once both files are saved.
+    fn save_failed(&self) -> bool {
+        self.unsaved_settings || self.unsaved_pcs
+    }
+
+    fn save_again(&mut self) {
+        if !self.save_failed() || self.now().saturating_sub(self.last_save_try) < SAVE_AGAIN_US {
+            return;
+        }
+        if self.unsaved_settings {
+            self.save_settings();
+        }
+        if self.unsaved_pcs {
+            self.save_pcs();
+        }
+    }
+
+    fn saved_mut(&mut self, id: LinkId) -> Option<&mut SavedPc> {
+        self.saved.iter_mut().find(|p| p.id() == id)
+    }
+
+    fn paired_here(&self, id: LinkId) -> bool {
+        self.link
+            .as_ref()
+            .and_then(|l| l.peer(id))
+            .is_some_and(|p| p.state == PeerState::Paired)
+    }
+
+    /// Paired, heard from lately, and its kind of linking is on.
+    fn online(&self, pc: &SavedPc) -> bool {
+        let id = pc.id();
+        self.kind_on(pc.away)
+            && self.paired_here(id)
+            && self
+                .link
+                .as_ref()
+                .and_then(|l| l.quiet_us(id))
+                .is_some_and(|q| q < GONE_US)
+    }
+
+    // ---- Link itself ----------------------------------------------------
+
+    fn ensure_link(&mut self) {
+        // Nothing goes on the network until the welcome page is done.
+        let wanted = (self.settings.home_on || self.settings.away_on) && !self.settings.first_run;
+        if self.restart_link && !self.pair.busy() {
+            self.restart_link = false;
+            self.stop_link();
+        }
+        if !wanted {
+            if self.link.is_some() {
+                self.stop_link();
+            }
+            self.trouble.clear();
+            return;
+        }
+        if self.link.is_some() || self.now() < self.link_retry {
+            return;
+        }
+        let lock = match (self.make_lock)() {
+            Ok(l) => l,
+            Err(why) => {
+                // The backend's own reason when it gave one (a damaged key
+                // file, say), else the plain one.
+                self.trouble = if why.is_empty() || !why.ends_with('.') {
+                    plain_lock_error()
+                } else {
+                    why
+                };
+                self.last_problem = "the lock couldn't start";
+                self.link_retry = self.now() + 10_000_000;
+                return;
+            }
+        };
+        match UdpLink::with_lock(&self.settings.name, &self.bind, lock) {
+            Ok(mut link) => {
+                link.set_lock_sound(self.settings.lock_on);
+                link.set_allow_internet(self.settings.away_on);
+                // Only PCs whose switch is on: a PC this copy doesn't know
+                // can't start a session, so the other PC sees it isn't there.
+                for p in self.saved.iter().filter(|p| self.kind_on(p.away)) {
+                    let _ = link.remember(p.id(), p.key, &p.name, &p.address);
+                }
+                self.link = Some(link);
+                self.trouble.clear();
+                self.last_find = 0;
+            }
+            Err(e) => {
+                // The core's error is text in the system's language, so ask
+                // the system directly whether the port is taken.
+                let taken = std::net::UdpSocket::bind(&self.bind)
+                    .err()
+                    .is_some_and(|b| b.kind() == std::io::ErrorKind::AddrInUse);
+                let _ = e;
+                self.trouble = if taken {
+                    "Link's network port is already in use. Is Lantern Link already open, or is Lantern Audio's Link test on?".into()
+                } else {
+                    "Lantern Link couldn't start its network connection. It will keep trying."
+                        .into()
+                };
+                self.last_problem = "the network port couldn't be opened";
+                self.link_retry = self.now() + 5_000_000;
+            }
+        }
+    }
+
+    /// A switch went off: start Link again without those PCs, so they stop
+    /// hearing from this one. (Telling the core to drop PCs in another home
+    /// would unpair them on the other side.) A pairing of the other kind
+    /// finishes first; nothing is sent or played to those PCs meanwhile.
+    fn restart_without_switched_off(&mut self) {
+        if self.pair.busy() {
+            self.restart_link = true;
+        } else if self.link.is_some() {
+            self.stop_link();
+        }
+    }
+
+    fn stop_link(&mut self) {
+        if self.pair.busy() {
+            self.fail_pairing("Pairing stopped because Lantern Link's connection was turned off.");
+        }
+        self.link = None;
+        self.ins.clear();
+        self.outs.clear();
+        self.meters.clear();
+    }
+
+    fn ensure_router(&mut self) {
+        if self.settings.away_on && !self.settings.first_run {
+            if self.router.is_none() {
+                self.router = Some(RouterRun::start(self.router_look, self.router_port));
+            }
+        } else {
+            self.router = None;
+        }
+    }
+
+    fn router_info(&self) -> RouterInfo {
+        self.router
+            .as_ref()
+            .map(|r| r.info())
+            .unwrap_or(RouterInfo {
+                state: "checking",
+                outside: String::new(),
+            })
+    }
+
+    // ---- Pairing --------------------------------------------------------
+
+    /// Stop the core's side of a pairing that hasn't finished. A PC that was
+    /// paired before keeps its old pairing.
+    fn stop_core_pairing(&mut self, id: LinkId) {
+        let was_paired = self.saved.iter().any(|p| p.id() == id);
+        if let Some(l) = self.link.as_mut()
+            && !was_paired
+        {
+            let _ = l.forget(id);
+        }
+    }
+
+    fn fail_pairing(&mut self, why: &str) {
+        if let Some(id) = self.pair.peer() {
+            self.stop_core_pairing(id);
+        }
+        self.pair.step = Step::Failed;
+        self.pair.code.clear();
+        self.pair.error = why.into();
+    }
+
+    fn begin(&mut self, step: Step, away: bool, with: &str) {
+        let now = self.now();
+        self.pair = Pairing {
+            step,
+            away,
+            with: with.into(),
+            code: String::new(),
+            tries: 3,
+            error: String::new(),
+            started: now,
+            deadline: now + PAIR_US,
+        };
+    }
+
+    fn start_pair(&mut self, id_text: &str) -> bool {
+        if self.pair.busy() || !self.settings.home_on || self.settings.first_run {
+            return false;
+        }
+        let Some(id) = unhex::<16>(id_text).map(LinkId) else {
+            return false;
+        };
+        let found = self.found();
+        let Some(name) = found.iter().find(|(f, _)| *f == id).map(|(_, n)| n.clone()) else {
+            return false;
+        };
+        let Some(link) = self.link.as_mut() else {
+            return false;
+        };
+        match link.start_pairing(id) {
+            Ok(code) => {
+                self.begin(Step::Showing(id), false, &name);
+                self.pair.code = code;
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn connect_to(&mut self, text: &str, away: bool) -> String {
+        let why = check_address(text);
+        if !why.is_empty() {
+            return why;
+        }
+        if away && !self.settings.away_on {
+            return "Turn on \"Link with a PC in another home\" first.".into();
+        }
+        if !away && !self.settings.home_on {
+            return "Linking with your PCs at home is off.".into();
+        }
+        if self.settings.first_run {
+            return "Finish the welcome page first.".into();
+        }
+        if self.pair.busy() {
+            return "Another pairing is under way. Finish or stop it first.".into();
+        }
+        if self.link.is_none() {
+            return if self.trouble.is_empty() {
+                "Lantern Link is still starting. Try again in a moment.".into()
+            } else {
+                self.trouble.clone()
+            };
+        }
+        let t = text.trim().to_string();
+        let parse = move |t: &str| {
+            if away {
+                lantern_link::net::parse_address_any(t)
+            } else {
+                lantern_link::net::parse_address(t)
+            }
+        };
+        // An address made of numbers is checked now; a name is looked up in
+        // the background, so a slow lookup never holds up the window.
+        let numeric = t
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b == b'.' || b == b':' || b == b'[' || b == b']')
+            || t.parse::<IpAddr>().is_ok();
+        let (addr, lookup) = if numeric {
+            match parse(&t) {
+                Ok(a) => (Some(a), None),
+                Err(why) => return why,
+            }
+        } else {
+            let (tx, rx) = channel();
+            let name = t.clone();
+            let ok = std::thread::Builder::new()
+                .name("lantern-link-lookup".into())
+                .spawn(move || {
+                    let _ = tx.send(parse(&name));
+                });
+            if ok.is_err() {
+                return "Lantern Link couldn't look that name up. Try the address in numbers."
+                    .into();
+            }
+            (None, Some(rx))
+        };
+        if let Some(a) = addr
+            && away
+            && !lantern_link::net::public_v4(a.ip())
+        {
+            return "That's an address at home. Use Add a PC for PCs at home.".into();
+        }
+        self.begin(
+            Step::Reaching {
+                addr,
+                lookup,
+                last_hello: 0,
+            },
+            away,
+            "",
+        );
+        self.pair.deadline = self.pair.started + REACH_US;
+        String::new()
+    }
+
+    fn submit_code(&mut self, code: &str) -> bool {
+        let Step::Code(id) = self.pair.step else {
+            return false;
+        };
+        let c: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+        if c.len() != 6 || !c.bytes().all(|b| b.is_ascii_digit()) {
+            self.pair.error = "The code has six digits.".into();
+            return false;
+        }
+        let Some(link) = self.link.as_mut() else {
+            return false;
+        };
+        match link.enter_code(id, &c) {
+            Ok(()) => {
+                self.pair.error.clear();
+                true
+            }
+            Err(LinkError::WrongCode) => {
+                self.pair.error = "The code has six digits.".into();
+                false
+            }
+            Err(_) => {
+                self.fail_pairing("Pairing stopped because the other PC can't be reached. To try again, start pairing on the other PC.");
+                false
+            }
+        }
+    }
+
+    fn cancel_pair(&mut self) {
+        match self.pair.step {
+            Step::Showing(id) | Step::Code(id) => self.stop_core_pairing(id),
+            _ => {}
+        }
+        self.pair = Pairing::idle();
+    }
+
+    /// Keep a pairing moving: reach a PC by its address, and stop at 5
+    /// minutes.
+    fn tick_pairing(&mut self) {
+        let now = self.now();
+        if matches!(self.pair.step, Step::Reaching { .. }) {
+            self.tick_reaching(now);
+            return;
+        }
+        if matches!(self.pair.step, Step::Showing(_) | Step::Code(_)) && now >= self.pair.deadline {
+            let msg = if matches!(self.pair.step, Step::Showing(_)) {
+                "The code ran out after 5 minutes. Start pairing again to get a new code."
+            } else {
+                "The code ran out after 5 minutes. To try again, start pairing on the other PC."
+            };
+            self.fail_pairing(msg);
+        }
+    }
+
+    fn tick_reaching(&mut self, now: u64) {
+        const LOOKUP_FAILED: &str =
+            "Lantern Link couldn't look that name up. Try the address in numbers.";
+        // A name being looked up in the background.
+        let looked = match &mut self.pair.step {
+            Step::Reaching {
+                lookup: Some(rx), ..
+            } => Some(rx.try_recv()),
+            _ => None,
+        };
+        match looked {
+            Some(Ok(Ok(a))) => {
+                if self.pair.away && !lantern_link::net::public_v4(a.ip()) {
+                    self.fail_pairing("That's an address at home. Use Add a PC for PCs at home.");
+                    return;
+                }
+                if let Step::Reaching { addr, lookup, .. } = &mut self.pair.step {
+                    *addr = Some(a);
+                    *lookup = None;
+                }
+            }
+            Some(Ok(Err(why))) => {
+                self.fail_pairing(&why);
+                return;
+            }
+            Some(Err(TryRecvError::Disconnected)) => {
+                self.fail_pairing(LOOKUP_FAILED);
+                return;
+            }
+            _ => {}
+        }
+        let (target, last_hello) = match &self.pair.step {
+            Step::Reaching {
+                addr, last_hello, ..
+            } => (*addr, *last_hello),
+            _ => return,
+        };
+        let Some(target) = target else {
+            if now >= self.pair.deadline {
+                self.fail_pairing(LOOKUP_FAILED);
+            }
+            return;
+        };
+        if now.saturating_sub(last_hello) >= HELLO_EVERY_US {
+            if let Step::Reaching { last_hello, .. } = &mut self.pair.step {
+                *last_hello = now;
+            }
+            if let Some(l) = self.link.as_mut() {
+                let _ = l.introduce(&target.to_string());
+            }
+        }
+        // The PC at that address answered?
+        let hit = self.link.as_ref().and_then(|l| {
+            l.peers().into_iter().find(|p| {
+                l.peer_addr(p.id).is_some_and(|a| same_place(a, target))
+                    && l.quiet_us(p.id).is_some_and(|q| q < 3_000_000)
+            })
+        });
+        if let Some(p) = hit {
+            if p.state == PeerState::Paired || self.saved.iter().any(|s| s.id() == p.id) {
+                self.fail_pairing(
+                    "That PC is already paired with this one. You'll find it under Your PCs.",
+                );
+                return;
+            }
+            let away = self.pair.away;
+            let name = clean_name(&p.name);
+            match self.link.as_mut().map(|l| l.start_pairing(p.id)) {
+                Some(Ok(code)) => {
+                    self.begin(Step::Showing(p.id), away, &name);
+                    self.pair.code = code;
+                }
+                _ => self
+                    .fail_pairing("Lantern Link couldn't start pairing with that PC. Try again."),
+            }
+            return;
+        }
+        if now >= self.pair.deadline {
+            let extra = if self.pair.away {
+                " Its router has to let Link in too."
+            } else {
+                ""
+            };
+            self.fail_pairing(&format!("Lantern Link couldn't reach that PC. Check the address, and that Lantern Link is open on it.{extra}"));
+        }
+    }
+
+    fn on_event(&mut self, ev: LinkEvent) {
+        match ev {
+            LinkEvent::Found(_) => {}
+            LinkEvent::PairingAsked(id) => {
+                let addr = self.link.as_ref().and_then(|l| l.peer_addr(id));
+                let away = addr.is_some_and(|a| !lantern_link::net::allowed(a.ip()));
+                let name = clean_name(
+                    &self
+                        .link
+                        .as_ref()
+                        .and_then(|l| l.peer(id))
+                        .map(|p| p.name)
+                        .unwrap_or_default(),
+                );
+                // The PC this one is already pairing with (both asked at
+                // once, or it was reached by its address): the core picked
+                // this PC to type the code.
+                let same = self.pair.peer() == Some(id)
+                    || matches!(&self.pair.step, Step::Reaching { addr: Some(t), .. } if addr.is_some_and(|a| same_place(a, *t)));
+                if same {
+                    let away = self.pair.away;
+                    self.begin(Step::Code(id), away, &name);
+                    return;
+                }
+                if self.pair.busy() || self.settings.first_run || !self.kind_on(away) {
+                    // Turned away: an unpaired PC is told nothing more; a
+                    // PC paired before keeps its old pairing.
+                    self.stop_core_pairing(id);
+                    return;
+                }
+                self.begin(Step::Code(id), away, &name);
+            }
+            LinkEvent::WrongCode(id) => {
+                if self.pair.peer() == Some(id) && matches!(self.pair.step, Step::Code(_)) {
+                    self.pair.tries = self.pair.tries.saturating_sub(1);
+                    self.pair.error = match self.pair.tries {
+                        0 => "That code didn't match.".into(),
+                        1 => "That code didn't match. One more try.".into(),
+                        _ => "That code didn't match. Two more tries.".into(),
+                    };
+                }
+            }
+            LinkEvent::PairingFailed(id) => {
+                if self.pair.peer() != Some(id) {
+                    return;
+                }
+                // The core's 5 minutes start a moment before ours, so its
+                // timeout can arrive just before our deadline.
+                let timed_out = self.now() + 1_000_000 >= self.pair.deadline;
+                let msg = match (&self.pair.step, timed_out) {
+                    (Step::Showing(_), true) => {
+                        "The code ran out after 5 minutes. Start pairing again to get a new code."
+                    }
+                    (Step::Showing(_), false) => {
+                        "The code was typed wrong three times on the other PC, so it has stopped working. Start pairing again to get a new code."
+                    }
+                    (_, true) => {
+                        "The code ran out after 5 minutes. To try again, start pairing on the other PC."
+                    }
+                    _ if self.pair.tries <= 1 => {
+                        "Three wrong tries, so this code has stopped working. To try again, start pairing on the other PC."
+                    }
+                    _ => {
+                        "The other PC stopped pairing. To try again, start pairing on the other PC."
+                    }
+                };
+                self.pair.step = Step::Failed;
+                self.pair.code.clear();
+                self.pair.error = msg.into();
+            }
+            LinkEvent::Paired(id) => {
+                let ours = self.pair.peer() == Some(id);
+                let Some(link) = self.link.as_ref() else {
+                    return;
+                };
+                let Some((_, key, name)) =
+                    link.pairings().into_iter().find(|(pid, _, _)| *pid == id)
+                else {
+                    return;
+                };
+                let address = link
+                    .peer_addr(id)
+                    .map(|a| a.to_string())
+                    .unwrap_or_default();
+                let away = if ours {
+                    self.pair.away
+                } else {
+                    self.saved
+                        .iter()
+                        .find(|p| p.id() == id)
+                        .is_some_and(|p| p.away)
+                };
+                if let Some(s) = self.saved_mut(id) {
+                    s.key = key;
+                    if !address.is_empty() {
+                        s.address = address;
+                    }
+                    if ours {
+                        s.name = clean_name(&name);
+                        s.away = away;
+                    }
+                    self.save_pcs();
+                } else if ours {
+                    if self.saved.len() >= MAX_SAVED {
+                        let oldest = self.saved.remove(0).id();
+                        if let Some(l) = self.link.as_mut() {
+                            let _ = l.forget(oldest);
+                        }
+                    }
+                    self.saved.push(SavedPc::new(key, &name, &address, away));
+                    self.save_pcs();
+                }
+                if ours {
+                    self.pair.step = Step::Done;
+                    self.pair.with = clean_name(&name);
+                    self.pair.code.clear();
+                    self.pair.error.clear();
+                }
+            }
+            LinkEvent::Forgotten(id) => {
+                // The other PC removed this one: forget it here too.
+                if self.saved.iter().any(|p| p.id() == id) {
+                    self.saved.retain(|p| p.id() != id);
+                    self.save_pcs();
+                }
+                self.outs.remove(&id);
+                self.meters.remove(&id);
+                if self.pair.peer() == Some(id) && self.pair.busy() {
+                    self.fail_pairing(
+                        "The other PC stopped pairing. Start pairing again to try once more.",
+                    );
+                }
+            }
+        }
+    }
+
+    /// Unpaired PCs at home running Lantern Link, heard from lately.
+    fn found(&self) -> Vec<(LinkId, String)> {
+        let Some(l) = self.link.as_ref() else {
+            return Vec::new();
+        };
+        if !self.settings.home_on {
+            return Vec::new();
+        }
+        l.peers()
+            .into_iter()
+            .filter(|p| p.state != PeerState::Paired && !self.saved.iter().any(|s| s.id() == p.id))
+            .filter(|p| {
+                l.peer_addr(p.id)
+                    .is_some_and(|a| lantern_link::net::allowed(a.ip()))
+            })
+            .filter(|p| l.quiet_us(p.id).is_some_and(|q| q < FOUND_GONE_US))
+            .map(|p| (p.id, clean_name(&p.name)))
+            .collect()
+    }
+
+    // ---- Sound ----------------------------------------------------------
+
+    fn may_try(&mut self, key: &str) -> bool {
+        let now = self.now();
+        self.retry.get(key).is_none_or(|t| now >= *t)
+    }
+
+    fn failed_to_open(&mut self, key: String) {
+        let at = self.now() + RETRY_US;
+        self.retry.insert(key, at);
+        self.last_problem = "a sound device couldn't be opened";
+    }
+
+    /// What to read for one PC this PC sends to.
+    fn in_kind(&self, pc: &SavedPc) -> Option<InKind> {
+        match pc.source.as_str() {
+            "apps" if self.plat != "windows" => {
+                let id = pc.id();
+                Some(InKind::Apps(
+                    format!("lantern_link.to.{}", hex(&id.0[..4])),
+                    format!("Lantern Link: to {}", pc.name),
+                ))
+            }
+            "mic" => {
+                let name = if self.devices.mics.iter().any(|m| m.name == pc.mic) {
+                    pc.mic.clone()
+                } else {
+                    self.devices.mics.first()?.name.clone()
+                };
+                Some(InKind::Mic(name))
+            }
+            // Until the first device list comes in, it isn't known whether
+            // Lantern Audio is running, so send nothing rather than
+            // everything you hear.
+            "lantern" if !self.devices_known => None,
+            "lantern" if self.devices.lantern && self.plat != "windows" => {
+                Some(InKind::Mix(lantern_mix_node(&pc.mix).into()))
+            }
+            // Everything you hear (also when Lantern Audio stopped).
+            _ => Some(InKind::All),
+        }
+    }
+
+    /// The one problem Your PCs shows, most important first.
+    fn shown_trouble(&self) -> String {
+        if !self.trouble.is_empty() {
+            self.trouble.clone()
+        } else if self.save_failed() {
+            "Lantern Link couldn't save your changes, so they'll be lost when it closes. Check that your home folder has free space.".into()
+        } else {
+            self.login_trouble.clone()
+        }
+    }
+
+    /// Ask for the device list every few seconds, and take in the answer.
+    /// The listing runs on its own thread, since it can take a second and
+    /// sound has to keep moving meanwhile.
+    fn ask_for_devices(&mut self) {
+        let answer = self.list_answers.as_ref().and_then(|rx| rx.try_recv().ok());
+        if let Some(answer) = answer {
+            self.list_pending = false;
+            self.list_answered = answer.as_ref().is_some_and(|d| d.handles_sound);
+            match answer {
+                Some(d) => {
+                    self.devices = d;
+                    self.devices_known = true;
+                }
+                // No answer (no PipeWire running, say): ask less often, so
+                // the log doesn't fill up.
+                None => {
+                    self.last_list = self.now().max(1) + LIST_AGAIN_AFTER_FAIL_US - LIST_EVERY_US
+                }
+            }
+        }
+        let now = self.now();
+        if self.list_pending
+            || (now.saturating_sub(self.last_list) < LIST_EVERY_US && self.last_list != 0)
+        {
+            return;
+        }
+        self.last_list = now.max(1);
+        self.list_pending = self.list_ask.as_ref().is_some_and(|tx| tx.send(()).is_ok());
+    }
+
+    fn move_sound(&mut self) {
+        self.ask_for_devices();
+        let now = self.now();
+        if self.link.is_none() {
+            return;
+        }
+        // Each paired PC: what it gets from this PC, and whether this PC
+        // plays what it sends.
+        struct Plan {
+            id: LinkId,
+            sends: Option<InKind>,
+            plays: bool,
+            /// Its own devices stay there while it's set up, even when it's
+            /// off for a moment, so apps like OBS keep them picked.
+            keep_apps: Option<InKind>,
+            keep_out: Option<(String, String)>,
+        }
+        let mut plans = Vec::new();
+        for pc in &self.saved {
+            let live = self.online(pc) && !pc.paused;
+            let kind = if pc.mode.sends() {
+                self.in_kind(pc)
+            } else {
+                None
+            };
+            let keep_apps = kind
+                .clone()
+                .filter(|k| matches!(k, InKind::Apps(..)) && self.kind_on(pc.away));
+            let keep_out = (pc.mode.receives() && self.kind_on(pc.away) && self.plat != "windows")
+                .then(|| {
+                    (
+                        format!("lantern_link.from.{}", hex(&pc.id().0[..4])),
+                        format!("Lantern Link: from {}", pc.name),
+                    )
+                });
+            plans.push(Plan {
+                id: pc.id(),
+                sends: kind.filter(|_| live),
+                plays: live && pc.mode.receives(),
+                keep_apps,
+                keep_out,
+            });
+        }
+        // Open what's needed, close what isn't.
+        let mut wanted: Vec<InKind> = Vec::new();
+        for p in &plans {
+            for k in [&p.sends, &p.keep_apps].into_iter().flatten() {
+                if !wanted.contains(k) {
+                    wanted.push(k.clone());
+                }
+            }
+        }
+        // A stream that died (PipeWire restarted, a mic was unplugged) waits
+        // like a failed open before it's opened again.
+        let dead: Vec<String> = self
+            .ins
+            .iter()
+            .filter(|(_, s)| !s.alive())
+            .map(|(k, _)| format!("in:{k:?}"))
+            .collect();
+        for rk in dead {
+            self.failed_to_open(rk);
+        }
+        self.ins.retain(|k, s| wanted.contains(k) && s.alive());
+        for k in &wanted {
+            if self.ins.contains_key(k) {
+                continue;
+            }
+            let rk = format!("in:{k:?}");
+            if !self.may_try(&rk) {
+                continue;
+            }
+            match (self.sound.open_in)(k) {
+                Some(s) => {
+                    self.ins.insert(k.clone(), s);
+                    self.retry.remove(&rk);
+                }
+                None => self.failed_to_open(rk),
+            }
+        }
+        let keep_outs: Vec<LinkId> = plans
+            .iter()
+            .filter(|p| p.keep_out.is_some())
+            .map(|p| p.id)
+            .collect();
+        let dead: Vec<String> = self
+            .outs
+            .iter()
+            .filter(|(_, o)| !o.alive())
+            .map(|(id, _)| format!("out:{}", hex(&id.0)))
+            .collect();
+        for rk in dead {
+            self.failed_to_open(rk);
+        }
+        self.outs
+            .retain(|id, o| keep_outs.contains(id) && o.alive());
+        for p in &plans {
+            let Some((node, label)) = &p.keep_out else {
+                continue;
+            };
+            if self.outs.contains_key(&p.id) {
+                continue;
+            }
+            let rk = format!("out:{}", hex(&p.id.0));
+            if !self.may_try(&rk) {
+                continue;
+            }
+            match (self.sound.open_out)(node, label) {
+                Some(o) => {
+                    self.outs.insert(p.id, o);
+                    self.retry.remove(&rk);
+                }
+                None => self.failed_to_open(rk),
+            }
+        }
+        // Send each block that's ready to every PC that gets it.
+        let keys: Vec<InKind> = self.ins.keys().cloned().collect();
+        for key in keys {
+            // At most half a second's worth at a time (all a device holds),
+            // so a device that never runs dry can't hold everything else up.
+            for _ in 0..MAX_BLOCKS_PER_TICK {
+                let Some(samples) = self.ins.get_mut(&key).and_then(|s| s.take_block()) else {
+                    break;
+                };
+                if samples.len() != BLOCK_SAMPLES {
+                    continue;
+                }
+                let block = Block {
+                    seq: 0,
+                    sent_us: self.link.as_ref().map(|l| l.clock()).unwrap_or(now),
+                    samples,
+                };
+                let peaks = block.peaks();
+                for p in plans.iter().filter(|p| p.sends.as_ref() == Some(&key)) {
+                    let seq = self.seq.entry(p.id).or_insert(0);
+                    let b = Block {
+                        seq: *seq,
+                        sent_us: block.sent_us,
+                        samples: block.samples.clone(),
+                    };
+                    *seq = seq.wrapping_add(1);
+                    if let Some(l) = self.link.as_mut() {
+                        let _ = l.send(p.id, &b);
+                    }
+                    meter(&mut self.meters, p.id, peaks, now);
+                }
+            }
+        }
+        // Play what paired PCs send, when this PC is set to play it.
+        let clock = self.link.as_ref().map(|l| l.clock()).unwrap_or(now);
+        for p in &plans {
+            while let Some(b) = self.link.as_mut().and_then(|l| l.play(p.id, clock)) {
+                if !p.plays {
+                    continue;
+                }
+                meter(&mut self.meters, p.id, b.peaks(), now);
+                if let Some(o) = self.outs.get_mut(&p.id) {
+                    o.push(&b.samples);
+                }
+            }
+        }
+    }
+
+    /// A paired PC that renamed itself: keep the new name, and open its
+    /// sound devices again so other apps see the name the card shows.
+    fn sync_names(&mut self) {
+        let Some(l) = self.link.as_ref() else { return };
+        let changed: Vec<(LinkId, String)> = self
+            .saved
+            .iter()
+            .filter_map(|p| {
+                let info = l.peer(p.id()).filter(|i| i.state == PeerState::Paired)?;
+                let name = clean_name(&info.name);
+                (!info.name.trim().is_empty() && name != p.name).then(|| (p.id(), name))
+            })
+            .collect();
+        if changed.is_empty() {
+            return;
+        }
+        for (id, name) in changed {
+            if let Some(p) = self.saved_mut(id) {
+                p.name = name;
+            }
+            self.outs.remove(&id);
+        }
+        self.save_pcs();
+    }
+
+    fn tick(&mut self) {
+        self.save_again();
+        self.sync_names();
+        self.ensure_link();
+        self.ensure_router();
+        let now = self.now();
+        if self.settings.home_on && now.saturating_sub(self.last_find) >= FIND_EVERY_US {
+            self.last_find = now.max(1);
+            let at = self.find_at.clone();
+            if let Some(l) = self.link.as_mut() {
+                for to in at {
+                    let _ = l.find_on_network(to);
+                }
+            }
+        }
+        let events = self.link.as_mut().map(|l| l.poll()).unwrap_or_default();
+        for ev in events {
+            self.on_event(ev);
+        }
+        self.tick_pairing();
+        // Keep saved PCs' addresses up to date when they move.
+        let mut moved = false;
+        for i in 0..self.saved.len() {
+            let id = self.saved[i].id();
+            if self.paired_here(id)
+                && let Some(a) = self
+                    .link
+                    .as_ref()
+                    .and_then(|l| l.peer_addr(id))
+                    .map(|a| a.to_string())
+                && self.saved[i].address != a
+            {
+                self.saved[i].address = a;
+                moved = true;
+            }
+        }
+        if moved {
+            self.save_pcs();
+        }
+        self.move_sound();
+    }
+
+    // ---- What the window reads ------------------------------------------
+
+    fn snapshot(&self) -> Value {
+        let now = self.now();
+        let router = self.router_info();
+        let mic_index = |name: &str| {
+            self.devices
+                .mics
+                .iter()
+                .position(|m| m.name == name)
+                .unwrap_or(0)
+        };
+        let peers: Vec<Value> = self
+            .saved
+            .iter()
+            .map(|p| {
+                let id = p.id();
+                let online = self.online(p);
+                let delay = if online {
+                    let l = self.link.as_ref();
+                    let here = l.map(|l| l.stats(id).delay_ms_avg).unwrap_or(0.0);
+                    let there = l.and_then(|l| l.remote_stats(id)).map(|s| s.delay_ms_avg).unwrap_or(0.0);
+                    (if p.mode.receives() && here > 0.0 { here } else { there.max(here) }).round() as i64
+                } else {
+                    0
+                };
+                let locked = self.link.as_ref().and_then(|l| l.sound_locked(id)).unwrap_or(true);
+                json!({ "id": hex(&id.0), "name": p.name, "online": online, "locked": locked, "paused": p.paused, "mode": p.mode.key(), "source": p.source,
+                        "mic": mic_index(&p.mic), "mix": p.mix, "output": 0, "delayMs": delay, "away": p.away })
+            })
+            .collect();
+        let found: Vec<Value> = self
+            .found()
+            .into_iter()
+            .map(|(id, name)| json!({ "id": hex(&id.0), "name": name }))
+            .collect();
+        let seconds = if matches!(self.pair.step, Step::Showing(_) | Step::Code(_)) {
+            self.pair.deadline.saturating_sub(now).div_ceil(1_000_000)
+        } else {
+            300
+        };
+        let reaching = matches!(self.pair.step, Step::Reaching { .. });
+        json!({
+            "name": self.settings.name,
+            "homeOn": self.settings.home_on,
+            "lockOn": self.settings.lock_on,
+            "awayOn": self.settings.away_on,
+            "firstRun": self.settings.first_run,
+            "style": self.settings.style,
+            "startAtLogin": self.settings.start_at_login,
+            "closeToTray": self.settings.close_to_tray,
+            "minimizeToTray": self.settings.minimize_to_tray,
+            "ownTitleBar": self.settings.own_title_bar,
+            "lanternAudioRunning": self.devices.lantern && self.plat != "windows",
+            "peers": peers,
+            "found": found,
+            "mics": self.devices.mics.iter().map(|m| m.label.clone()).collect::<Vec<_>>(),
+            "outputs": Vec::<String>::new(),
+            "pairState": self.pair.key(),
+            "shownCode": if reaching { String::new() } else { self.pair.code.clone() },
+            "pairWith": if self.pair.with.is_empty() { "the other PC".to_string() } else { self.pair.with.clone() },
+            "triesLeft": self.pair.tries,
+            "secondsLeft": seconds,
+            "pairError": self.pair.error,
+            "routerState": if self.settings.away_on { router.state } else { "checking" },
+            "publicAddress": if self.settings.away_on && router.state == "open" { router.outside } else { String::new() },
+            "trouble": self.shown_trouble(),
+            "loginTrouble": self.login_trouble,
+            "version": env!("CARGO_PKG_VERSION"),
+            "soundWorks": self.sound.works && self.list_answered,
+        })
+    }
+
+    fn levels(&self) -> Value {
+        let now = self.now();
+        let mut out = serde_json::Map::new();
+        for p in &self.saved {
+            if p.paused || p.mode == Mode::Off || !self.online(p) {
+                continue;
+            }
+            if let Some(m) = self.meters.get(&p.id()) {
+                // Falls by half every 150 ms after the last loud moment.
+                let fall = 0.5f32.powf(now.saturating_sub(m.at) as f32 / 150_000.0);
+                out.insert(
+                    hex(&p.id().0),
+                    json!([shown_level(m.l * fall), shown_level(m.r * fall)]),
+                );
+            }
+        }
+        Value::Object(out)
+    }
+
+    fn report(&self) -> String {
+        let online = self.saved.iter().filter(|p| self.online(p)).count();
+        let t = self.link.as_ref().map(|l| l.totals()).unwrap_or_default();
+        let mut s = format!(
+            "Lantern Link {} on {}\n",
+            env!("CARGO_PKG_VERSION"),
+            system_name()
+        );
+        s += &format!("Lock: {}\n", lantern_lock::ABOUT);
+        s += &format!(
+            "Link running: {}\n",
+            if self.link.is_some() {
+                "yes"
+            } else if self.settings.home_on || self.settings.away_on {
+                "no, it couldn't start"
+            } else {
+                "no, both switches are off"
+            }
+        );
+        let sound = match (self.sound.works, self.list_answered) {
+            (false, _) => "PipeWire not found",
+            (true, false) => "PipeWire found but not answering or not handling sound",
+            (true, true) => "PipeWire found",
+        };
+        s += &format!("Sound: {sound}\n");
+        s += &format!("Paired PCs: {}, connected: {online}\n", self.saved.len());
+        s += &format!(
+            "Lock the sound: {}\n",
+            if self.settings.lock_on { "on" } else { "off" }
+        );
+        s += &format!(
+            "Link with my PCs at home: {}\n",
+            if self.settings.home_on { "on" } else { "off" }
+        );
+        s += &format!(
+            "PC in another home: {}\n",
+            if self.settings.away_on {
+                format!("on, router {}", self.router_info().state)
+            } else {
+                "off".into()
+            }
+        );
+        s += &format!("Pairing: {}\n", self.pair.key());
+        s += &format!(
+            "Packets: {} sent, {} refused, {} from outside allowed networks, {} unreadable\n",
+            t.sent, t.refused, t.outside, t.malformed
+        );
+        if !self.last_problem.is_empty() {
+            s += &format!("Last problem: {}\n", self.last_problem);
+        }
+        s
+    }
+}
+
+/// A meter's level, 0..1, on a scale that matches what ears hear: -60 dB
+/// and below is empty, full scale is full.
+fn shown_level(peak: f32) -> f64 {
+    if peak <= 0.001 {
+        return 0.0;
+    }
+    (((20.0 * peak.log10()) + 60.0) / 60.0).clamp(0.0, 1.0) as f64
+}
+
+fn meter(meters: &mut HashMap<LinkId, Meter>, id: LinkId, (l, r): (f32, f32), now: u64) {
+    let m = meters.entry(id).or_default();
+    let fall = 0.5f32.powf(now.saturating_sub(m.at) as f32 / 150_000.0);
+    *m = Meter {
+        l: l.max(m.l * fall),
+        r: r.max(m.r * fall),
+        at: now,
+    };
+}
+
+/// The same PC: the same address, or (over the internet, where a router
+/// may change the port) the same IP address.
+fn same_place(a: SocketAddr, b: SocketAddr) -> bool {
+    a == b || a.ip() == b.ip()
+}
+
+/// The system's name and version, like "Linux Mint 22.1" or "SteamOS".
+fn system_name() -> String {
+    std::fs::read_to_string("/etc/os-release")
+        .ok()
+        .and_then(|t| {
+            t.lines().find_map(|l| {
+                l.strip_prefix("PRETTY_NAME=")
+                    .map(|v| v.trim_matches('"').to_string())
+            })
+        })
+        .filter(|v| {
+            !v.is_empty() && v.len() < 80 && v.chars().all(|c| c.is_ascii_graphic() || c == ' ')
+        })
+        .unwrap_or_else(|| std::env::consts::OS.into())
+}
+
+/// "" when the text looks like an address (four numbers 0-255, or a plain
+/// host name, either one perhaps with ":" and a port), else a plain reason.
+/// Nothing is looked up.
+pub fn check_address(text: &str) -> String {
+    let mut a = text.trim();
+    if a.is_empty() {
+        return "Type the other PC's address first.".into();
+    }
+    if let Some((host, port)) = a.rsplit_once(':')
+        && !host.contains(':')
+        && !host.is_empty()
+    {
+        if port.parse::<u16>().map_or(true, |p| p == 0) {
+            return "The number after the colon has to be between 1 and 65535.".into();
+        }
+        a = host;
+    }
+    let parts: Vec<&str> = a.split('.').collect();
+    let all_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if parts.len() == 4 && parts.iter().all(|p| all_digits(p) && p.len() <= 3) {
+        if parts.iter().any(|p| p.parse::<u32>().unwrap_or(999) > 255) {
+            return "That address has a number bigger than 255. Check it for a typo.".into();
+        }
+        return String::new();
+    }
+    if parts.iter().all(|p| all_digits(p)) {
+        return "That address needs four numbers with dots between them.".into();
+    }
+    let label_ok = |p: &str| {
+        let b = p.as_bytes();
+        !b.is_empty()
+            && b.len() <= 63
+            && b[0].is_ascii_alphanumeric()
+            && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'-')
+    };
+    if a.len() <= 253 && parts.iter().all(|p| label_ok(p)) {
+        return String::new();
+    }
+    "That doesn't look like an address. Check it for a typo.".into()
+}
+
+/// The working Lantern Link, running in the background.
+pub struct Engine {
+    state: Arc<Mutex<State>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+fn arg_str(args: &[Value], i: usize) -> String {
+    match args.get(i) {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn arg_bool(args: &[Value], i: usize) -> bool {
+    args.get(i).and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
+fn arg_index(args: &[Value], i: usize) -> Option<usize> {
+    args.get(i)
+        .and_then(|v| v.as_f64())
+        .filter(|n| *n >= 0.0 && n.fract() == 0.0)
+        .map(|n| n as usize)
+}
+
+impl Engine {
+    pub fn start(opts: Options) -> Engine {
+        let settings = opts
+            .dir
+            .as_ref()
+            .map(|d| Settings::load(&d.join("settings.json")))
+            .unwrap_or_default();
+        let saved = opts
+            .dir
+            .as_ref()
+            .map(|d| load_pcs(&d.join("pcs.json")))
+            .unwrap_or_default();
+        // The device list has its own thread (see ask_for_devices). It ends
+        // when the engine does, as its question channel closes.
+        let mut opts = opts;
+        let mut list = std::mem::replace(&mut opts.sound.list, Box::new(|| None));
+        let (ask_tx, ask_rx) = channel::<()>();
+        let (answer_tx, answer_rx) = channel::<Option<Devices>>();
+        let _ = std::thread::Builder::new()
+            .name("lantern-link-devices".into())
+            .spawn(move || {
+                while ask_rx.recv().is_ok() {
+                    if answer_tx.send(list()).is_err() {
+                        break;
+                    }
+                }
+            });
+        let state = Arc::new(Mutex::new(State {
+            bind: opts.bind,
+            find_at: opts.find_at,
+            dir: opts.dir,
+            make_lock: opts.make_lock,
+            sound: opts.sound,
+            router_look: opts.router,
+            router_port: opts.router_port,
+            plat: opts.plat,
+            settings,
+            saved,
+            link: None,
+            trouble: String::new(),
+            last_problem: "",
+            link_retry: 0,
+            restart_link: false,
+            last_find: 0,
+            pair: Pairing::idle(),
+            router: None,
+            ins: HashMap::new(),
+            outs: HashMap::new(),
+            retry: HashMap::new(),
+            seq: HashMap::new(),
+            meters: HashMap::new(),
+            devices: Devices::default(),
+            devices_known: false,
+            last_list: 0,
+            list_answered: true,
+            list_ask: Some(ask_tx),
+            list_answers: Some(answer_rx),
+            list_pending: false,
+            login_trouble: String::new(),
+            unsaved_settings: false,
+            unsaved_pcs: false,
+            last_save_try: 0,
+            skew_us: 0,
+        }));
+        if let Ok(mut s) = state.lock() {
+            s.tick();
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let (st, sp) = (state.clone(), stop.clone());
+        let thread = std::thread::Builder::new()
+            .name("lantern-link".into())
+            .spawn(move || {
+                while !sp.load(Ordering::Relaxed) {
+                    // Every millisecond while sound moves, less often when
+                    // only Link is listening, and rarely when it's off, so a
+                    // laptop's battery isn't used up waiting.
+                    let rest = st.lock().map_or(50, |mut s| {
+                        s.tick();
+                        if !s.ins.is_empty() || !s.outs.is_empty() {
+                            1
+                        } else if s.link.is_some() || s.pair.busy() {
+                            5
+                        } else {
+                            50
+                        }
+                    });
+                    std::thread::sleep(Duration::from_millis(rest));
+                }
+            })
+            .ok();
+        Engine {
+            state,
+            stop,
+            thread,
+        }
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut s)
+    }
+
+    /// Why "Start when I log in" couldn't be set ("" when it could).
+    pub fn set_login_trouble(&self, why: &str) {
+        self.with(|s| s.login_trouble = why.to_string())
+    }
+
+    pub fn snapshot(&self) -> Value {
+        self.with(|s| s.snapshot())
+    }
+
+    pub fn levels(&self) -> Value {
+        self.with(|s| s.levels())
+    }
+
+    /// Run one of the window's commands (see docs/APP-WINDOW.md). Unknown
+    /// commands and bad arguments give `false`.
+    pub fn call(&self, cmd: &str, args: &[Value]) -> Value {
+        self.with(|s| {
+            let id_of = |s: &State, i: usize| -> Option<LinkId> {
+                let id = LinkId(unhex::<16>(&arg_str(args, i))?);
+                s.saved.iter().any(|p| p.id() == id).then_some(id)
+            };
+            let change = |s: &mut State, f: &dyn Fn(&mut SavedPc, &Devices) -> bool| -> Value {
+                let Some(id) = id_of(s, 0) else { return json!(false) };
+                let devices = s.devices.clone();
+                let ok = s.saved_mut(id).is_some_and(|p| f(p, &devices));
+                if ok {
+                    s.save_pcs();
+                }
+                json!(ok)
+            };
+            match cmd {
+                "setMode" => {
+                    let Some(m) = Mode::from_key(&arg_str(args, 1)) else { return json!(false) };
+                    change(s, &|p, _| {
+                        p.mode = m;
+                        true
+                    })
+                }
+                "setSource" => {
+                    let src = arg_str(args, 1);
+                    let windows = s.plat == "windows";
+                    if !SOURCES.contains(&src.as_str()) || (src == "lantern" && (!s.devices.lantern || windows)) || (src == "apps" && windows) {
+                        return json!(false);
+                    }
+                    change(s, &|p, _| {
+                        p.source = src.clone();
+                        true
+                    })
+                }
+                "setMix" => {
+                    let mix = arg_str(args, 1);
+                    if !MIXES.contains(&mix.as_str()) {
+                        return json!(false);
+                    }
+                    change(s, &|p, _| {
+                        p.mix = mix.clone();
+                        true
+                    })
+                }
+                "setMic" => {
+                    let Some(i) = arg_index(args, 1) else { return json!(false) };
+                    change(s, &|p, d| match d.mics.get(i) {
+                        Some(m) => {
+                            p.mic = m.name.clone();
+                            true
+                        }
+                        None => false,
+                    })
+                }
+                // No outputs to pick on Linux: received sound has its own device.
+                "setOutput" => json!(false),
+                "setPaused" => {
+                    let on = arg_bool(args, 1);
+                    change(s, &|p, _| {
+                        p.paused = on;
+                        true
+                    })
+                }
+                "remove" => {
+                    let Some(id) = id_of(s, 0) else { return json!(false) };
+                    if let Some(l) = s.link.as_mut() {
+                        let _ = l.forget(id);
+                    }
+                    s.saved.retain(|p| p.id() != id);
+                    s.outs.remove(&id);
+                    s.meters.remove(&id);
+                    s.save_pcs();
+                    json!(true)
+                }
+                "rename" => {
+                    let n = clean_name(&arg_str(args, 0));
+                    if n != s.settings.name {
+                        s.settings.name = n.clone();
+                        s.save_settings();
+                        // The new name goes out with a fresh start of Link.
+                        s.restart_link = true;
+                    }
+                    json!(n)
+                }
+                "startPair" => json!(s.start_pair(&arg_str(args, 0))),
+                "checkAddress" => json!(check_address(&arg_str(args, 0))),
+                "connectTo" => json!(s.connect_to(&arg_str(args, 0), arg_bool(args, 1))),
+                "submitCode" => json!(s.submit_code(&arg_str(args, 0))),
+                "cancelPair" => {
+                    s.cancel_pair();
+                    json!(true)
+                }
+                "setLock" => {
+                    s.settings.lock_on = arg_bool(args, 0);
+                    let on = s.settings.lock_on;
+                    if let Some(l) = s.link.as_mut() {
+                        l.set_lock_sound(on);
+                    }
+                    s.save_settings();
+                    json!(true)
+                }
+                "setHome" => {
+                    let on = arg_bool(args, 0);
+                    if on != s.settings.home_on {
+                        s.settings.home_on = on;
+                        if !on && s.pair.busy() && !s.pair.away {
+                            s.fail_pairing("Pairing stopped because \"Link with my PCs at home\" was turned off.");
+                        }
+                        if on {
+                            if let Some(l) = s.link.as_mut() {
+                                for p in s.saved.iter().filter(|p| !p.away) {
+                                    let _ = l.remember(p.id(), p.key, &p.name, &p.address);
+                                }
+                            }
+                        } else {
+                            s.restart_without_switched_off();
+                        }
+                        s.last_find = 0;
+                        s.save_settings();
+                    }
+                    json!(true)
+                }
+                "setAway" => {
+                    let on = arg_bool(args, 0);
+                    if on != s.settings.away_on {
+                        s.settings.away_on = on;
+                        if !on && s.pair.busy() && s.pair.away {
+                            s.fail_pairing("Pairing stopped because \"Link with a PC in another home\" was turned off.");
+                        }
+                        if on {
+                            if let Some(l) = s.link.as_mut() {
+                                l.set_allow_internet(true);
+                                for p in s.saved.iter().filter(|p| p.away) {
+                                    let _ = l.remember(p.id(), p.key, &p.name, &p.address);
+                                }
+                            }
+                        } else {
+                            s.restart_without_switched_off();
+                        }
+                        // Off: the router's opening closes (RouterRun's drop).
+                        s.router = None;
+                        s.save_settings();
+                    }
+                    json!(true)
+                }
+                "set" => {
+                    let key = arg_str(args, 0);
+                    let v = args.get(1).cloned().unwrap_or(Value::Null);
+                    let st = &mut s.settings;
+                    let ok = match (key.as_str(), &v) {
+                        ("style", Value::String(x)) if STYLES.contains(&x.as_str()) => {
+                            st.style = x.clone();
+                            true
+                        }
+                        ("firstRun", Value::Bool(b)) => {
+                            // The welcome page only ever finishes.
+                            st.first_run = st.first_run && *b;
+                            true
+                        }
+                        ("startAtLogin", Value::Bool(b)) => {
+                            st.start_at_login = *b;
+                            true
+                        }
+                        ("closeToTray", Value::Bool(b)) => {
+                            st.close_to_tray = *b;
+                            true
+                        }
+                        ("minimizeToTray", Value::Bool(b)) => {
+                            st.minimize_to_tray = *b;
+                            true
+                        }
+                        ("ownTitleBar", Value::Bool(b)) => {
+                            st.own_title_bar = *b;
+                            true
+                        }
+                        _ => false,
+                    };
+                    if ok {
+                        s.save_settings();
+                    }
+                    json!(ok)
+                }
+                "reportText" => json!(s.report()),
+                _ => json!(false),
+            }
+        })
+    }
+
+    /// Test helper: move this engine's clock on (and the core's with it).
+    #[cfg(test)]
+    fn skip(&self, us: u64) {
+        self.with(|s| {
+            s.skew_us += us;
+            if let Some(l) = s.link.as_mut() {
+                l.clock_skew_us += us as i64;
+            }
+        })
+    }
+
+    #[cfg(test)]
+    fn set_find_at(&self, at: Vec<SocketAddr>) {
+        self.with(|s| {
+            s.find_at = at;
+            s.last_find = 0;
+        })
+    }
+
+    #[cfg(test)]
+    fn my_addr(&self) -> Option<SocketAddr> {
+        self.with(|s| s.link.as_ref().and_then(|l| l.address().parse().ok()))
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        // Close the router's opening (if any), waiting for it since the app
+        // is about to end, and Link's port.
+        let router = self.with(|s| {
+            s.link = None;
+            s.router.take()
+        });
+        if let Some(r) = router {
+            r.finish();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

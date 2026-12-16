@@ -14,7 +14,7 @@ Page {
     readonly property string router: link ? link.routerState : "open"
     title: "A PC in another home"
     sub: "Link with a PC at a friend's place over the internet. PCs at home don't need any of this."
-    signal codeNeeded()
+    signal codeShown()
     // The address hides again whenever "Link with a PC in another home" changes, the router's
     // state changes or the page is left. Old error text goes too.
     onOnChanged: { showAddress = false; awayErr.text = "" }
@@ -63,7 +63,7 @@ Page {
                 PillButton { objectName: "away:show"; icon: pg.showAddress ? "eye-off" : "eye"; text: pg.showAddress ? "Hide" : "Show"; anchors.verticalCenter: parent.verticalCenter; onClicked: pg.showAddress = !pg.showAddress }
                 CopyButton { objectName: "away:copy"; what: pg.link ? pg.link.publicAddress : ""; anchors.verticalCenter: parent.verticalCenter }
             }
-            Note { width: parent.width; text: "Send it only to people you trust. They type it into Lantern Link on their PC, and your screen then shows a code for them to type." }
+            Note { width: parent.width; text: "Send it only to people you trust. They type it into Lantern Link on their PC. Their screen then shows a code, and this PC asks you to type it." }
         }
     }
 
@@ -99,11 +99,11 @@ Page {
         Column {
             width: parent.width; spacing: 10
             Txt { text: "Connect to a PC in another home"; font.pixelSize: 15; font.weight: Font.Bold }
-            Note { width: parent.width; text: "Ask them for their home's internet address, type it here, then type the code their screen shows." }
+            Note { width: parent.width; text: "Ask them for their home's internet address and type it here. This PC then shows a code for them to type." }
             Row {
                 spacing: 8
                 Field { id: theirs; objectName: "away:theirs"; width: 240; placeholderText: "their address"; Accessible.name: "Their home's internet address"; onAccepted: connectBtn.clicked() }
-                PillButton { id: connectBtn; objectName: "away:connect"; text: "Connect"; anchors.verticalCenter: parent.verticalCenter; onClicked: { awayErr.text = pg.link.connectTo(theirs.text, true); if (awayErr.text === "") { theirs.text = ""; pg.codeNeeded() } } }
+                PillButton { id: connectBtn; objectName: "away:connect"; text: "Connect"; anchors.verticalCenter: parent.verticalCenter; onClicked: { awayErr.text = pg.link.connectTo(theirs.text, true); if (awayErr.text === "") { theirs.text = ""; pg.codeShown() } } }
             }
             Note { id: awayErr; objectName: "away:error"; width: parent.width; tone: "warn"; visible: text !== "" }
         }

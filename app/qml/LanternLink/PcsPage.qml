@@ -24,6 +24,15 @@ Page {
         }
     }
 
+    // Only when something stops Link working: what, and what to do.
+    Note { objectName: "pcs:trouble"; width: pg.contentW; tone: "warn"; icon: "warn"; text: pg.link && pg.link.trouble ? pg.link.trouble : ""; visible: text !== "" }
+    Note {
+        objectName: "pcs:nosound"; width: pg.contentW; tone: "warn"; icon: "warn"
+        visible: pg.link ? pg.link.soundWorks === false : false
+        text: pg.windows ? "Lantern Link can't reach this PC's sound, so no sound can move. Your PCs stay paired."
+                         : "Lantern Link can't reach this PC's sound system (PipeWire), so no sound can move. Your PCs stay paired."
+    }
+
     // One card per paired PC. The list is updated in place, so a change to one
     // PC doesn't rebuild the cards (keyboard focus and an open "Remove?" stay).
     ListModel { id: ids }
@@ -82,7 +91,7 @@ Page {
             width: Math.min(640, pg.contentW)
             tone: pg.link && !pg.link.lockOn ? "warn" : "plain"
             text: pg.link && !pg.link.lockOn
-                  ? "Sound to PCs at home isn't locked right now. Pairing and keys are still locked, and sound over the internet is always locked. Turn this back on when you're done."
+                  ? "Sound to a PC at home goes unlocked once that PC turns this off too. Pairing and keys are still locked, and sound over the internet is always locked. Turn this back on when you're done."
                   : "Only the PCs you paired with can hear the sound. Pairing and keys are always locked."
         }
     }

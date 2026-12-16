@@ -55,16 +55,18 @@ ApplicationWindow {
         function onRouterStateChanged() { Qt.callLater(window.dropHiddenFocus) }
         function onOwnTitleBarChanged() { Qt.callLater(window.dropHiddenFocus) }
         function onLanternAudioRunningChanged() { Qt.callLater(window.dropHiddenFocus) }
+        // Only when the step changes, so a backend that refreshes the name or
+        // the code never clears what's being typed.
         function onPairStateChanged() { Qt.callLater(window.dropHiddenFocus); window.showIncoming() }
-        function onShownCodeChanged() { window.showIncoming() }
-        function onPairWithChanged() { window.showIncoming() }
     }
     // Another PC asked to pair: bring the window up on the code it has to type.
     function showIncoming() {
-        if (!link || link.pairState !== "showing") return
+        if (!link || link.pairState !== "code") return
+        // A name half typed in Settings stays there, unsaved, to finish later.
+        if (page === 3) settingsPage.holdName = true
         page = 1
         if (!visible || visibility === Window.Minimized) showFromTray()
-        Qt.callLater(addPage.focusShowing)
+        Qt.callLater(addPage.focusIncoming)
     }
     // The saved look.
     Component.onCompleted: if (link && link.style && Theme.styles[link.style]) Theme.name = link.style
@@ -91,6 +93,8 @@ ApplicationWindow {
     // with no screen (and so no tray). The app never sets it.
     property bool pretendTray: false
     readonly property bool trayWorks: pretendTray || (trayLoader.item ? trayLoader.item.available : false)
+    // Load the tray icon again (the desktop's tray came up after the app).
+    function reloadTray() { trayLoader.source = ""; trayLoader.source = "Tray.qml" }
     property bool quitting: false
     readonly property bool allPaused: {
         if (!link) return false
@@ -183,10 +187,10 @@ ApplicationWindow {
             objectName: "area"
             anchors.left: rail.right; anchors.right: parent.right; anchors.top: titleBar.bottom; anchors.bottom: parent.bottom
             readonly property bool welcome: window.link ? window.link.firstRun : false
-            WelcomePage { objectName: "page:welcome"; anchors.fill: parent; visible: area.welcome; link: window.link; windows: window.windows; trayWorks: window.trayWorks; onDone: { window.page = (window.link && window.link.pairState === "showing") ? 1 : 0; Qt.callLater(window.focusRail) } }
+            WelcomePage { objectName: "page:welcome"; anchors.fill: parent; visible: area.welcome; link: window.link; windows: window.windows; trayWorks: window.trayWorks; onDone: { window.page = (window.link && window.link.pairState === "code") ? 1 : 0; Qt.callLater(window.focusRail) } }
             PcsPage { objectName: "page:0"; anchors.fill: parent; visible: !area.welcome && window.page === 0; link: window.link; windows: window.windows; onRename: { window.page = 3; settingsPage.focusName() } onAddPc: window.page = 1 }
             AddPage { id: addPage; objectName: "page:1"; anchors.fill: parent; visible: !area.welcome && window.page === 1; link: window.link; onFinished: window.page = 0 }
-            AwayPage { objectName: "page:2"; anchors.fill: parent; visible: !area.welcome && window.page === 2; link: window.link; onCodeNeeded: { window.page = 1; addPage.codeStep() } }
+            AwayPage { objectName: "page:2"; anchors.fill: parent; visible: !area.welcome && window.page === 2; link: window.link; onCodeShown: { window.page = 1; Qt.callLater(addPage.showStep) } }
             SettingsPage { id: settingsPage; objectName: "page:3"; anchors.fill: parent; visible: !area.welcome && window.page === 3; link: window.link; windows: window.windows; trayWorks: window.trayWorks; ownBar: window.ownBar }
         }
 

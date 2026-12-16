@@ -5,6 +5,7 @@ singleton Theme 1.0 style/Theme.qml
 singleton IconPaths 1.0 style/IconPaths.qml
 SimLink 1.0 sim/SimLink.qml
 AddPage 1.0 AddPage.qml
+App 1.0 App.qml
 AwayPage 1.0 AwayPage.qml
 Card 1.0 Card.qml
 Choice 1.0 Choice.qml
@@ -25,6 +26,7 @@ PcsPage 1.0 PcsPage.qml
 PeerCard 1.0 PeerCard.qml
 Pick 1.0 Pick.qml
 PillButton 1.0 PillButton.qml
+RealLink 1.0 RealLink.qml
 SettingsPage 1.0 SettingsPage.qml
 TitleBar 1.0 TitleBar.qml
 Toggle 1.0 Toggle.qml

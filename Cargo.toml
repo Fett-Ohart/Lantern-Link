@@ -1,14 +1,27 @@
-# Lantern Link: the shared core, the lock and the test app.
+# Lantern Link: the app, the shared core, the lock and the test app.
 # This repo is the one home of the core; Lantern Audio keeps a copy that is
 # updated from here (see docs/MOVING-THE-CODE.md).
 [workspace]
 resolver = "3"
-members = ["crates/lantern-link", "crates/lantern-lock", "crates/lantern-link-tester"]
+members = ["app", "crates/lantern-link", "crates/lantern-lock", "crates/lantern-link-tester"]
+# The app needs Qt 6 and PipeWire's files to build, so it's built by name
+# (`cargo build -p lantern-link-app`) and plain `cargo test` checks the core.
 default-members = ["crates/lantern-link", "crates/lantern-lock", "crates/lantern-link-tester"]
 # Outside libraries keep their own tests; we don't run them with ours.
 exclude = ["crates/snow", "crates/spake2"]
 
 # Our own editable copies of outside libraries (see each folder's UPSTREAM.md).
 [patch.crates-io]
+# The app's Qt bridge (MIT OR Apache-2.0), the same copies Lantern Audio uses.
+cxx-qt = { path = "crates/cxx-qt/cxx-qt" }
+cxx-qt-build = { path = "crates/cxx-qt/cxx-qt-build" }
+cxx-qt-gen = { path = "crates/cxx-qt/cxx-qt-gen" }
+cxx-qt-lib = { path = "crates/cxx-qt/cxx-qt-lib" }
+cxx-qt-macro = { path = "crates/cxx-qt/cxx-qt-macro" }
+qt-build-utils = { path = "crates/cxx-qt/qt-build-utils" }
+cxx = { path = "crates/cxx/cxx" }
+cxx-gen = { path = "crates/cxx/cxx-gen" }
+cxxbridge-flags = { path = "crates/cxx/cxxbridge-flags" }
+cxxbridge-macro = { path = "crates/cxx/cxxbridge-macro" }
 snow = { path = "crates/snow" }
 spake2 = { path = "crates/spake2" }

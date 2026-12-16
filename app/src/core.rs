@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lantern Link contributors
+//! The window's way into the working Lantern Link (src/engine.rs).
+//!
+//! QML sees one object, `LinkCore`, with three plain calls that pass JSON;
+//! qml/LanternLink/RealLink.qml turns them into the properties and
+//! functions the window uses (docs/APP-WINDOW.md). Keeping the bridge this
+//! small means the window, the pretend backend and the real one all share
+//! one description.
+
+#[cxx_qt::bridge]
+pub mod qobject {
+    unsafe extern "C++" {
+        include!("cxx-qt-lib/qstring.h");
+        type QString = cxx_qt_lib::QString;
+    }
+
+    extern "RustQt" {
+        #[qobject]
+        #[qml_element]
+        #[qml_singleton]
+        #[qproperty(bool, started_at_login, READ)]
+        type LinkCore = super::LinkCoreRust;
+
+        /// Everything the window shows, as JSON, or "" if nothing changed
+        /// since the last call.
+        #[qinvokable]
+        fn poll(self: Pin<&mut LinkCore>) -> QString;
+
+        /// Sound levels per paired PC, as JSON.
+        #[qinvokable]
+        fn levels(self: &LinkCore) -> QString;
+
+        /// One of the window's commands, its arguments as a JSON list.
+        /// Returns the answer as JSON.
+        #[qinvokable]
+        fn call(self: Pin<&mut LinkCore>, cmd: &QString, args_json: &QString) -> QString;
+
+        /// Start answering a second copy of the app. Call once.
+        #[qinvokable]
+        fn listen(self: Pin<&mut LinkCore>);
+
+        /// For checking the window by hand: where to save a picture of it
+        /// (LANTERN_LINK_PICTURE), or "" to leave it alone.
+        #[qinvokable]
+        fn picture_path(self: &LinkCore) -> QString;
+
+        /// Whether the desktop's tray is there now.
+        #[qinvokable]
+        fn tray_ready(self: &LinkCore) -> bool;
+
+        /// Lantern Link was opened again: show the window.
+        #[qsignal]
+        fn show_requested(self: Pin<&mut LinkCore>);
+    }
+
+    impl cxx_qt::Threading for LinkCore {}
+}
+
+use crate::engine::{Engine, Options};
+use crate::router::RouterLook;
+use crate::settings::config_dir;
+use crate::sound::SoundSystem;
+use crate::{app_instance, autostart};
+use cxx_qt::{CxxQtType, Threading};
+use cxx_qt_lib::QString;
+use lantern_link::net::LINK_PORT;
+use serde_json::Value;
+use std::net::SocketAddr;
+use std::pin::Pin;
+
+pub struct LinkCoreRust {
+    engine: Engine,
+    last: String,
+    started_at_login: bool,
+    listening: bool,
+}
+
+/// The real Link: this PC's key in the settings folder, Link's own port,
+/// PCs at home found by a broadcast, sound through PipeWire.
+pub fn real_options() -> Options {
+    let dir = config_dir();
+    let key = dir.as_ref().map(|d| d.join("link-key"));
+    Options {
+        bind: format!("0.0.0.0:{LINK_PORT}"),
+        find_at: vec![SocketAddr::from(([255, 255, 255, 255], LINK_PORT))],
+        dir,
+        make_lock: Box::new(move || {
+            let path = key
+                .as_ref()
+                .ok_or_else(|| "Lantern Link couldn't find your settings folder.".to_string())?;
+            lantern_lock::key_file::load_or_make(path)
+                .map(|l| Box::new(l) as Box<dyn lantern_link::lock::Lock>)
+                .map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::InvalidData {
+                        "This PC's Link key is damaged, so Lantern Link isn't connecting. Nothing was sent. Fixing it means a new key and pairing your PCs again, so Lantern Link won't do that by itself.".to_string()
+                    } else {
+                        "Lantern Link couldn't read or save this PC's key in your settings folder, so it isn't connecting. Nothing was sent. Check that your home folder has free space.".to_string()
+                    }
+                })
+        }),
+        sound: SoundSystem::pipewire(),
+        router: RouterLook::Home,
+        router_port: LINK_PORT,
+        plat: if cfg!(windows) { "windows" } else { "linux" },
+    }
+}
+
+impl Default for LinkCoreRust {
+    fn default() -> Self {
+        let engine = Engine::start(real_options());
+        let _ = sync_login(&engine, false);
+        LinkCoreRust {
+            engine,
+            last: String::new(),
+            started_at_login: crate::started_at_login(),
+            listening: false,
+        }
+    }
+}
+
+/// "Start Lantern Link when I log in" is a login entry
+/// (src/autostart.rs). It's written once the welcome page is done, kept
+/// pointing at this copy (an AppImage that moved), and removed when the
+/// switch goes off. If it can't be written, the switch goes back off and
+/// the reason is returned for the window to show.
+///
+/// At start-up the login entry itself wins: if it was removed or switched off
+/// in the desktop's own startup settings, the switch here follows it.
+fn sync_login(engine: &Engine, from_window: bool) -> Result<(), &'static str> {
+    let snap = engine.snapshot();
+    if snap["firstRun"].as_bool() != Some(false) {
+        return Ok(());
+    }
+    let want = snap["startAtLogin"].as_bool() == Some(true);
+    if !from_window {
+        let on = autostart::is_on();
+        if want != on {
+            let _ = engine.call("set", &[Value::from("startAtLogin"), Value::from(on)]);
+        }
+        if on {
+            autostart::refresh();
+        }
+        return Ok(());
+    }
+    if want == autostart::is_on() {
+        autostart::refresh();
+        engine.set_login_trouble("");
+        return Ok(());
+    }
+    let done = autostart::set(want);
+    match done {
+        Ok(()) => engine.set_login_trouble(""),
+        Err(why) => {
+            if want {
+                let _ = engine.call("set", &[Value::from("startAtLogin"), Value::from(false)]);
+            }
+            // Shown on Your PCs until it works.
+            engine.set_login_trouble(why);
+        }
+    }
+    done
+}
+
+impl qobject::LinkCore {
+    pub fn poll(mut self: Pin<&mut Self>) -> QString {
+        let now = self.rust().engine.snapshot().to_string();
+        if now == self.rust().last {
+            return QString::default();
+        }
+        self.as_mut().rust_mut().get_mut().last = now.clone();
+        QString::from(&now)
+    }
+
+    pub fn levels(&self) -> QString {
+        QString::from(&self.rust().engine.levels().to_string())
+    }
+
+    pub fn call(mut self: Pin<&mut Self>, cmd: &QString, args_json: &QString) -> QString {
+        let cmd = cmd.to_string();
+        let args = match serde_json::from_str::<Value>(&args_json.to_string()) {
+            Ok(Value::Array(a)) => a,
+            _ => Vec::new(),
+        };
+        let answer = self.rust().engine.call(&cmd, &args);
+        let key = args.first().and_then(Value::as_str);
+        if cmd == "set"
+            && matches!(key, Some("startAtLogin" | "firstRun"))
+            && answer == Value::Bool(true)
+            && let Err(why) = sync_login(&self.rust().engine, true)
+        {
+            self.as_mut().rust_mut().get_mut().last.clear();
+            return QString::from(&Value::from(why).to_string());
+        }
+        QString::from(&answer.to_string())
+    }
+
+    pub fn tray_ready(&self) -> bool {
+        // SAFETY: a plain question to Qt, asked on the window's thread.
+        unsafe { lantern_link_tray_available() != 0 }
+    }
+
+    pub fn picture_path(&self) -> QString {
+        QString::from(&std::env::var("LANTERN_LINK_PICTURE").unwrap_or_default())
+    }
+
+    pub fn listen(mut self: Pin<&mut Self>) {
+        if self.rust().listening {
+            return;
+        }
+        let taken = crate::CLAIMED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(listener) = taken {
+            self.as_mut().rust_mut().get_mut().listening = true;
+            let qt = self.qt_thread();
+            app_instance::serve(listener, move || {
+                let _ = qt.queue(|me| me.show_requested());
+            });
+        }
+    }
+}
+
+unsafe extern "C" {
+    /// cpp/widgets_app.cpp
+    fn lantern_link_tray_available() -> i32;
+}

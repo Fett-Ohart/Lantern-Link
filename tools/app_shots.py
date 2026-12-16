@@ -50,16 +50,18 @@ w.link.setProperty("firstRun", True)
 save(w, "welcome")
 w.close()
 
-# Add a PC: found at home, then typing the code
+# Add a PC: found at home; Pair shows a code to type on the other PC; and
+# when another PC starts pairing, typing the code it shows
 w = Window(pretend_tray=True)
 w.page(1)
 save(w, "add-a-pc")
 w.click("add:pair:f1")
-w.find("code:input").setProperty("text", "4829")
-save(w, "add-a-pc-code")
+save(w, "add-a-pc-show-code")
 w.click("add:cancel")
 w.call(w.link, "simIncoming", "Media PC")
-save(w, "add-a-pc-show-code")
+wait(60)  # the page clears the boxes as it opens
+w.find("code:input").setProperty("text", "4829")
+save(w, "add-a-pc-code")
 w.close()
 
 # Another home: off, open (address hidden), router said no, shared address

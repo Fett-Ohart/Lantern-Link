@@ -1,0 +1,27 @@
+[package]
+name = "lantern-link-app"
+version = "0.1.0"
+edition = "2024"
+description = "Lantern Link: send sound between your PCs, at home or in another home"
+license = "GPL-3.0-or-later"
+authors = ["Lantern Link contributors (see AUTHORS)"]
+publish = false
+
+[[bin]]
+name = "lantern-link"
+path = "src/main.rs"
+
+[dependencies]
+lantern-link = { path = "../crates/lantern-link" }
+lantern-lock = { path = "../crates/lantern-lock" }
+serde_json = "1"
+# Qt 6 window, through the CXX-Qt bridge (MIT/Apache-2.0, KDAB).
+cxx = "1"
+cxx-qt = "0.10"
+cxx-qt-lib = { version = "0.10", features = ["qt_gui", "qt_qml"] }
+
+[dev-dependencies]
+lantern-link = { path = "../crates/lantern-link", features = ["test-router"] }
+
+[build-dependencies]
+cxx-qt-build = "0.10"

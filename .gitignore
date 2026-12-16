@@ -8,3 +8,4 @@ link-key
 lantern-link-report*.txt
 # Python caches from the window tools and tests.
 __pycache__/
+app/.qmlls.ini
