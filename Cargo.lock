@@ -737,6 +737,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "lantern-link-windows"
+version = "0.0.1"
+dependencies = [
+ "lantern-link",
+ "lantern-lock",
+]
+
+[[package]]
 name = "lantern-lock"
 version = "0.1.0"
 dependencies = [

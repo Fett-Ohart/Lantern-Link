@@ -1,0 +1,23 @@
+[package]
+name = "lantern-link-windows"
+version = "0.0.1"
+edition = "2024"
+description = "Lantern Link for Windows (rough test build): sends what this PC plays to a Linux PC running Lantern Link"
+license = "GPL-3.0-or-later"
+authors = ["Lantern Link contributors (see AUTHORS)"]
+publish = false
+
+[[bin]]
+name = "lantern-link-windows"
+path = "src/main.rs"
+
+# No new outside libraries: Windows' own sound system (WASAPI) is reached
+# through its system calls directly, like the test app's waveOut code.
+[features]
+# Developers' Wine check only: records a pretend output's monitor through
+# Wine's recording side, because Wine 9 can't do loopback. Never shipped.
+wine-check = []
+
+[dependencies]
+lantern-link = { path = "../lantern-link" }
+lantern-lock = { path = "../lantern-lock" }
