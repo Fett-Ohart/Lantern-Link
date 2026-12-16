@@ -201,6 +201,8 @@ fn main() {
         // "select text" mode) and the sound with it.
         winbits::setup_console();
     }
+    #[cfg(unix)]
+    open_in_a_terminal();
     let o = parse_opts();
     #[cfg(windows)]
     {
@@ -227,15 +229,54 @@ fn main() {
     std::process::exit(code)
 }
 
+/// Opened by a double-click on Linux (no terminal around it, no options),
+/// the app's words would go nowhere. Open it again inside the desktop's
+/// terminal window and stop this copy. If no terminal is found, carry on.
+#[cfg(unix)]
+fn open_in_a_terminal() {
+    use std::io::IsTerminal;
+    const AGAIN: &str = "LANTERN_TESTER_IN_TERMINAL";
+    let desktop = std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some();
+    if std::env::args().len() > 1 || std::io::stdin().is_terminal() || std::env::var_os(AGAIN).is_some() || !desktop {
+        return;
+    }
+    let Ok(me) = std::env::current_exe() else { return };
+    // The desktop's own terminal first (Linux Mint, Ubuntu, Debian), then
+    // the usual ones by name (KDE, GNOME, Xfce, MATE, others).
+    let terminals: [(&str, &[&str]); 8] = [
+        ("x-terminal-emulator", &["-e"]),
+        ("konsole", &["-e"]),
+        ("gnome-terminal", &["--"]),
+        ("kgx", &["--"]),
+        ("xfce4-terminal", &["-x"]),
+        ("mate-terminal", &["-x"]),
+        ("tilix", &["-e"]),
+        ("xterm", &["-e"]),
+    ];
+    for (cmd, lead) in terminals {
+        let started = std::process::Command::new(cmd)
+            .args(lead)
+            .arg(&me)
+            .env(AGAIN, "1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        if started.is_ok() {
+            std::process::exit(0);
+        }
+    }
+}
+
 // ---------------------------------------------------------------- sending
 
 fn send(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
     println!("Lantern Link test app {VERSION}: SENDING test sound ({})", o.sound.label());
     print_addresses();
-    let mut link = match UdpLink::new("Link test sender", &format!("0.0.0.0:{}", o.port)) {
+    let mut link = match locked_link("Link test sender", &format!("0.0.0.0:{}", o.port)) {
         Ok(l) => l,
         Err(e) => {
-            println!("Couldn't open port {}: {e}", o.port);
+            println!("Couldn't start on port {}: {e}", o.port);
             return 2;
         }
     };
@@ -357,10 +398,10 @@ fn receive(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
         }
     }
     let bind = if targets.first().is_some_and(|a| a.is_ipv6()) { "[::]:0" } else { "0.0.0.0:0" };
-    let mut link = match UdpLink::new("Link test app", bind) {
+    let mut link = match locked_link("Link test app", bind) {
         Ok(l) => l,
         Err(e) => {
-            println!("Couldn't start the network part: {}", e.plain());
+            println!("{e}");
             return 2;
         }
     };
@@ -701,6 +742,34 @@ fn drift(first: Option<(Instant, i64)>, last: Option<(Instant, i64)>) -> Option<
     }
 }
 
+/// A Link copy with the real lock: a fresh key pair for this run (the test
+/// app pairs again each time, so nothing is saved). If the lock can't be
+/// set up, the app stops here and nothing is sent: Link never falls back
+/// to an unlocked connection.
+fn locked_link(name: &str, bind: &str) -> Result<UdpLink, String> {
+    let lock = lantern_lock::NoiseLock::generate().map_err(|_| {
+        format!(
+            "Link couldn't set up its lock (the part that keeps the sound private), so it won't connect. Nothing was sent.\n\
+             Please tell the developers, with these details: Lantern Link test app {VERSION}, {}, lock {}, step: making the key.",
+            platform(),
+            lantern_lock::ABOUT
+        )
+    })?;
+    UdpLink::with_lock(name, bind, Box::new(lock)).map_err(|e| format!("Couldn't start the network part: {}", e.plain()))
+}
+
+/// How the link is locked, in plain words, for the report. Never holds a
+/// key or a code.
+fn lock_text(link: &UdpLink) -> String {
+    let paired = link.peers().into_iter().find(|p| p.state == PeerState::Paired).map(|p| p.id);
+    let sound = match paired.and_then(|id| link.sound_locked(id)) {
+        Some(true) => "the sound was locked too",
+        Some(false) => "the sound was NOT locked (both PCs had the home-network switch off)",
+        None => "not paired",
+    };
+    if link.lock_is_real() { format!("pairing and keys locked with {}; {sound}", lantern_lock::ABOUT) } else { format!("PRETEND lock (developers' build); {sound}") }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_report(
     link: &UdpLink,
@@ -733,6 +802,7 @@ fn build_report(
         obs: None,
         ended: ended.into(),
         partial,
+        lock: lock_text(link),
     }
 }
 

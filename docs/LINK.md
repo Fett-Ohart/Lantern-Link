@@ -9,27 +9,30 @@ Beacn's Link app.
 Lantern Audio itself stays a Linux app. The other PC runs either Lantern
 Audio (Linux) or the small Lantern Link receiver (Windows, later).
 
-## Where it stands (foundation, Dec 2026)
+## Where it stands (stage 7, Dec 16 2026)
 
 | Part | State |
 | --- | --- |
-| Shared Link code (`crates/lantern-link`) | Done. Plain Rust with no outside libraries; Lantern Audio and the test app both build on it, and so will the Windows receiver. |
+| Shared Link code (`crates/lantern-link`) | Done. Plain Rust with no outside libraries; Lantern Audio and the test app both build on it, and so will the Windows receiver. The lock is plugged in through the `Lock` trait (`lock.rs`); the pretend lock there is for its own tests only. |
+| The lock (`crates/lantern-lock`) | Done: SPAKE2 turns the six-digit code into a shared secret without sending the code; Noise (XXpsk0) then swaps and pins the two PCs' keys; every later session uses Noise IK, and every packet after that is sealed (ChaCha20-Poly1305) and checked against replays. A PC's id is the first 16 bytes of its public key, so an id can't be borrowed. Three wrong codes end a pairing. Libraries: snow 0.10.3 and spake2 0.4.0, copied into `crates/`. |
+| Key file | Done: `~/.config/lantern-audio/link-key`, readable by the user only (0600), wiped from memory after use, never logged or reported. A damaged file stops Link with a plain message; it is never silently replaced (that would undo every pairing). |
+| Home-network switch | Done: "Lock the sound (recommended)" on the Link page, on by default (owner, Dec 16 2026). Off lets the sound go unlocked only to a paired PC on the home network whose switch is off too. Pairing, keys and every other message stay locked, and over the internet the sound is always locked. |
+| When the lock fails | Link never falls back to unlocked. It stops with a plain message and offers a bug report that holds versions, the failed step, the kind of error, the lock's library versions and packet counts; never addresses, keys, codes, PC names or ids. |
 | Link interface (`link_api.rs`, `LinkTransport`) | Done. Like the device interface: the window never talks to the network itself. |
 | Shared checks (`link_api::contract`) | Done. Every transport must pass them; the full Link will run the same ones. |
-| `UdpLink` (`link_udp.rs`) | Done for testing: real UDP packets, pairing steps with a six-digit code, 5 ms blocks, reordering, silence for lost blocks, clock matching with pings, a buffer that adapts to the connection, reports from the receiver. No keys yet. |
+| `UdpLink` (`link_udp.rs`) | Done: real UDP packets, pairing with a six-digit code through the lock, sealed sessions, 5 ms blocks, reordering, silence for lost blocks, clock matching with pings, a buffer that adapts to the connection, reports from the receiver. Saved pairings come back after a restart without a new code. Unlocked messages are refused, apart from sound at home when both switches are off. |
 | Which addresses are allowed (`net.rs`) | Done: this PC, home networks and private networks (VPNs) always; ordinary internet addresses only while Link with a PC somewhere else is on. Everything else is dropped and counted. Typing an address works; finding PCs by themselves comes later. |
 | Router (`upnp.rs`) | Done: asks the home router (UPnP) to let UDP port 47800 through to this PC only while Link with a PC somewhere else is on, with a one-hour time limit renewed every half hour, and closes it when turned off. Spots providers that share one address between homes. Only the router on the home network is asked; nothing goes to any outside service. |
 | Test sounds (`test_sound.rs`) | Done: test tones, an original music loop, and a left-then-right beep. The receiver checks every block sample for sample. |
-| Lantern Link test app (`src/bin/tester.rs`) | Done: Windows and Linux builds. Receives, plays (Windows sound or `aplay`/`pacat`/`pw-play`), shows delay and gaps, saves a report. See `LINK-TEST.md`. |
+| Lantern Link test app (`crates/lantern-link-tester`) | Done: Windows and Linux builds, with the real lock (a fresh key each run). Receives, plays (Windows sound or `aplay`/`pacat`/`pw-play`), shows delay and gaps, saves a report that says how the link was locked. The Linux build is one self-contained file (musl) and opens its own terminal window when double-clicked. Tested locked against Lantern Audio on Linux and under Wine 9 (Dec 16 2026): every block arrived exactly. Expected to work on real Windows; to confirm at the end. See `LINK-TEST.md`. |
 | Lantern Audio side (`src/link_net.rs`, Link page) | Done in demo mode: "Test with a PC somewhere else" lets the test app connect, pair and receive a test sound. |
 | Demo (`src/link_demo.rs`, Link page) | Done: "This PC", a pretend "Streaming PC" and a pretend stranger on one PC. |
 | Two separate copies (`tests/link_two_copies.rs`) | Done: two processes pair (one wrong code first) and send one second of sound each way at real speed. |
-| Sound in and out (PipeWire) | Later, with the real sound work. |
-| Keys, finding PCs on the network, saved pairings | Later: the full Link, below. |
+| Sound in and out (PipeWire, `src/link_audio.rs`) | Done and checked in a test PipeWire: a Lantern mix read in 5 ms blocks, and Link sound played out of a "Lantern: Link" microphone. Wiring it to the Link page for two real PCs comes next. |
+| Finding PCs on the network by themselves | Later. |
 
-The pairing in `UdpLink` checks the steps but is not a lock yet. So outside
-the automatic tests it only ever sends test sounds, and the way in from the
-internet is only open while the test is on.
+For now the app sends test sounds only, and the way in from the internet is
+only open while the test is on.
 
 ## Keeping sound steady: the adaptive buffer
 

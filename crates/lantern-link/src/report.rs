@@ -35,6 +35,9 @@ pub struct TestReport {
     /// True for a save made while the test was still running, in case the
     /// window gets closed before the end.
     pub partial: bool,
+    /// How the link was locked, in plain words, like "locked with keys
+    /// (Noise + SPAKE2)". Never holds a key or a code.
+    pub lock: String,
 }
 
 fn pct(part: u64, whole: u64) -> f64 {
@@ -133,6 +136,9 @@ impl TestReport {
                 if s.trimmed == 1 { "1 block was".to_string() } else { format!("{} blocks were", s.trimmed) }
             ));
         }
+        if !self.lock.is_empty() {
+            t.push_str(&format!("\nLock: {}\n", self.lock));
+        }
         t.push_str(&format!("\nSound output: {}\n", self.output));
         if !self.partial {
             t.push_str(&format!("Did it sound smooth to the tester? {}\n", yes_no(self.smooth)));
@@ -142,6 +148,7 @@ impl TestReport {
         let rows: Vec<(&str, String)> = vec![
             ("app", self.app_version.clone()),
             ("platform", self.platform.clone()),
+            ("lock", if self.lock.is_empty() { "unknown".into() } else { self.lock.clone() }),
             ("started_utc", self.started.clone()),
             ("seconds", format!("{:.1}", self.seconds)),
             ("finished", if self.partial { "no (saved while running)".into() } else { "yes".to_string() }),

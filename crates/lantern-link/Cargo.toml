@@ -10,10 +10,8 @@ publish = false
 # No outside libraries: only Rust's standard library, so it builds for
 # Linux and Windows alike.
 
-[[bin]]
-name = "lantern-link-tester"
-path = "src/bin/tester.rs"
-
 [features]
 # A pretend home router, for Lantern Audio's own tests.
 test-router = []
+# The shared Link checks, for crates/lantern-lock's tests.
+checks = []

@@ -7,6 +7,7 @@
 
 pub mod link_api;
 pub mod link_udp;
+pub mod lock;
 pub mod net;
 pub mod report;
 pub mod upnp;

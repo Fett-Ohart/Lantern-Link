@@ -26,11 +26,14 @@
 //! `"LLNK"`, version (1), kind, sender id (16 bytes), then the body.
 
 use crate::link_api::*;
+use crate::lock::{Handshake, KEY_LEN, Lock, LockError, Pairing, PretendLock, ReplayWindow, Sealer};
 use std::collections::{BTreeMap, HashMap};
 use std::net::{SocketAddr, UdpSocket};
 
 const MAGIC: &[u8; 4] = b"LLNK";
-const VERSION: u8 = 1;
+/// 2: packets locked with the lock in lock.rs (version 1 had the stand-in
+/// pairing and is refused).
+const VERSION: u8 = 2;
 const HEADER: usize = 4 + 1 + 1 + 16;
 /// How many blocks wait in the buffer before sound starts at first (10 ms).
 /// It grows when the connection is uneven (see `Buffer::play`).
@@ -71,6 +74,8 @@ const RESEND_US: u64 = 1_000_000;
 /// A PC waiting to pair stops counting toward MAX_PENDING once it has been
 /// quiet this long.
 const PENDING_QUIET_US: u64 = 10_000_000;
+/// Least time between two answers to session starts from one PC.
+const ANSWER_GAP_US: u64 = 20_000;
 
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -81,11 +86,19 @@ enum Kind {
     PairProof = 4,
     PairOk = 5,
     PairNo = 6,
+    /// Locked only.
     Forget = 7,
+    /// Locked, or unlocked at home when both PCs turned the lock off.
     Audio = 8,
+    /// Locked only.
     Ping = 9,
     Pong = 10,
     Report = 11,
+    PairDone = 12,
+    SessionInit = 13,
+    SessionReply = 14,
+    /// A locked message: counter, then the sealed kind and body.
+    Sealed = 15,
 }
 
 impl Kind {
@@ -102,8 +115,17 @@ impl Kind {
             9 => Kind::Ping,
             10 => Kind::Pong,
             11 => Kind::Report,
+            12 => Kind::PairDone,
+            13 => Kind::SessionInit,
+            14 => Kind::SessionReply,
+            15 => Kind::Sealed,
             _ => return None,
         })
+    }
+
+    /// Kinds that may travel inside a locked message.
+    fn sealed_inside(self) -> bool {
+        matches!(self, Kind::Forget | Kind::Audio | Kind::Ping | Kind::Pong | Kind::Report)
     }
 }
 
@@ -388,25 +410,69 @@ impl Buffer {
     }
 }
 
+/// One attempt at pairing on the PC showing the code.
+struct Show {
+    code: String,
+    ask: [u8; 8],
+    /// Goes up by one each time the lock starts over (after a wrong code),
+    /// so a proof made for an earlier start is known as old.
+    round: u8,
+    tries: u8,
+    pairing: Box<dyn Pairing>,
+    first: Vec<u8>,
+    /// The last "no" sent, sent again if an old proof comes back.
+    no: Option<Vec<u8>>,
+    /// The proof that was accepted and the answer sent back, so a repeated
+    /// proof (our answer went missing) gets the same answer.
+    answered: Option<(Vec<u8>, Vec<u8>)>,
+}
+
+/// The other PC asked to pair and shows a code here.
+struct Asked {
+    ask: [u8; 8],
+    round: u8,
+    first: Vec<u8>,
+    /// Once a code is typed: the code, the lock's pairing and the proof sent.
+    typed: Option<(String, Box<dyn Pairing>, Vec<u8>)>,
+}
+
+/// A locked session with a paired PC.
+struct Session {
+    sealer: Box<dyn Sealer>,
+    /// Counter for the next packet sent; never used twice in a session.
+    counter: u64,
+    window: ReplayWindow,
+}
+
 struct Peer {
     info: PeerInfo,
     addr: SocketAddr,
-    /// While this copy shows a code: the code, the ask's random number and
-    /// the wrong tries so far.
-    showing: Option<(String, [u8; 8], u8)>,
-    /// The other PC's random number from the last wrong try, so the same
-    /// try sent twice (because the answer went missing) counts once.
-    last_wrong: Option<[u8; 8]>,
-    /// After pairing on this side: the code, ask and the other PC's random
-    /// number, so a repeated proof (our "OK" went missing) is answered again.
-    paired_by: Option<(String, [u8; 8], [u8; 8])>,
+    /// The other PC's key, saved once pairing proved it knew the code.
+    /// Sessions only start with this key.
+    key: Option<[u8; KEY_LEN]>,
+    show: Option<Show>,
+    asked: Option<Asked>,
+    /// The ask that the current pairing came from, so a late copy of it
+    /// isn't taken as a new ask.
+    paired_ask: Option<[u8; 8]>,
+    /// On the typing side, the last pairing message, sent again until a
+    /// session shows the other PC got it.
+    confirm: Option<Vec<u8>>,
     /// When pairing started, and when the last pairing step was sent.
     pair_started: u64,
     last_resend: u64,
-    /// While the other PC shows a code: its ask's random number, and once a
-    /// code is typed, that code and our random number.
-    asked: Option<[u8; 8]>,
-    typed: Option<(String, [u8; 8])>,
+    session: Option<Session>,
+    /// A session this PC started: its stamp and the lock's handshake.
+    handshake: Option<(u64, Box<dyn Handshake>)>,
+    hs_sent: u64,
+    my_stamp: u64,
+    /// The newest session start accepted from the other PC, and the reply
+    /// sent, in case it went missing.
+    their_stamp: u64,
+    reply_cache: Option<(u64, Vec<u8>)>,
+    last_answer: u64,
+    /// The other PC said it takes unlocked sound (its own switch is off).
+    plain_ok: bool,
     buffer: Buffer,
     /// Recent (round trip, clock difference) measurements, in microseconds.
     pings: Vec<(u64, i64)>,
@@ -423,13 +489,21 @@ impl Peer {
         Peer {
             info,
             addr,
-            showing: None,
-            last_wrong: None,
-            paired_by: None,
+            key: None,
+            show: None,
+            asked: None,
+            paired_ask: None,
+            confirm: None,
             pair_started: 0,
             last_resend: 0,
-            asked: None,
-            typed: None,
+            session: None,
+            handshake: None,
+            hs_sent: 0,
+            my_stamp: 0,
+            their_stamp: 0,
+            reply_cache: None,
+            last_answer: 0,
+            plain_ok: false,
             buffer: Buffer::default(),
             pings: Vec::new(),
             last_ping: 0,
@@ -449,6 +523,39 @@ impl Peer {
         self.buffer = Buffer::default();
         self.remote = None;
     }
+
+    /// Paired and talking: a saved key and a session with it.
+    fn ready(&self) -> bool {
+        self.key.is_some() && self.session.is_some()
+    }
+
+    /// Part-way through pairing (asking, showing, or waiting for the
+    /// session that finishes it).
+    fn pending(&self) -> bool {
+        self.show.is_some() || self.asked.is_some() || (self.confirm.is_some() && self.session.is_none())
+    }
+
+    /// Stop any pairing in progress (a saved key from before stays).
+    fn stop_pairing(&mut self) {
+        self.show = None;
+        self.asked = None;
+        self.confirm = None;
+    }
+
+    /// Drop the saved key and session: not paired any more.
+    fn unpair(&mut self) {
+        self.stop_pairing();
+        self.key = None;
+        self.session = None;
+        self.handshake = None;
+        self.paired_ask = None;
+        self.their_stamp = 0;
+        self.reply_cache = None;
+        self.plain_ok = false;
+        self.pings.clear();
+        self.reset_sound();
+        self.info.state = PeerState::Found;
+    }
 }
 
 /// Lantern Link over UDP. See the top of this file for what it does and
@@ -457,6 +564,7 @@ pub struct UdpLink {
     id: LinkId,
     name: String,
     sock: UdpSocket,
+    lock: Box<dyn Lock>,
     peers: HashMap<LinkId, Peer>,
     totals: LinkTotals,
     pub weather: Weather,
@@ -467,18 +575,28 @@ pub struct UdpLink {
     /// Also talk to ordinary internet addresses (a PC in another home).
     /// Off unless the user turned on Link with a PC somewhere else.
     allow_internet: bool,
+    /// Lock sound on the home network too (on unless the user turned it
+    /// off). Sound over the internet is always locked.
+    lock_sound: bool,
 }
 
 impl UdpLink {
     /// A copy named `name`, listening at `bind` (for example `127.0.0.1:0`
-    /// for any free port on this PC only).
+    /// for any free port on this PC only), with the pretend lock. For tests
+    /// and the Link test app only: the pretend lock keeps nothing secret.
     pub fn new(name: &str, bind: &str) -> Result<UdpLink, LinkError> {
+        Self::with_lock(name, bind, Box::new(PretendLock::new()))
+    }
+
+    /// A copy with the given lock. Its id comes from the lock's key.
+    pub fn with_lock(name: &str, bind: &str, lock: Box<dyn Lock>) -> Result<UdpLink, LinkError> {
         let sock = UdpSocket::bind(bind).map_err(|e| LinkError::Io(e.to_string()))?;
         sock.set_nonblocking(true).map_err(|e| LinkError::Io(e.to_string()))?;
         Ok(UdpLink {
-            id: LinkId::random(),
-            name: name.chars().take(60).collect(),
+            id: LinkId::from_key(&lock.public_key()),
+            name: name.chars().filter(|c| !c.is_control()).take(60).collect(),
             sock,
+            lock,
             peers: HashMap::new(),
             totals: LinkTotals::default(),
             weather: Weather::default(),
@@ -486,7 +604,52 @@ impl UdpLink {
             events: Vec::new(),
             clock_skew_us: 0,
             allow_internet: false,
+            lock_sound: true,
         })
+    }
+
+    /// True when this copy's lock really keeps sound private. Real sound
+    /// is only ever sent with a real lock.
+    pub fn lock_is_real(&self) -> bool {
+        self.lock.real()
+    }
+
+    /// Lock sound on the home network too (the default), or not. Sound only
+    /// goes unlocked when both PCs have this off and the other PC is on the
+    /// home network; the pairing, saved keys and every other message stay
+    /// locked either way.
+    pub fn set_lock_sound(&mut self, on: bool) {
+        self.lock_sound = on;
+    }
+
+    /// True if sound to and from this PC is locked right now.
+    pub fn sound_locked(&self, peer: LinkId) -> Option<bool> {
+        let p = self.peers.get(&peer)?;
+        Some(!self.plain_sound(p))
+    }
+
+    fn plain_sound(&self, p: &Peer) -> bool {
+        !self.lock_sound && p.plain_ok && crate::net::allowed(p.addr.ip())
+    }
+
+    /// Remember a PC paired before (from the saved list), so a session
+    /// starts when it's around.
+    pub fn remember(&mut self, id: LinkId, key: [u8; KEY_LEN], name: &str, address: &str) -> Result<(), LinkError> {
+        if LinkId::from_key(&key) != id {
+            return Err(LinkError::UnknownPeer);
+        }
+        let addr = crate::net::parse_address_any(address).map_err(LinkError::Io)?;
+        let name: String = name.chars().filter(|c| !c.is_control()).take(60).collect();
+        let p = self.peers.entry(id).or_insert_with(|| Peer::new(PeerInfo { id, name: name.clone(), address: addr.to_string(), state: PeerState::Found }, addr));
+        p.key = Some(key);
+        Ok(())
+    }
+
+    /// The PCs paired with this copy: id, key and name, for saving.
+    pub fn pairings(&self) -> Vec<(LinkId, [u8; KEY_LEN], String)> {
+        let mut v: Vec<_> = self.peers.values().filter(|p| p.ready()).filter_map(|p| Some((p.info.id, p.key?, p.info.name.clone()))).collect();
+        v.sort_by_key(|(id, _, _)| *id);
+        v
     }
 
     /// Also take PCs on the open internet (a PC in another home), or stop.
@@ -530,47 +693,75 @@ impl UdpLink {
         (now_us() as i64 + self.clock_skew_us) as u64
     }
 
-    /// Measure round trips and report what we hear, for every paired PC.
+    /// Resend pairing steps, start sessions, measure round trips and report
+    /// what we hear.
     fn keep_in_touch(&mut self) {
         let now = self.clock();
         let me = self.id;
-        let mut out = Vec::new();
-        for p in self.peers.values_mut() {
-            let pending = p.showing.is_some() || p.asked.is_some();
-            if pending && now.saturating_sub(p.pair_started) >= PAIR_TIMEOUT_US {
-                // Nobody finished pairing in time: stop quietly.
-                p.showing = None;
-                p.asked = None;
-                p.typed = None;
-                p.last_wrong = None;
-                p.info.state = PeerState::Found;
-                self.events.push(LinkEvent::PairingFailed(p.info.id));
+        let mut out: Vec<(SocketAddr, Vec<u8>)> = Vec::new();
+        let ids: Vec<LinkId> = self.peers.keys().copied().collect();
+        for id in ids {
+            let p = self.peers.get_mut(&id).unwrap();
+            if p.pending() && now.saturating_sub(p.pair_started) >= PAIR_TIMEOUT_US {
+                // Nobody finished pairing in time: stop quietly. A key
+                // saved by this pairing but never confirmed goes too.
+                let unconfirmed = p.confirm.is_some() && p.session.is_none();
+                p.stop_pairing();
+                if unconfirmed {
+                    p.unpair();
+                } else {
+                    p.info.state = if p.ready() { PeerState::Paired } else { PeerState::Found };
+                }
+                self.events.push(LinkEvent::PairingFailed(id));
                 continue;
             }
-            if pending && now.saturating_sub(p.last_resend) >= RESEND_US {
+            if p.pending() && now.saturating_sub(p.last_resend) >= RESEND_US {
                 // Send the step again in case it went missing; the other PC
                 // ignores a repeat.
                 p.last_resend = now;
-                if let Some((_, ask, _)) = &p.showing {
-                    out.push((p.addr, packet(me, Kind::PairAsk, ask)));
-                } else if let (Some(ask), Some((code, mine))) = (p.asked, &p.typed) {
-                    let mut body = mine.to_vec();
-                    body.extend_from_slice(&proof_of(code, &ask, mine, p.info.id, me).to_le_bytes());
-                    out.push((p.addr, packet(me, Kind::PairProof, &body)));
+                if let Some(s) = &p.show {
+                    match &s.answered {
+                        Some((_, answer)) => out.push((p.addr, packet(me, Kind::PairOk, &[&s.ask[..], answer].concat()))),
+                        None => out.push((p.addr, packet(me, Kind::PairAsk, &[&s.ask[..], &[s.round], &s.first].concat()))),
+                    }
+                } else if let Some(Asked { ask, round, typed: Some((_, _, proof)), .. }) = &p.asked {
+                    out.push((p.addr, packet(me, Kind::PairProof, &[&ask[..], &[*round], proof].concat())));
+                } else if let Some(c) = &p.confirm {
+                    out.push((p.addr, packet(me, Kind::PairDone, c)));
                 }
             }
-            if p.info.state != PeerState::Paired {
+            // A session with a saved key, started (again) when there isn't
+            // one, until the other PC answers.
+            if let Some(key) = p.key
+                && p.session.is_none()
+                && (p.hs_sent == 0 || now.saturating_sub(p.hs_sent) >= RESEND_US)
+            {
+                let stamp = now.max(p.my_stamp + 1);
+                if let Ok((hs, msg)) = self.lock.session_start(me, id, &key, stamp) {
+                    p.my_stamp = stamp;
+                    p.hs_sent = now.max(1);
+                    p.handshake = Some((stamp, hs));
+                    out.push((p.addr, packet(me, Kind::SessionInit, &msg)));
+                }
+            }
+            if !p.ready() {
                 continue;
             }
             if now.saturating_sub(p.last_ping) >= PING_US {
                 p.last_ping = now;
-                out.push((p.addr, packet(me, Kind::Ping, &now.to_le_bytes())));
+                let mut body = now.to_le_bytes().to_vec();
+                body.push(!self.lock_sound as u8);
+                if let Some(pkt) = seal(me, p, Kind::Ping, &body) {
+                    out.push((p.addr, pkt));
+                }
             }
             if p.buffer.stats.received > 0 && now.saturating_sub(p.last_report) >= REPORT_US {
                 p.last_report = now;
                 let mut s = p.buffer.stats.clone();
                 s.round_trip_ms = round_trip_ms(&p.pings);
-                out.push((p.addr, packet(me, Kind::Report, &report_body(&s))));
+                if let Some(pkt) = seal(me, p, Kind::Report, &report_body(&s)) {
+                    out.push((p.addr, pkt));
+                }
             }
         }
         for (addr, pkt) in out {
@@ -591,7 +782,7 @@ impl UdpLink {
         let stale = self
             .peers
             .values()
-            .filter(|p| p.info.state != PeerState::Paired && now.saturating_sub(p.heard) >= STALE_US)
+            .filter(|p| p.key.is_none() && !p.pending() && now.saturating_sub(p.heard) >= STALE_US)
             .min_by_key(|p| p.heard)
             .map(|p| p.info.id);
         match stale {
@@ -614,10 +805,34 @@ impl UdpLink {
         b
     }
 
-    fn set_state(&mut self, peer: LinkId, state: PeerState) {
-        if let Some(p) = self.peers.get_mut(&peer) {
-            p.info.state = state;
+    /// A session is up: if it finishes a pairing, the PC is paired now.
+    fn session_up(&mut self, sender: LinkId) {
+        let Some(p) = self.peers.get_mut(&sender) else { return };
+        p.confirm = None;
+        if p.show.is_none() && p.asked.is_none() && p.info.state != PeerState::Paired {
+            p.info.state = PeerState::Paired;
+            self.events.push(LinkEvent::Paired(sender));
         }
+    }
+
+    /// A pairing on this PC proved the other PC knew the code: save its key.
+    /// The old session (if any) ends; a new one starts with the new key.
+    fn pin(&mut self, sender: LinkId, key: [u8; KEY_LEN], ask: [u8; 8]) -> bool {
+        let Some(p) = self.peers.get_mut(&sender) else { return false };
+        if LinkId::from_key(&key) != sender {
+            // Its key doesn't give the id it uses: someone else.
+            self.totals.refused += 1;
+            return false;
+        }
+        p.key = Some(key);
+        p.paired_ask = Some(ask);
+        p.session = None;
+        p.handshake = None;
+        p.hs_sent = 0;
+        p.their_stamp = 0;
+        p.reply_cache = None;
+        p.reset_sound();
+        true
     }
 
     fn handle(&mut self, from: SocketAddr, data: &[u8]) {
@@ -638,6 +853,21 @@ impl UdpLink {
         {
             p.heard = now;
         }
+        if !matches!(kind, Kind::Hello | Kind::HelloBack) {
+            // Everything else only from a known PC at its known address.
+            // A saved PC may start a session from a new address (it
+            // restarted, or its address changed); the lock proves it's the
+            // same PC before the new address is used.
+            match self.peers.get(&sender) {
+                Some(p) if p.addr == from => {}
+                Some(p) if kind == Kind::SessionInit && p.key.is_some() && !p.pending() => {}
+                _ => {
+                    self.totals.refused += 1;
+                    return;
+                }
+            }
+        }
+        let me = self.id;
         match kind {
             Kind::Hello | Kind::HelloBack => {
                 let Some(name) = parse_name(body) else {
@@ -654,8 +884,8 @@ impl UdpLink {
                     .entry(sender)
                     .or_insert_with(|| Peer::new(PeerInfo { id: sender, name: name.clone(), address: from.to_string(), state: PeerState::Found }, from));
                 // Only the PC at its known address may rename itself once
-                // pairing has started.
-                let locked = p.info.state != PeerState::Found;
+                // pairing has started or it's paired.
+                let locked = p.info.state != PeerState::Found || p.pending() || p.session.is_some();
                 if !new && p.addr != from && locked {
                     self.totals.refused += 1;
                     return;
@@ -663,7 +893,8 @@ impl UdpLink {
                 p.info.name = name;
                 p.heard = now;
                 // A PC that is pairing or paired keeps its address; a PC
-                // that has only said hello may move.
+                // that has only said hello (or a saved one coming back) may
+                // move. A saved one still has to prove its key.
                 if !locked {
                     p.addr = from;
                     p.info.address = from.to_string();
@@ -678,222 +909,394 @@ impl UdpLink {
                 }
             }
             Kind::PairAsk => {
-                let me = self.id;
                 // Only PCs still in touch count, so copies of the test app
                 // that were closed mid-pairing don't use up the places.
-                let pending = self
-                    .peers
-                    .values()
-                    .filter(|p| (p.showing.is_some() || p.asked.is_some()) && now.saturating_sub(p.heard) < PENDING_QUIET_US)
-                    .count();
-                let Some(p) = self.peers.get_mut(&sender) else { return };
-                let Ok(nonce) = <[u8; 8]>::try_from(body) else {
+                let pending = self.peers.values().filter(|p| p.pending() && now.saturating_sub(p.heard) < PENDING_QUIET_US).count();
+                let p = self.peers.get_mut(&sender).unwrap();
+                if body.len() < 9 + 1 {
                     self.totals.malformed += 1;
                     return;
-                };
-                if from != p.addr {
-                    self.totals.refused += 1;
+                }
+                let ask: [u8; 8] = body[..8].try_into().unwrap();
+                let (round, first) = (body[8], body[9..].to_vec());
+                if p.asked.as_ref().is_some_and(|a| a.ask == ask) || p.paired_ask == Some(ask) {
+                    // The same ask again, or a late copy of the one that
+                    // paired: nothing new.
                     return;
                 }
-                if p.asked == Some(nonce) {
-                    // The same ask sent again: nothing new.
-                    return;
-                }
-                if p.info.state == PeerState::Paired && p.paired_by.as_ref().is_some_and(|(_, ask, _)| *ask == nonce) {
-                    // A late copy of the ask that this pairing answered.
-                    return;
-                }
-                if p.showing.is_some() && me < sender {
+                if p.show.is_some() && me < sender {
                     // Both PCs asked at once: the one with the lower id
                     // keeps showing its code, the other types it.
                     return;
                 }
-                let already = p.showing.is_some() || p.asked.is_some();
-                if !already && pending >= MAX_PENDING {
+                if !p.pending() && pending >= MAX_PENDING {
                     self.totals.refused += 1;
                     return;
                 }
                 // A paired PC may ask to pair again (for example after a
-                // reinstall); sound stops until the new code is typed.
-                p.reset_sound();
-                p.asked = Some(nonce);
-                p.typed = None;
-                p.showing = None;
-                p.last_wrong = None;
-                p.paired_by = None;
+                // reinstall). The old pairing keeps working until the new
+                // code is typed and proven, so a faked ask can't cut it off.
+                p.show = None;
+                p.confirm = None;
+                p.asked = Some(Asked { ask, round, first, typed: None });
                 p.pair_started = now;
                 p.last_resend = now;
                 p.info.state = PeerState::WaitingForCode;
                 self.events.push(LinkEvent::PairingAsked(sender));
             }
             Kind::PairProof => {
-                let me = self.id;
-                let Some(p) = self.peers.get_mut(&sender) else { return };
-                if from != p.addr {
+                let p = self.peers.get_mut(&sender).unwrap();
+                let Some(s) = p.show.as_mut() else { return };
+                if body.len() < 10 || body[..8] != s.ask {
+                    self.totals.malformed += 1;
+                    return;
+                }
+                let (round, proof) = (body[8], &body[9..]);
+                let addr = p.addr;
+                if let Some((done, answer)) = &s.answered {
+                    if done == proof {
+                        // Our answer went missing: say it again.
+                        let pkt = packet(me, Kind::PairOk, &[&s.ask[..], answer].concat());
+                        let _ = self.send_to(addr, &pkt);
+                    }
+                    return;
+                }
+                if round != s.round {
+                    // A proof for an earlier start (our "no" went missing):
+                    // send the "no" again, without counting it twice.
+                    if let Some(no) = s.no.clone() {
+                        let _ = self.send_to(addr, &packet(me, Kind::PairNo, &no));
+                    }
+                    return;
+                }
+                match s.pairing.read(proof) {
+                    Ok(Some(answer)) => {
+                        s.answered = Some((proof.to_vec(), answer.clone()));
+                        let pkt = packet(me, Kind::PairOk, &[&s.ask[..], &answer].concat());
+                        p.last_resend = now;
+                        let _ = self.send_to(addr, &pkt);
+                    }
+                    Ok(None) => self.totals.malformed += 1,
+                    Err(why) => {
+                        let wrong = why == LockError::WrongCode;
+                        let tries = s.tries + wrong as u8;
+                        if tries >= MAX_TRIES {
+                            let no = [&s.ask[..], &[2, s.round]].concat();
+                            p.show = None;
+                            p.info.state = if p.ready() { PeerState::Paired } else { PeerState::Found };
+                            let _ = self.send_to(addr, &packet(me, Kind::PairNo, &no));
+                            self.events.push(LinkEvent::PairingFailed(sender));
+                            return;
+                        }
+                        if !wrong {
+                            self.totals.malformed += 1;
+                        }
+                        // Start the lock over for the next try. A broken
+                        // proof isn't counted as a try: the other PC sends
+                        // the same code again (reason 3).
+                        let Ok((pairing, first)) = self.lock.pair_as_shower(&s.code, me, sender) else { return };
+                        s.round = s.round.wrapping_add(1);
+                        s.tries = tries;
+                        s.pairing = pairing;
+                        s.first = first;
+                        let no = [&s.ask[..], &[if wrong { 1 } else { 3 }, s.round], &s.first].concat();
+                        s.no = Some(no.clone());
+                        let _ = self.send_to(addr, &packet(me, Kind::PairNo, &no));
+                    }
+                }
+            }
+            Kind::PairOk => {
+                let p = self.peers.get_mut(&sender).unwrap();
+                if body.len() < 8 {
+                    self.totals.malformed += 1;
+                    return;
+                }
+                let ask: [u8; 8] = body[..8].try_into().unwrap();
+                if p.paired_ask == Some(ask) && p.asked.is_none() {
+                    // Already done, but our last message went missing.
+                    if let Some(c) = p.confirm.clone() {
+                        let addr = p.addr;
+                        let _ = self.send_to(addr, &packet(me, Kind::PairDone, &c));
+                    }
+                    return;
+                }
+                let Some(a) = p.asked.as_mut() else { return };
+                if a.ask != ask {
+                    return;
+                }
+                let Some((_, pairing, _)) = a.typed.as_mut() else { return };
+                let last = match pairing.read(&body[8..]) {
+                    Ok(Some(last)) => last,
+                    _ => {
+                        self.totals.malformed += 1;
+                        return;
+                    }
+                };
+                let Some(key) = pairing.their_key() else { return };
+                if !self.pin(sender, key, ask) {
+                    return;
+                }
+                let p = self.peers.get_mut(&sender).unwrap();
+                p.asked = None;
+                let done = [&ask[..], &last].concat();
+                p.confirm = Some(done.clone());
+                p.last_resend = now;
+                let addr = p.addr;
+                let _ = self.send_to(addr, &packet(me, Kind::PairDone, &done));
+            }
+            Kind::PairDone => {
+                let p = self.peers.get_mut(&sender).unwrap();
+                if body.len() < 8 {
+                    self.totals.malformed += 1;
+                    return;
+                }
+                let ask: [u8; 8] = body[..8].try_into().unwrap();
+                let Some(s) = p.show.as_mut() else { return };
+                if s.ask != ask || s.answered.is_none() {
+                    return;
+                }
+                if s.pairing.read(&body[8..]).is_err() {
+                    self.totals.malformed += 1;
+                    return;
+                }
+                let Some(key) = s.pairing.their_key() else { return };
+                if self.pin(sender, key, ask) {
+                    let p = self.peers.get_mut(&sender).unwrap();
+                    p.show = None;
+                    // Still "showing" until the session is up a moment later.
+                }
+            }
+            Kind::PairNo => {
+                let p = self.peers.get_mut(&sender).unwrap();
+                if body.len() < 10 {
+                    self.totals.malformed += 1;
+                    return;
+                }
+                let Some(a) = p.asked.as_mut() else { return };
+                if body[..8] != a.ask {
+                    return;
+                }
+                let (reason, round, first) = (body[8], body[9], body[10..].to_vec());
+                if reason == 2 {
+                    p.asked = None;
+                    p.info.state = if p.ready() { PeerState::Paired } else { PeerState::Found };
+                    self.events.push(LinkEvent::PairingFailed(sender));
+                    return;
+                }
+                if round == a.round || a.typed.is_none() {
+                    // A repeat of a "no" already taken in.
+                    return;
+                }
+                a.round = round;
+                a.first = first;
+                if reason == 3 {
+                    // The other PC couldn't read our proof (it was damaged
+                    // on the way): send the same code again for the new
+                    // start. Not a wrong code.
+                    let code = a.typed.take().unwrap().0;
+                    if let Ok((pairing, proof)) = self.lock.pair_as_typer(&code, me, sender, &a.first) {
+                        let pkt = packet(me, Kind::PairProof, &[&a.ask[..], &[a.round], &proof].concat());
+                        a.typed = Some((code, pairing, proof));
+                        let addr = p.addr;
+                        let _ = self.send_to(addr, &pkt);
+                    }
+                } else {
+                    // Wrong code: the other PC still shows it; try again.
+                    a.typed = None;
+                    self.events.push(LinkEvent::WrongCode(sender));
+                }
+            }
+            Kind::SessionInit => {
+                let p = self.peers.get_mut(&sender).unwrap();
+                let Some(key) = p.key else {
+                    self.totals.refused += 1;
+                    return;
+                };
+                if p.handshake.is_some() && me < sender {
+                    // Both started at once: the lower id's session wins.
+                    return;
+                }
+                if now.saturating_sub(p.last_answer) < ANSWER_GAP_US {
+                    // At most a few answers a second, so replayed starts
+                    // can't keep this PC busy.
+                    return;
+                }
+                p.last_answer = now;
+                let Ok(ans) = self.lock.session_answer(me, sender, body) else {
+                    self.totals.refused += 1;
+                    return;
+                };
+                if ans.their_key != key {
                     self.totals.refused += 1;
                     return;
                 }
+                if ans.stamp <= p.their_stamp {
+                    let addr = p.addr;
+                    // An old start played back, or a repeat whose reply
+                    // went missing.
+                    if let Some((st, reply)) = &p.reply_cache
+                        && *st == ans.stamp
+                    {
+                        let pkt = packet(me, Kind::SessionReply, &[&st.to_le_bytes()[..], reply].concat());
+                        let _ = self.send_to(addr, &pkt);
+                    }
+                    return;
+                }
+                if p.addr != from {
+                    p.addr = from;
+                    p.info.address = from.to_string();
+                }
+                let addr = p.addr;
+                p.their_stamp = ans.stamp;
+                p.reply_cache = Some((ans.stamp, ans.reply.clone()));
+                p.session = Some(Session { sealer: ans.sealer, counter: 1, window: ReplayWindow::default() });
+                p.handshake = None;
+                let pkt = packet(me, Kind::SessionReply, &[&ans.stamp.to_le_bytes()[..], &ans.reply].concat());
+                let _ = self.send_to(addr, &pkt);
+                self.session_up(sender);
+            }
+            Kind::SessionReply => {
+                let p = self.peers.get_mut(&sender).unwrap();
+                if body.len() < 8 {
+                    self.totals.malformed += 1;
+                    return;
+                }
+                let stamp = u64::from_le_bytes(body[..8].try_into().unwrap());
+                if !p.handshake.as_ref().is_some_and(|(st, _)| *st == stamp) {
+                    return;
+                }
+                let (_, hs) = p.handshake.take().unwrap();
+                match hs.finish(&body[8..]) {
+                    Ok(sealer) => {
+                        p.session = Some(Session { sealer, counter: 1, window: ReplayWindow::default() });
+                        self.session_up(sender);
+                    }
+                    Err(_) => self.totals.refused += 1,
+                }
+            }
+            Kind::Sealed => {
+                let p = self.peers.get_mut(&sender).unwrap();
+                let Some(s) = p.session.as_mut() else {
+                    self.totals.refused += 1;
+                    return;
+                };
+                if body.len() < 8 {
+                    self.totals.malformed += 1;
+                    return;
+                }
+                let counter = u64::from_le_bytes(body[..8].try_into().unwrap());
+                let ad = &data[..HEADER + 8];
+                let Some(plain) = s.sealer.open(counter, ad, &body[8..]) else {
+                    self.totals.refused += 1;
+                    return;
+                };
+                let Some(inner) = plain.first().and_then(|b| Kind::from(*b)).filter(|k| k.sealed_inside()) else {
+                    self.totals.malformed += 1;
+                    return;
+                };
+                if !s.window.accept(counter) {
+                    // The very same packet again.
+                    if inner == Kind::Audio {
+                        p.buffer.stats.duplicates += 1;
+                    }
+                    return;
+                }
+                self.inner(sender, inner, &plain[1..]);
+            }
+            Kind::Audio => {
+                // Unlocked sound: only when this PC's switch is off, from a
+                // paired PC at its address on the home network.
+                let ok = self.peers.get(&sender).is_some_and(|p| p.ready() && !self.lock_sound && crate::net::allowed(from.ip()));
+                if !ok {
+                    self.totals.refused += 1;
+                    return;
+                }
+                self.inner(sender, kind, body);
+            }
+            Kind::Forget | Kind::Ping | Kind::Pong | Kind::Report => {
+                // Only ever accepted locked.
+                self.totals.refused += 1;
+            }
+        }
+    }
+
+    /// A message from a paired PC, after its lock was checked.
+    fn inner(&mut self, sender: LinkId, kind: Kind, body: &[u8]) {
+        let now = self.clock();
+        let me = self.id;
+        let Some(p) = self.peers.get_mut(&sender) else { return };
+        if !p.ready() {
+            return;
+        }
+        match kind {
+            Kind::Forget => {
+                p.unpair();
+                self.events.push(LinkEvent::Forgotten(sender));
+            }
+            Kind::Ping => {
+                if body.len() != 9 {
+                    self.totals.malformed += 1;
+                    return;
+                }
+                p.plain_ok = body[8] == 1;
+                let mut b = body[..8].to_vec();
+                b.extend_from_slice(&now.to_le_bytes());
+                if let Some(pkt) = seal(me, p, Kind::Pong, &b) {
+                    let addr = p.addr;
+                    let _ = self.send_to(addr, &pkt);
+                }
+            }
+            Kind::Pong => {
                 if body.len() != 16 {
                     self.totals.malformed += 1;
                     return;
                 }
-                let theirs: [u8; 8] = body[..8].try_into().unwrap();
-                let proof = u64::from_le_bytes(body[8..16].try_into().unwrap());
-                if p.info.state == PeerState::Paired
-                    && let Some((code, ask, mine)) = p.paired_by.clone()
-                    && mine == theirs
-                    && proof == proof_of(&code, &ask, &theirs, me, sender)
-                {
-                    // Already paired, but our "OK" went missing: say it again.
-                    let addr = p.addr;
-                    let pkt = packet(me, Kind::PairOk, &proof_ok(&code, &ask, &theirs).to_le_bytes());
-                    let _ = self.send_to(addr, &pkt);
+                let t1 = u64::from_le_bytes(body[..8].try_into().unwrap());
+                let t2 = u64::from_le_bytes(body[8..].try_into().unwrap());
+                if t1 > now || now - t1 > 10_000_000 {
                     return;
                 }
-                let Some((code, ask, tries)) = p.showing.clone() else { return };
-                if p.last_wrong == Some(theirs) {
-                    // The same wrong try again (our answer went missing):
-                    // answer again without counting it twice.
-                    let addr = p.addr;
-                    let pkt = self.packet(Kind::PairNo, &[1]);
-                    let _ = self.send_to(addr, &pkt);
-                    return;
+                let rtt = now - t1;
+                // Their clock minus ours, assuming the way there and back
+                // take as long as each other.
+                let offset = (t2 as i128 - (t1 as i128 + now as i128) / 2) as i64;
+                p.pings.push((rtt, offset));
+                if p.pings.len() > PING_KEEP {
+                    p.pings.remove(0);
                 }
-                if proof == proof_of(&code, &ask, &theirs, me, sender) {
-                    p.showing = None;
-                    p.last_wrong = None;
-                    p.paired_by = Some((code.clone(), ask, theirs));
-                    p.info.state = PeerState::Paired;
-                    let ok = proof_ok(&code, &ask, &theirs);
-                    let addr = p.addr;
-                    let pkt = packet(me, Kind::PairOk, &ok.to_le_bytes());
-                    let _ = self.send_to(addr, &pkt);
-                    self.events.push(LinkEvent::Paired(sender));
-                } else if tries + 1 >= MAX_TRIES {
-                    p.showing = None;
-                    p.last_wrong = None;
-                    p.info.state = PeerState::Found;
-                    let addr = p.addr;
-                    let pkt = self.packet(Kind::PairNo, &[2]);
-                    let _ = self.send_to(addr, &pkt);
-                    self.events.push(LinkEvent::PairingFailed(sender));
-                } else {
-                    p.showing = Some((code, ask, tries + 1));
-                    p.last_wrong = Some(theirs);
-                    let addr = p.addr;
-                    let pkt = self.packet(Kind::PairNo, &[1]);
-                    let _ = self.send_to(addr, &pkt);
-                }
+                p.buffer.stats.round_trip_ms = round_trip_ms(&p.pings);
             }
-            Kind::PairOk => {
-                let Some(p) = self.peers.get_mut(&sender) else { return };
-                if from != p.addr {
-                    self.totals.refused += 1;
-                    return;
-                }
-                if body.len() != 8 {
-                    self.totals.malformed += 1;
-                    return;
-                }
-                let (Some(ask), Some((code, mine))) = (p.asked, p.typed.clone()) else { return };
-                let got = u64::from_le_bytes(body.try_into().unwrap());
-                if got == proof_ok(&code, &ask, &mine) {
-                    p.asked = None;
-                    p.typed = None;
-                    // Kept so a late copy of this ask is known as old.
-                    p.paired_by = Some((code, ask, mine));
-                    p.info.state = PeerState::Paired;
-                    self.events.push(LinkEvent::Paired(sender));
-                }
-            }
-            Kind::PairNo => {
-                let Some(p) = self.peers.get_mut(&sender) else { return };
-                if from != p.addr || p.info.state != PeerState::WaitingForCode {
-                    return;
-                }
-                if body.first() == Some(&2) {
-                    p.asked = None;
-                    p.typed = None;
-                    p.info.state = PeerState::Found;
-                    self.events.push(LinkEvent::PairingFailed(sender));
-                } else if p.typed.is_some() {
-                    // Wrong code: the other PC still shows it; try again.
-                    // (A repeated "wrong" after the first is ignored.)
-                    p.typed = None;
-                    self.events.push(LinkEvent::WrongCode(sender));
-                }
-            }
-            Kind::Forget => {
-                let Some(p) = self.peers.get_mut(&sender) else { return };
-                if from != p.addr || p.info.state != PeerState::Paired {
-                    return;
-                }
-                p.info.state = PeerState::Found;
-                p.paired_by = None;
-                p.reset_sound();
-                self.events.push(LinkEvent::Forgotten(sender));
-            }
-            Kind::Ping | Kind::Pong | Kind::Report => {
-                let now = self.clock();
-                let me = self.id;
-                let Some(p) = self.peers.get_mut(&sender) else { return };
-                if from != p.addr || p.info.state != PeerState::Paired {
-                    return;
-                }
-                match kind {
-                    Kind::Ping => {
-                        let Ok(t1) = <[u8; 8]>::try_from(body) else {
-                            self.totals.malformed += 1;
-                            return;
-                        };
-                        let mut b = t1.to_vec();
-                        b.extend_from_slice(&now.to_le_bytes());
-                        let addr = p.addr;
-                        let _ = self.send_to(addr, &packet(me, Kind::Pong, &b));
-                    }
-                    Kind::Pong => {
-                        if body.len() != 16 {
-                            self.totals.malformed += 1;
-                            return;
-                        }
-                        let t1 = u64::from_le_bytes(body[..8].try_into().unwrap());
-                        let t2 = u64::from_le_bytes(body[8..].try_into().unwrap());
-                        if t1 > now || now - t1 > 10_000_000 {
-                            return;
-                        }
-                        let rtt = now - t1;
-                        // Their clock minus ours, assuming the way there and
-                        // back take as long as each other.
-                        let offset = (t2 as i128 - (t1 as i128 + now as i128) / 2) as i64;
-                        p.pings.push((rtt, offset));
-                        if p.pings.len() > PING_KEEP {
-                            p.pings.remove(0);
-                        }
-                        p.buffer.stats.round_trip_ms = round_trip_ms(&p.pings);
-                    }
-                    _ => match parse_report(body) {
-                        Some(s) => p.remote = Some(s),
-                        None => self.totals.malformed += 1,
-                    },
-                }
-            }
+            Kind::Report => match parse_report(body) {
+                Some(s) => p.remote = Some(s),
+                None => self.totals.malformed += 1,
+            },
             Kind::Audio => {
-                let paired = self.peers.get(&sender).is_some_and(|p| p.info.state == PeerState::Paired && p.addr == from);
-                if !paired {
-                    self.totals.refused += 1;
-                    return;
-                }
                 let Some(block) = parse_audio(body) else {
                     self.totals.malformed += 1;
                     return;
                 };
                 // The trip time only needs to be compared with itself, so the
                 // two clocks' difference doesn't matter here.
-                let now = self.clock();
-                self.peers.get_mut(&sender).unwrap().buffer.push_at(block, Some((now, 0)));
+                p.buffer.push_at(block, Some((now, 0)));
             }
+            _ => {}
         }
     }
+}
+
+/// Lock a message for a paired PC: its counter, then the sealed kind and
+/// body. The header and counter are checked by the lock but not hidden.
+fn seal(me: LinkId, p: &mut Peer, kind: Kind, body: &[u8]) -> Option<Vec<u8>> {
+    let s = p.session.as_mut()?;
+    let counter = s.counter;
+    s.counter += 1;
+    let mut pkt = packet(me, Kind::Sealed, &counter.to_le_bytes());
+    let mut plain = Vec::with_capacity(1 + body.len());
+    plain.push(kind as u8);
+    plain.extend_from_slice(body);
+    let sealed = s.sealer.seal(counter, &pkt, &plain)?;
+    pkt.extend_from_slice(&sealed);
+    Some(pkt)
 }
 
 impl LinkTransport for UdpLink {
@@ -926,80 +1329,83 @@ impl LinkTransport for UdpLink {
     }
 
     fn start_pairing(&mut self, peer: LinkId) -> Result<String, LinkError> {
-        let p = self.peers.get_mut(&peer).ok_or(LinkError::UnknownPeer)?;
+        let me = self.id;
+        if !self.peers.contains_key(&peer) {
+            return Err(LinkError::UnknownPeer);
+        }
         let n = u32::from_le_bytes(random_bytes());
         let code = format!("{:06}", n % 1_000_000);
+        let (pairing, first) = self.lock.pair_as_shower(&code, me, peer).map_err(|_| LinkError::Io("the lock couldn't start".into()))?;
         let ask: [u8; 8] = random_bytes();
-        p.showing = Some((code.clone(), ask, 0));
+        let now = self.clock();
+        let p = self.peers.get_mut(&peer).unwrap();
         p.asked = None;
-        p.typed = None;
-        p.last_wrong = None;
-        p.paired_by = None;
-        let now = (now_us() as i64 + self.clock_skew_us) as u64;
+        p.confirm = None;
+        p.show = Some(Show { code: code.clone(), ask, round: 0, tries: 0, pairing, first: first.clone(), no: None, answered: None });
         p.pair_started = now;
         p.last_resend = now;
+        p.info.state = PeerState::ShowingCode { code: code.clone() };
         let addr = p.addr;
-        // A new pairing replaces an old one.
-        if p.info.state == PeerState::Paired {
-            p.reset_sound();
-        }
-        self.set_state(peer, PeerState::ShowingCode { code: code.clone() });
-        let pkt = self.packet(Kind::PairAsk, &ask);
+        let pkt = self.packet(Kind::PairAsk, &[&ask[..], &[0], &first].concat());
         self.send_to(addr, &pkt)?;
         Ok(code)
     }
 
     fn enter_code(&mut self, peer: LinkId, code: &str) -> Result<(), LinkError> {
         let me = self.id;
-        let p = self.peers.get_mut(&peer).ok_or(LinkError::UnknownPeer)?;
-        let ask = p.asked.ok_or(LinkError::NoPairingStarted)?;
+        let now = self.clock();
+        let p = self.peers.get(&peer).ok_or(LinkError::UnknownPeer)?;
+        let a = p.asked.as_ref().ok_or(LinkError::NoPairingStarted)?;
         let code: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
         if code.len() != 6 {
             return Err(LinkError::WrongCode);
         }
-        let mine: [u8; 8] = random_bytes();
-        let proof = proof_of(&code, &ask, &mine, peer, me);
-        p.typed = Some((code, mine));
-        p.last_resend = (now_us() as i64 + self.clock_skew_us) as u64;
-        let mut body = mine.to_vec();
-        body.extend_from_slice(&proof.to_le_bytes());
+        let (pairing, proof) = self.lock.pair_as_typer(&code, me, peer, &a.first).map_err(|_| LinkError::Io("the other PC's pairing message was damaged".into()))?;
+        let p = self.peers.get_mut(&peer).unwrap();
+        let a = p.asked.as_mut().unwrap();
+        let pkt = packet(me, Kind::PairProof, &[&a.ask[..], &[a.round], &proof].concat());
+        a.typed = Some((code, pairing, proof));
+        p.last_resend = now;
         let addr = p.addr;
-        let pkt = self.packet(Kind::PairProof, &body);
         self.send_to(addr, &pkt)
     }
 
     fn forget(&mut self, peer: LinkId) -> Result<(), LinkError> {
+        let me = self.id;
         let p = self.peers.get_mut(&peer).ok_or(LinkError::UnknownPeer)?;
-        let was_paired = p.info.state == PeerState::Paired;
-        p.info.state = PeerState::Found;
-        p.showing = None;
-        p.asked = None;
-        p.typed = None;
-        p.last_wrong = None;
-        p.paired_by = None;
-        p.reset_sound();
-        let addr = p.addr;
-        if was_paired {
+        let mut out = Vec::new();
+        if p.ready() {
             // Sent three times: over the internet one may go missing, and
             // the other PC ignores the extra ones.
-            let pkt = self.packet(Kind::Forget, &[]);
             for _ in 0..3 {
-                let _ = self.send_to(addr, &pkt);
+                if let Some(pkt) = seal(me, p, Kind::Forget, &[]) {
+                    out.push(pkt);
+                }
             }
+        }
+        let addr = p.addr;
+        p.unpair();
+        for pkt in out {
+            let _ = self.send_to(addr, &pkt);
         }
         Ok(())
     }
 
     fn send(&mut self, peer: LinkId, block: &Block) -> Result<(), LinkError> {
-        let p = self.peers.get(&peer).ok_or(LinkError::UnknownPeer)?;
-        if p.info.state != PeerState::Paired {
-            return Err(LinkError::NotPaired);
-        }
+        let me = self.id;
+        let plain = {
+            let p = self.peers.get(&peer).ok_or(LinkError::UnknownPeer)?;
+            if !p.ready() || p.info.state != PeerState::Paired {
+                return Err(LinkError::NotPaired);
+            }
+            self.plain_sound(p)
+        };
         if block.samples.len() != BLOCK_SAMPLES {
             return Err(LinkError::BadBlock);
         }
+        let p = self.peers.get_mut(&peer).unwrap();
         let addr = p.addr;
-        let pkt = audio_packet(self.id, block);
+        let pkt = if plain { audio_packet(me, block) } else { seal(me, p, Kind::Audio, &audio_body(block)).ok_or(LinkError::NotPaired)? };
         self.totals.sent += 1;
         let w = self.weather.clone();
         if w.drop_every > 0 && block.seq % w.drop_every == w.drop_every - 1 {
@@ -1043,7 +1449,7 @@ impl LinkTransport for UdpLink {
 
     fn play(&mut self, peer: LinkId, now_us: u64) -> Option<Block> {
         let p = self.peers.get_mut(&peer)?;
-        if p.info.state != PeerState::Paired {
+        if !p.ready() {
             return None;
         }
         let offset = p.offset();
@@ -1121,9 +1527,8 @@ fn packet(id: LinkId, kind: Kind, body: &[u8]) -> Vec<u8> {
     v
 }
 
-/// A sound packet as `from` would send it. Public so the tests (and the
-/// demo's "stranger") can try sending sound without pairing.
-pub fn audio_packet(from: LinkId, b: &Block) -> Vec<u8> {
+/// The body of a sound message: sequence, send time, count, samples.
+fn audio_body(b: &Block) -> Vec<u8> {
     let mut body = Vec::with_capacity(14 + b.samples.len() * 2);
     body.extend_from_slice(&b.seq.to_le_bytes());
     body.extend_from_slice(&b.sent_us.to_le_bytes());
@@ -1131,7 +1536,13 @@ pub fn audio_packet(from: LinkId, b: &Block) -> Vec<u8> {
     for s in &b.samples {
         body.extend_from_slice(&s.to_le_bytes());
     }
-    packet(from, Kind::Audio, &body)
+    body
+}
+
+/// An unlocked sound packet as `from` would send it. Public so the tests
+/// (and the demo's "stranger") can try sending sound without pairing.
+pub fn audio_packet(from: LinkId, b: &Block) -> Vec<u8> {
+    packet(from, Kind::Audio, &audio_body(b))
 }
 
 fn parse(data: &[u8]) -> Option<(LinkId, Kind, &[u8])> {
@@ -1162,30 +1573,6 @@ fn parse_audio(body: &[u8]) -> Option<Block> {
     }
     let samples = body[14..].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
     Some(Block { seq, sent_us, samples })
-}
-
-/// What the typing side sends to show it knows the code. Pretend only: a
-/// six-digit code behind a plain checksum can be found by trying them all,
-/// which is exactly why the full Link uses a proper code-based key exchange
-/// (docs/LINK.md).
-fn proof_of(code: &str, ask: &[u8; 8], theirs: &[u8; 8], shower: LinkId, typer: LinkId) -> u64 {
-    let mut d = Vec::new();
-    d.extend_from_slice(b"proof");
-    d.extend_from_slice(code.as_bytes());
-    d.extend_from_slice(ask);
-    d.extend_from_slice(theirs);
-    d.extend_from_slice(&shower.0);
-    d.extend_from_slice(&typer.0);
-    fnv(&d)
-}
-
-fn proof_ok(code: &str, ask: &[u8; 8], theirs: &[u8; 8]) -> u64 {
-    let mut d = Vec::new();
-    d.extend_from_slice(b"ok");
-    d.extend_from_slice(code.as_bytes());
-    d.extend_from_slice(ask);
-    d.extend_from_slice(theirs);
-    fnv(&d)
 }
 
 #[cfg(test)]
@@ -1312,8 +1699,9 @@ mod tests {
         assert_eq!(got.len(), 20);
     }
 
-    /// Made-up packets that look like they come from the paired PC itself,
-    /// with any numbers at all inside: nothing may crash, hang or grow
+    /// Made-up packets that look like they come from the paired PC itself
+    /// (unlocked, and as if locked by it), with any numbers at all inside:
+    /// nothing may crash, hang or grow
     /// without limit, and sound still works afterwards. (Run without
     /// --release too, where number overflows would stop the test.)
     #[test]
@@ -1330,7 +1718,7 @@ mod tests {
         };
         let started = std::time::Instant::now();
         for i in 0..20_000u32 {
-            let kind = 1 + (rnd() % 11) as u8;
+            let kind = 1 + (rnd() % 15) as u8;
             let mut body = Vec::new();
             match kind {
                 8 => {
@@ -1356,6 +1744,9 @@ mod tests {
                         let v = if rnd() % 2 == 0 { rnd() } else { u64::MAX - rnd() % 5 };
                         body.extend_from_slice(&v.to_le_bytes());
                     }
+                    if kind == 9 {
+                        body.push((rnd() % 3) as u8);
+                    }
                 }
                 _ => {
                     let n = (rnd() % 40) as usize;
@@ -1368,8 +1759,14 @@ mod tests {
                 continue;
             }
             let k = Kind::from(kind).unwrap();
-            let pkt = packet(ai, k, &body);
-            b.handle(a_addr, &pkt);
+            if k.sealed_inside() && i % 2 == 0 {
+                // As if the paired PC itself (which holds the session's
+                // keys) sent it locked: the checks after the lock.
+                b.inner(ai, k, &body);
+            } else {
+                let pkt = packet(ai, k, &body);
+                b.handle(a_addr, &pkt);
+            }
             if i % 7 == 0 {
                 let off = b.clock_offset_us(ai).unwrap_or(0);
                 while b.play(ai, now_us()).is_some() {}
@@ -1761,8 +2158,8 @@ mod tests {
         (a, b)
     }
 
-    /// The "paired" answer goes missing: the typing side sends its proof
-    /// again and the other side answers again, so both end up paired.
+    /// The answer to the right code goes missing: the typing side sends its
+    /// proof again and the other side answers again, so both end up paired.
     #[test]
     fn a_lost_pairing_answer_is_recovered() {
         let (mut a, mut b) = found_pair();
@@ -1772,7 +2169,7 @@ mod tests {
         a.enter_code(bi, &code).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(30));
         b.poll();
-        assert_eq!(b.peer(ai).unwrap().state, PeerState::Paired);
+        assert!(b.peers[&ai].show.as_ref().is_some_and(|s| s.answered.is_some()), "b answered the right code");
         lose_incoming(&a);
         assert_eq!(a.peer(bi).unwrap().state, PeerState::WaitingForCode);
         a.clock_skew_us += 1_100_000;
@@ -1939,5 +2336,101 @@ mod tests {
         l.set_allow_internet(false);
         assert!(!l.accepts(far));
         assert!(l.accepts("192.168.4.4".parse().unwrap()));
+    }
+
+    /// Unlocked messages are refused even from the paired PC's own address,
+    /// so nobody else on the network can send sound, pings or "forget".
+    #[test]
+    fn unlocked_messages_are_refused() {
+        let (a, mut b) = pair();
+        let ai = a.id();
+        let a_addr = b.peer_addr(ai).unwrap();
+        let before = b.totals().refused;
+        b.handle(a_addr, &packet(ai, Kind::Forget, &[]));
+        b.handle(a_addr, &audio_packet(ai, &demo_block(0, now_us())));
+        b.handle(a_addr, &packet(ai, Kind::Ping, &[0; 9]));
+        assert_eq!(b.totals().refused, before + 3);
+        assert_eq!(b.peer(ai).unwrap().state, PeerState::Paired, "a faked forget does nothing");
+        assert_eq!(b.stats(ai).received, 0);
+    }
+
+    /// A locked packet that was changed on the way, or locked for another
+    /// session, is dropped unread; the same packet twice counts once.
+    #[test]
+    fn changed_and_replayed_locked_packets_are_dropped() {
+        let (mut a, mut b) = pair();
+        let (ai, bi) = (a.id(), b.id());
+        let a_addr = b.peer_addr(ai).unwrap();
+        let pkt = seal(ai, a.peers.get_mut(&bi).unwrap(), Kind::Audio, &audio_body(&demo_block(0, now_us()))).unwrap();
+        for i in [HEADER - 1, HEADER + 2, pkt.len() - 1] {
+            let mut bent = pkt.clone();
+            bent[i] ^= 0x40;
+            let before = b.totals().refused;
+            b.handle(a_addr, &bent);
+            assert_eq!(b.totals().refused, before + 1, "byte {i} changed");
+        }
+        b.handle(a_addr, &pkt);
+        b.handle(a_addr, &pkt);
+        let s = b.stats(ai);
+        assert_eq!((s.received, s.duplicates), (1, 1));
+        // A fresh session (as after a restart) can't read the old packets.
+        b.peers.get_mut(&ai).unwrap().session = None;
+        b.handle(a_addr, &pkt);
+        assert_eq!(b.stats(ai).received, 1);
+    }
+
+    /// A copy that starts over with its saved key and the saved pairing
+    /// gets back in touch without a new code, and sound flows again.
+    #[test]
+    fn a_saved_pairing_comes_back_after_a_restart() {
+        let key = [42u8; KEY_LEN];
+        let mut a = UdpLink::with_lock("This PC", "127.0.0.1:0", Box::new(PretendLock::with_key(key))).unwrap();
+        let mut b = UdpLink::new("Streaming PC", "127.0.0.1:0").unwrap();
+        contract::find_each_other(&mut a, &mut b);
+        contract::pair_with_code(&mut a, &mut b);
+        let (ai, bi) = (a.id(), b.id());
+        let saved = a.pairings();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].0, bi);
+        assert_eq!(send_and_play(&mut a, &mut b, 20).len(), 20);
+        drop(a);
+        let mut a = UdpLink::with_lock("This PC", "127.0.0.1:0", Box::new(PretendLock::with_key(key))).unwrap();
+        assert_eq!(a.id(), ai, "the same key gives the same id");
+        // A wrong key for that id is refused.
+        assert!(a.remember(bi, [1; KEY_LEN], "Streaming PC", &b.address()).is_err());
+        a.remember(bi, saved[0].1, &saved[0].2, &b.address()).unwrap();
+        assert!(contract::settle(&mut a, &mut b, |a, _| a.peer(bi).unwrap().state == PeerState::Paired), "back in touch");
+        b.peers.get_mut(&ai).unwrap().reset_sound();
+        assert_eq!(send_and_play(&mut a, &mut b, 20).len(), 20, "sound flows again");
+    }
+
+    /// The switch for unlocked sound at home: sound only goes unlocked
+    /// when both PCs turned it off, and never to the open internet.
+    #[test]
+    fn unlocked_sound_at_home_needs_both_switches_off() {
+        let (mut a, mut b) = pair();
+        let (ai, bi) = (a.id(), b.id());
+        assert_eq!(a.sound_locked(bi), Some(true));
+        a.set_lock_sound(false);
+        contract::pump(&mut a, &mut b, 400);
+        assert_eq!(a.sound_locked(bi), Some(true), "b still wants it locked");
+        b.set_lock_sound(false);
+        contract::pump(&mut a, &mut b, 400);
+        assert_eq!(a.sound_locked(bi), Some(false));
+        assert_eq!(send_and_play(&mut a, &mut b, 20).len(), 20, "unlocked sound plays");
+        // Turned back on at b: b refuses unlocked sound at once.
+        b.set_lock_sound(true);
+        let before = b.totals().refused;
+        a.send(bi, &demo_block(500, now_us())).unwrap();
+        assert!(contract::settle(&mut b, &mut a, |b, _| b.totals().refused > before));
+        contract::pump(&mut a, &mut b, 400);
+        assert_eq!(a.sound_locked(bi), Some(true), "a hears b's switch is on");
+        // An internet address never goes unlocked.
+        let p = a.peers.get_mut(&bi).unwrap();
+        p.plain_ok = true;
+        p.addr = "93.184.216.34:47800".parse().unwrap();
+        b.set_lock_sound(false);
+        assert_eq!(a.sound_locked(bi), Some(true));
+        let _ = ai;
     }
 }

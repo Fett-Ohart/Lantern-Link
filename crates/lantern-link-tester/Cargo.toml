@@ -1,0 +1,17 @@
+[package]
+name = "lantern-link-tester"
+version = "0.2.0"
+edition = "2024"
+description = "The Lantern Link test app: receives Lantern Audio's test sound on another PC and plays it"
+license = "GPL-3.0-or-later"
+authors = ["Lantern Audio contributors (see AUTHORS)"]
+publish = false
+
+[[bin]]
+name = "lantern-link-tester"
+path = "src/main.rs"
+
+[dependencies]
+lantern-link = { path = "../lantern-link" }
+# The real lock (SPAKE2 + Noise), so the test checks the same lock as the app.
+lantern-lock = { path = "../lantern-lock" }

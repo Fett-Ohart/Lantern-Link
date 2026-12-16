@@ -391,8 +391,8 @@ pub fn wall_us() -> u64 {
 }
 
 /// Shared checks that every transport must pass. `UdpLink` runs them in its
-/// tests today; the full Link will run the same ones.
-#[cfg(test)]
+/// tests with the pretend lock, and crates/lantern-lock with the real one.
+#[cfg(any(test, feature = "checks"))]
 pub mod contract {
     use super::*;
 
