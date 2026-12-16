@@ -207,6 +207,149 @@ pub fn home_address() -> Option<IpAddr> {
     route_to(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1))).filter(|ip| kind(*ip) == NetKind::Home)
 }
 
+/// One IPv4 network this PC is on: its own address there, the network's
+/// broadcast address (if it has one), and whether it's up, running, not
+/// the PC talking to itself and not a VPN or a network for containers or
+/// virtual machines (see [`virtual_network`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Interface {
+    pub address: Ipv4Addr,
+    pub broadcast: Option<Ipv4Addr>,
+    pub usable: bool,
+}
+
+/// True for a network by its name that is a VPN (ZeroTier, Tailscale,
+/// WireGuard, tunnels) or one made for containers or virtual machines
+/// (Docker, Podman, libvirt, VirtualBox, VMware, LXC). Its addresses look
+/// like home ones, but the people on it aren't at home, so this PC's hello
+/// (with its Link name) isn't sent there.
+pub fn virtual_network(name: &str) -> bool {
+    const NOT_HOME: [&str; 19] = [
+        "zt",
+        "tap",
+        "tun",
+        "wg",
+        "tailscale",
+        "ham",
+        "docker",
+        "br-",
+        "virbr",
+        "veth",
+        "vmnet",
+        "vboxnet",
+        "lxcbr",
+        "lxdbr",
+        "podman",
+        "cni",
+        "flannel",
+        "cali",
+        "nordlynx",
+    ];
+    NOT_HOME.iter().any(|p| name.starts_with(p))
+}
+
+/// The broadcast address of every home network this PC is on, like
+/// `192.168.1.255`. `255.255.255.255` only goes out on the network with the
+/// way to the internet, so a PC on two home networks (wired and Wi-Fi, say)
+/// says hello on each of these too. Only home networks: never a VPN, a
+/// network for containers or virtual machines, or the internet.
+pub fn home_broadcasts() -> Vec<Ipv4Addr> {
+    pick_home_broadcasts(&interfaces())
+}
+
+/// The home broadcast addresses among `list`, each once.
+pub fn pick_home_broadcasts(list: &[Interface]) -> Vec<Ipv4Addr> {
+    let mut out: Vec<Ipv4Addr> = Vec::new();
+    for i in list {
+        let Some(b) = i.broadcast else { continue };
+        if i.usable
+            && kind(IpAddr::V4(i.address)) == NetKind::Home
+            && kind(IpAddr::V4(b)) == NetKind::Home
+            && b != Ipv4Addr::BROADCAST
+            && !out.contains(&b)
+        {
+            out.push(b);
+        }
+    }
+    out
+}
+
+/// Every IPv4 network this PC is on (Linux; elsewhere an empty list, and
+/// the hello goes to `255.255.255.255` only).
+#[cfg(target_os = "linux")]
+pub fn interfaces() -> Vec<Interface> {
+    use std::ffi::{c_char, c_int, c_uint, c_void};
+    // The C library's own list of networks (getifaddrs). The layouts are
+    // the same in glibc and musl.
+    #[repr(C)]
+    struct IfAddrs {
+        next: *mut IfAddrs,
+        name: *mut c_char,
+        flags: c_uint,
+        addr: *mut SockAddrIn,
+        netmask: *mut SockAddrIn,
+        broadcast: *mut SockAddrIn,
+        data: *mut c_void,
+    }
+    #[repr(C)]
+    struct SockAddrIn {
+        family: u16,
+        port: u16,
+        addr: [u8; 4],
+    }
+    unsafe extern "C" {
+        fn getifaddrs(out: *mut *mut IfAddrs) -> c_int;
+        fn freeifaddrs(list: *mut IfAddrs);
+    }
+    const AF_INET: u16 = 2;
+    const IFF_UP: c_uint = 0x1;
+    const IFF_BROADCAST: c_uint = 0x2;
+    const IFF_LOOPBACK: c_uint = 0x8;
+    const IFF_RUNNING: c_uint = 0x40;
+    let mut out = Vec::new();
+    let mut list: *mut IfAddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs fills `list` with a list the C library owns; it is
+    // only read while walking it and freed once, below. An entry's address
+    // is only read as IPv4 after its family says it is one.
+    unsafe {
+        if getifaddrs(&mut list) != 0 {
+            return out;
+        }
+        let mut at = list;
+        while !at.is_null() {
+            let i = &*at;
+            if !i.addr.is_null() && (*i.addr).family == AF_INET {
+                let broadcast = (i.flags & IFF_BROADCAST != 0
+                    && !i.broadcast.is_null()
+                    && (*i.broadcast).family == AF_INET)
+                    .then(|| Ipv4Addr::from((*i.broadcast).addr));
+                let name = if i.name.is_null() {
+                    String::new()
+                } else {
+                    std::ffi::CStr::from_ptr(i.name)
+                        .to_string_lossy()
+                        .into_owned()
+                };
+                out.push(Interface {
+                    address: Ipv4Addr::from((*i.addr).addr),
+                    broadcast,
+                    usable: i.flags & (IFF_UP | IFF_RUNNING) == (IFF_UP | IFF_RUNNING)
+                        && i.flags & IFF_LOOPBACK == 0
+                        && !virtual_network(&name),
+                });
+            }
+            at = i.next;
+        }
+        freeifaddrs(list);
+    }
+    out
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn interfaces() -> Vec<Interface> {
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,6 +462,71 @@ mod tests {
     fn own_addresses_never_outside() {
         if let Some(h) = home_address() {
             assert_eq!(kind(h), NetKind::Home);
+        }
+    }
+
+    #[test]
+    fn the_hello_goes_to_each_home_network_once() {
+        let at = |a: &str, b: Option<&str>, usable: bool| Interface {
+            address: a.parse().unwrap(),
+            broadcast: b.map(|b| b.parse().unwrap()),
+            usable,
+        };
+        let list = [
+            at("127.0.0.1", None, false),
+            at("192.168.1.233", Some("192.168.1.255"), true),
+            at("10.0.0.4", Some("10.0.0.255"), true),
+            at("10.0.0.9", Some("10.0.0.255"), true),
+            at("192.168.50.2", Some("192.168.50.255"), false),
+            at("100.101.102.103", Some("100.127.255.255"), true),
+            at("81.2.69.160", Some("81.2.69.255"), true),
+            at("172.16.0.2", None, true),
+            at("192.168.7.2", Some("255.255.255.255"), true),
+        ];
+        let want: Vec<Ipv4Addr> = vec![
+            "192.168.1.255".parse().unwrap(),
+            "10.0.0.255".parse().unwrap(),
+        ];
+        assert_eq!(
+            pick_home_broadcasts(&list),
+            want,
+            "home networks that are up, each once; never a VPN or the internet"
+        );
+    }
+
+    #[test]
+    fn vpns_and_container_networks_are_not_home() {
+        for name in [
+            "zt5u4abc",
+            "tailscale0",
+            "wg0",
+            "tun0",
+            "tap0",
+            "docker0",
+            "br-1a2b3c",
+            "virbr0",
+            "veth12ab",
+            "vboxnet0",
+            "ham0",
+        ] {
+            assert!(virtual_network(name), "{name}");
+        }
+        for name in ["eth0", "enp3s0", "eno1", "wlan0", "wlp2s0", "br0", "lo"] {
+            assert!(!virtual_network(name), "{name}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn this_pcs_networks_can_be_read() {
+        let list = interfaces();
+        assert!(
+            list.iter().any(|i| i.address.is_loopback() && !i.usable),
+            "{list:?}"
+        );
+        // Whatever this PC is on, only home broadcast addresses come out.
+        for b in home_broadcasts() {
+            assert_eq!(kind(IpAddr::V4(b)), NetKind::Home);
         }
     }
 }

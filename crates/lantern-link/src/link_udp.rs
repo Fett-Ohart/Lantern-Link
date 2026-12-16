@@ -757,7 +757,20 @@ impl UdpLink {
                     "Linking with that address is turned off here.".into(),
                 ));
             }
-            return self.sock.send_to(&pkt, to).map(|_| ()).map_err(os_error);
+            // 255.255.255.255 only goes out on the network with the way to
+            // the internet: say hello on every other home network too. One
+            // that goes out is enough.
+            let mut sent = self.sock.send_to(&pkt, to).map(|_| ()).map_err(os_error);
+            for b in crate::net::home_broadcasts() {
+                if self
+                    .sock
+                    .send_to(&pkt, SocketAddr::new(b.into(), to.port()))
+                    .is_ok()
+                {
+                    sent = Ok(());
+                }
+            }
+            return sent;
         }
         self.send_to(to, &pkt)
     }
@@ -3711,6 +3724,11 @@ mod tests {
         let older = b.clock();
         assert!(older < taken);
         a.peers.get_mut(&bi).unwrap().last_answer = 0;
+        // keep_in_touch just sent a's own new start. When a's (random) id
+        // is the lower one, a waits for b to answer that start instead,
+        // which is also fine and is tested elsewhere; here it's b's start
+        // that must be taken, so set a's own start aside.
+        a.peers.get_mut(&bi).unwrap().handshake = None;
         a.handle(b_addr, &session_init(&b, &a, older));
         assert!(
             a.peers[&bi].ready(),
