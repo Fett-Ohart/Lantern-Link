@@ -1161,6 +1161,9 @@ class Colours(unittest.TestCase):
                             self.assertGreaterEqual(r, 4.5, f"{name}: {fg} on the metal card is {r:.2f}")
                     r = self.ratio(self.lum(s["onAccent"]), self.lum(s["accent"]))
                     self.assertGreaterEqual(r, 4.5, f"{name}: onAccent on accent is {r:.2f}")
+                    # A switch that's off: its knob has to stand out from its track.
+                    r = self.ratio(self.lum(s["cap"]), self.lum(s["track"]))
+                    self.assertGreaterEqual(r, 3, f"{name}: an off switch's knob on its track is {r:.2f}")
         finally:
             w.close()
 

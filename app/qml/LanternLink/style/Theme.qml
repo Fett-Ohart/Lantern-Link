@@ -27,7 +27,7 @@ QtObject {
         daylight: { label: "Daylight", about: "Soft light gray, easy on the eyes", font: "Manrope",
             bg: "#d8dde5", bg2: "#d1d7e0", rail: "#e1e5eb", panel: "#e7eaef", panel2: "#dde2e9", well: "#dde2e9",
             border: "#c3cad5", text: "#1c2430", dim: "#4a5767", faint: "#8a96a6", accent: "#2f6fed", accent2: "#5b8ff3",
-            onAccent: "#ffffff", danger: "#e5484d", track: "#c9d0da", meterLo: "#2fb67a", meterHi: "#f0a030", cap: "#f0f2f5",
+            onAccent: "#ffffff", danger: "#e5484d", track: "#76839a", meterLo: "#2fb67a", meterHi: "#f0a030", cap: "#f0f2f5",
             ok: "#155f39", warn: "#7a4700", radius: 12, capRadius: 6, ledMeter: false, glow: false, metal: false, light: true, scribble: false, upper: false,
             chan: ["#2f6fed","#ef6c3a","#12a5a0","#c94fa0","#3ea34f","#e2a11b","#6a5ae0","#0f8fd8","#e0504f"] },
         console: { label: "Console", about: "Analog mixing desk: metal and LED green", font: "Manrope",
