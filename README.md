@@ -20,11 +20,12 @@ can use it to:
 - listen to one PC through the headphones plugged into another
 - send sound to a friend's or a second home's PC over the internet
 
-> **Early, not released yet.** There is no download yet. The first version
-> of Lantern Link is being built and tested inside
-> [Lantern Audio](https://github.com/Fett-Ohart/Lantern-Audio), and this repo
-> is where it becomes its own app. The code moves here once two-way Link is
-> finished and tested (see [Moving the code here](docs/MOVING-THE-CODE.md)).
+> **Early, not released yet.** There is no download yet. The shared Lantern
+> Link code (pairing, the lock and the sound link) and its test app now live
+> in this repo, and [Lantern Audio](https://github.com/Fett-Ohart/Lantern-Audio)
+> builds on it. The standalone app's window is here too, running on a pretend
+> backend until it's joined to that code (see
+> [Moving the code here](docs/MOVING-THE-CODE.md)).
 
 ## The app
 

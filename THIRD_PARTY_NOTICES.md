@@ -2,6 +2,8 @@
 
 Lantern Link is GPL-3.0-or-later (see [LICENSE](LICENSE)). These outside
 parts are copied into this repo, unchanged, with their own licenses kept.
+The libraries the shared Link code (the Rust crates) is built with are
+listed in [crates/THIRD_PARTY_NOTICES.md](crates/THIRD_PARTY_NOTICES.md).
 
 | What | Where | From | License |
 | --- | --- | --- | --- |
