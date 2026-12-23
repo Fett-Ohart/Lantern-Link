@@ -1208,7 +1208,7 @@ fn video_part(c: &mut Ctx, v: &View, p: &Value, name: &str, x: f32, y: f32, w: f
     let out = s_of(vid, "out");
     let setup = (v.setup.pc == id && out.is_empty()).then_some(v.setup);
     if !b(vid, "can") {
-        if labelled {
+        if labelled || !b(vid, "old") {
             return cy + 4.0 - y;
         }
         return c.note(
