@@ -414,6 +414,10 @@ enum Act {
     ShowStopAll,
     ShowQuality(String, u64, u64, bool),
     Watch(String, bool),
+    /// "Make a new key" for a damaged one: ask, go ahead, or leave it.
+    NewKey,
+    NewKeyYes,
+    NewKeyNo,
     Remove(String),
     RemoveYes(String),
     Keep,
@@ -848,6 +852,7 @@ struct View<'a> {
     levels: &'a Value,
     setup: &'a Setup,
     confirm: Option<&'a str>,
+    ask_key: bool,
     show_address: bool,
     show_report: bool,
     report: &'a str,
@@ -1487,6 +1492,25 @@ fn pcs_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
     if !trouble.is_empty() {
         y += c.note(trouble, "warn", Tone::Warn, x, y, w, 13.0) + 18.0;
     }
+    // The key file is damaged: a new key is the way out. It always asks
+    // first, because every pairing goes with the old one.
+    if b(s, "keyDamaged") {
+        y += if v.ask_key {
+            c.card(x, y, w, &mut |c, x, y, w| {
+                let mut cy = y;
+                c.line("Make a new key?", x, cy, w, 24.0, 16.0, Weight::Bold, TEXT, Align::Left);
+                cy += 24.0 + 12.0;
+                cy += c.note("Your paired PCs won't know this PC any more. This list is cleared, and you pair each one again with a six-digit code. On those PCs, remove the old entry for this PC.", "", Tone::Plain, x, cy, w, 13.0) + 12.0;
+                let bw = c.pill("Make a new key", "", true, x, cy, 36.0, Act::NewKeyYes);
+                c.pill("Not now", "", false, x + bw + 10.0, cy, 36.0, Act::NewKeyNo);
+                cy + 36.0 - y
+            })
+        } else {
+            let bw = c.pill("Make a new key", "", false, x, y, 36.0, Act::NewKey);
+            c.info("newkey", "Each PC has its own secret key, made the first time Lantern Link starts. Your other PCs know this PC by it, and it locks the sound between you.", x + bw + 10.0, y + 9.0);
+            36.0
+        } + 18.0;
+    }
     if s["soundWorks"] == json!(false) {
         y += c.note(
             "Lantern Link can't reach this PC's sound, so no sound can move. Your PCs stay paired.",
@@ -1913,6 +1937,8 @@ struct App {
     tracking: bool,
     pinned: Option<String>,
     confirm: Option<String>,
+    /// Asking whether to make a new key in place of the damaged one.
+    ask_key: bool,
     show_address: bool,
     show_report: bool,
     report: String,
@@ -1961,6 +1987,8 @@ impl App {
 
     fn refresh(&mut self) {
         self.snap = self.engine.snapshot();
+        // Put right some other way: the question goes.
+        self.ask_key &= b(&self.snap, "keyDamaged");
     }
 
     fn invalidate(&self) {
@@ -2059,6 +2087,7 @@ impl App {
             Page::Pcs => self.setup = Setup::default(),
         }
         self.confirm = None;
+        self.ask_key = false;
         self.pinned = None;
         self.page = p;
         self.scroll = 0.0;
@@ -2399,6 +2428,12 @@ impl App {
             Act::Pause(id, on) => {
                 self.call("setPaused", json!([id, on]));
             }
+            Act::NewKey => self.ask_key = true,
+            Act::NewKeyNo => self.ask_key = false,
+            Act::NewKeyYes => {
+                self.ask_key = false;
+                self.call("newKey", json!([]));
+            }
             Act::Remove(id) => self.confirm = Some(id),
             Act::RemoveYes(id) => {
                 self.confirm = None;
@@ -2718,6 +2753,7 @@ impl App {
                     levels: &self.levels,
                     setup: &self.setup,
                     confirm: self.confirm.as_deref(),
+                    ask_key: self.ask_key,
                     show_address: self.show_address,
                     show_report: self.show_report,
                     report: &report,
@@ -3476,6 +3512,7 @@ pub fn run() -> i32 {
             tracking: false,
             pinned: None,
             confirm: None,
+            ask_key: false,
             show_address: false,
             show_report: false,
             report: String::new(),
@@ -3593,7 +3630,7 @@ fn options() -> Options {
                 .map(|l| Box::new(l) as Box<dyn lantern_link::lock::Lock>)
                 .map_err(|e| {
                     if e.kind() == std::io::ErrorKind::InvalidData {
-                        "This PC's Link key is damaged, so Lantern Link isn't connecting. Nothing was sent. Fixing it means a new key and pairing your PCs again, so Lantern Link won't do that by itself.".to_string()
+                        "This PC's Link key is damaged, so Lantern Link isn't connecting. Nothing was sent. A new key fixes it, but you'll need to pair your PCs again.".to_string()
                     } else {
                         "Lantern Link couldn't read or save this PC's key in your settings folder, so it isn't connecting. Nothing was sent. Check that your drive has free space.".to_string()
                     }
