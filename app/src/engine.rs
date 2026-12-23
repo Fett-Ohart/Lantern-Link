@@ -2007,7 +2007,6 @@ impl Engine {
                     }
                 }
             });
-        let mut settings = settings;
         let video = video::Video::new(opts.video, opts.dir.as_deref(), &mut settings);
         let state = Arc::new(Mutex::new(State {
             bind: opts.bind,

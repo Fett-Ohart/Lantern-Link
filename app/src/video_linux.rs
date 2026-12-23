@@ -295,7 +295,7 @@ mod tests {
             assert!(matches!(got, Err(Trouble::Cancelled)));
             return;
         }
-        let mut eye = got.ok().expect("shared");
+        let mut eye = got.unwrap_or_else(|_| panic!("not shared"));
         let t = first(eye.as_mut(), 8).expect("a picture");
         assert_eq!((t.w, t.h, t.stride), (640, 480, 2560));
         assert_eq!(t.format, Some(Format::Bgrx));
