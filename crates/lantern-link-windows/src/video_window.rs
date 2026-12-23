@@ -369,7 +369,7 @@ unsafe fn step(p: *mut State) {
             st.redraw = true;
         }
         // Full screen, as for a film: the screen doesn't go dark meanwhile.
-        let awake = st.before.is_some() && !gone && !st.closed;
+        let awake = st.before.is_some() && !gone && !st.closed && IsIconic(st.hwnd) == 0;
         if awake != st.awake {
             st.awake = awake;
             SetThreadExecutionState(0x8000_0000 | if awake { 0x3 } else { 0 });
@@ -387,7 +387,7 @@ unsafe fn step(p: *mut State) {
         }
         if let Some(s) = picture(&st.watched, &st.id, st.n) {
             st.n = s.n;
-            if !st.shaped {
+            if !st.shaped && st.before.is_none() {
                 st.shaped = true;
                 // Runs the window's messages, so not while `st` is in use.
                 shape((*p).hwnd, s.w as i32, s.h as i32);

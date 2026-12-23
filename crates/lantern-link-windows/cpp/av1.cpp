@@ -569,8 +569,11 @@ size_t ll_av1_head(void *packer, const BYTE **out) {
     return p->head_len;
 }
 
-int ll_av1_speed(void *packer, UINT32 bps) {
-    return knob(static_cast<Packer *>(packer), CODECAPI_AVEncCommonMeanBitRate, bps);
+// The times pictures are given follow `fps`, so the speed holds.
+int ll_av1_speed(void *packer, UINT32 bps, UINT32 fps) {
+    auto *p = static_cast<Packer *>(packer);
+    if (fps) p->fps = fps;
+    return knob(p, CODECAPI_AVEncCommonMeanBitRate, bps);
 }
 
 void ll_av1_free(void *packer) { free_packer(static_cast<Packer *>(packer)); }

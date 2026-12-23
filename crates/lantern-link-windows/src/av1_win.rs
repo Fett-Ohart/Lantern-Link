@@ -31,7 +31,7 @@ unsafe extern "C" {
         is_key: *mut c_int,
     ) -> usize;
     fn ll_av1_head(p: *mut c_void, out: *mut *const u8) -> usize;
-    fn ll_av1_speed(p: *mut c_void, bps: u32) -> c_int;
+    fn ll_av1_speed(p: *mut c_void, bps: u32, fps: u32) -> c_int;
     fn ll_av1_free(p: *mut c_void);
     fn ll_av1_there() -> c_int;
 }
@@ -135,9 +135,9 @@ impl Packer for WindowsPacker {
         }
     }
 
-    fn set_speed(&mut self, bps: u32, _fps: u32) -> bool {
+    fn set_speed(&mut self, bps: u32, fps: u32) -> bool {
         // SAFETY: a live packer.
-        unsafe { ll_av1_speed(self.p, bps) != 0 }
+        unsafe { ll_av1_speed(self.p, bps, fps) != 0 }
     }
 }
 

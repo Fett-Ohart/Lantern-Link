@@ -370,7 +370,13 @@ struct Modern {
     /// The screen it reads: Windows makes a new one when screens change.
     monitor: H,
     watch: Watch,
+    /// Since when it can't be opened again.
+    failing: Option<Instant>,
 }
+
+/// How long opening something again may keep failing before it's given up:
+/// Windows needs a moment while screens change, or for a camera.
+const PATIENCE: Duration = Duration::from_secs(6);
 
 // SAFETY: made, used and freed on the video's own thread; the box is only
 // handed from its opener to its loop there.
@@ -414,6 +420,7 @@ impl Modern {
         (!h.is_null()).then(|| Modern {
             h,
             monitor,
+            failing: None,
             watch: Watch {
                 t: t.clone(),
                 at: Instant::now(),
@@ -454,8 +461,16 @@ impl Eye for Modern {
                 Some(mut new) => {
                     self.h = std::mem::replace(&mut new.h, null_mut());
                     self.monitor = new.monitor;
+                    self.failing = None;
                 }
-                None => return Look::Gone,
+                None => {
+                    let since = *self.failing.get_or_insert_with(Instant::now);
+                    if self.watch.t.place().is_none() || since.elapsed() > PATIENCE {
+                        return Look::Gone;
+                    }
+                    std::thread::sleep(wait.max(Duration::from_millis(100)));
+                    return Look::Same;
+                }
             }
         }
         loop {
@@ -659,7 +674,22 @@ impl Eye for Older {
 
 /// The camera, and its id to open it again: null while nobody watches, so
 /// its light is off.
-struct Camera(H, Vec<u16>);
+struct Camera {
+    h: H,
+    id: Vec<u16>,
+    failing: Option<Instant>,
+    /// Why it didn't open, as `ll_cam_open` says it.
+    why: i32,
+}
+
+fn camera_trouble(why: i32) -> String {
+    match why {
+        1 => "Windows doesn't let apps use the camera right now. Turn it on in Windows' Settings, Privacy, Camera (also for desktop apps), then try again.",
+        2 => "Another app is using that camera. Close it there, then try again.",
+        _ => "That camera didn't start. Unplug it, plug it back in and try again.",
+    }
+    .into()
+}
 
 // SAFETY: as Modern's.
 unsafe impl Send for Camera {}
@@ -672,7 +702,7 @@ impl Drop for Camera {
 
 impl Camera {
     fn close(&mut self) {
-        let h = std::mem::replace(&mut self.0, null_mut());
+        let h = std::mem::replace(&mut self.h, null_mut());
         if !h.is_null() {
             // SAFETY: a live handle, freed once.
             unsafe { ll_cam_free(h) }
@@ -688,21 +718,31 @@ impl Eye for Camera {
     }
 
     fn look(&mut self, out: &mut Taken, _: Duration) -> Look {
-        if self.0.is_null() {
+        if self.h.is_null() {
             // SAFETY: a text ended by a zero.
-            self.0 = unsafe { ll_cam_open(self.1.as_ptr(), &mut 0) };
-            if self.0.is_null() {
-                return Look::Gone;
+            self.h = unsafe { ll_cam_open(self.id.as_ptr(), &mut self.why) };
+            if self.h.is_null() {
+                let since = *self.failing.get_or_insert_with(Instant::now);
+                if since.elapsed() > PATIENCE {
+                    return Look::Gone;
+                }
+                std::thread::sleep(Duration::from_millis(300));
+                return Look::Same;
             }
+            (self.failing, self.why) = (None, 0);
         }
         // SAFETY: a live handle, and room for what's asked.
         match take(out, &|p, n, w, h| unsafe {
-            ll_cam_take(self.0, p, n, w, h)
+            ll_cam_take(self.h, p, n, w, h)
         }) {
             1 => Look::New,
             -1 => Look::Gone,
             _ => Look::Same,
         }
+    }
+
+    fn why(&self) -> Option<String> {
+        (self.h.is_null() && self.why != 0).then(|| camera_trouble(self.why))
     }
 }
 
@@ -717,13 +757,14 @@ fn open_camera(id: &str) -> Result<Box<dyn Eye>, Trouble> {
     // SAFETY: a text ended by a zero.
     let h = unsafe { ll_cam_open(id.as_ptr(), &mut why) };
     if !h.is_null() {
-        return Ok(Box::new(Camera(h, id)));
+        return Ok(Box::new(Camera {
+            h,
+            id,
+            failing: None,
+            why: 0,
+        }));
     }
-    Err(Trouble::Why(match why {
-        1 => "Windows doesn't let apps use the camera right now. Turn it on in Windows' Settings, Privacy, Camera (also for desktop apps), then try again.",
-        2 => "Another app is using that camera. Close it there, then try again.",
-        _ => "That camera didn't start. Unplug it, plug it back in and try again.",
-    }.into()))
+    Err(Trouble::Why(camera_trouble(why)))
 }
 
 fn open(what: What, id: &str) -> OpenEye {
