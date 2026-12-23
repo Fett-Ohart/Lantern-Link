@@ -26,6 +26,7 @@ use crate::settings::*;
 // The app's own: the core's cleaning plus the default name.
 use crate::settings::clean_name;
 use crate::sound::{Devices, InKind, SoundIn, SoundOut, SoundSystem, lantern_mix_node};
+use crate::video::{Quality, VideoSystem};
 use lantern_link::link_api::*;
 use lantern_link::link_udp::UdpLink;
 use lantern_link::lock::Lock;
@@ -37,6 +38,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+mod video;
+pub use video::{Watched, picture};
 
 /// How often PCs at home are looked for.
 const FIND_EVERY_US: u64 = 3_000_000;
@@ -79,6 +83,7 @@ pub struct Options {
     /// This install's lock (made or read again whenever Link starts).
     pub make_lock: MakeLock,
     pub sound: SoundSystem,
+    pub video: VideoSystem,
     pub router: RouterLook,
     /// The port the router is asked to let in.
     pub router_port: u16,
@@ -167,6 +172,7 @@ struct State {
     dir: Option<PathBuf>,
     make_lock: MakeLock,
     sound: SoundSystem,
+    video: video::Video,
     router_look: RouterLook,
     router_port: u16,
     plat: &'static str,
@@ -395,6 +401,7 @@ impl State {
                 // Privacy first: paired PCs send this PC nothing until it
                 // says it plays their sound.
                 link.only_wanted_sound();
+                link.set_video_codecs(lantern_link::video::VP9);
                 // Only PCs whose switch is on: a PC this copy doesn't know
                 // can't start a session, so the other PC sees it isn't there.
                 for p in self.saved.iter().filter(|p| self.kind_on(p.away)) {
@@ -1367,6 +1374,7 @@ impl State {
             self.save_pcs();
         }
         self.move_sound();
+        self.move_video();
     }
 
     // ---- What the window reads ------------------------------------------
@@ -1405,7 +1413,7 @@ impl State {
                 let locked = self.link.as_ref().and_then(|l| l.sound_locked(id)).unwrap_or(true);
                 json!({ "id": hex(&id.0), "name": p.name, "online": online, "locked": locked, "paused": p.paused, "mode": p.mode.key(), "source": p.source,
                         "mic": mic_index(&p.mic), "mix": p.mix, "output": 0, "delayMs": delay, "away": p.away,
-                        "flowing": flowing, "theyPlay": they_play })
+                        "flowing": flowing, "theyPlay": they_play, "video": self.video_snapshot(p) })
             })
             .collect();
         let found: Vec<Value> = self
@@ -1554,6 +1562,7 @@ impl State {
                     ", not connected"
                 }
             );
+            s += &self.video_report(p);
         }
         s += &format!(
             "Lock the sound: {}\n",
@@ -1893,6 +1902,7 @@ impl Engine {
             dir: opts.dir,
             make_lock: opts.make_lock,
             sound: opts.sound,
+            video: video::Video::new(opts.video),
             router_look: opts.router,
             router_port: opts.router_port,
             plat: opts.plat,
@@ -1945,7 +1955,7 @@ impl Engine {
                     // laptop's battery isn't used up waiting.
                     let rest = st.lock().map_or(50, |mut s| {
                         s.tick();
-                        if s.sound_live {
+                        if s.sound_live || s.video.live() {
                             1
                         } else if s.link.is_some() || s.pair.busy() {
                             5
@@ -1980,6 +1990,11 @@ impl Engine {
 
     pub fn levels(&self) -> Value {
         self.with(|s| s.levels())
+    }
+
+    /// Where the pictures being watched are, for `picture`.
+    pub fn watched(&self) -> Watched {
+        self.with(|s| s.video.watched.clone())
     }
 
     /// Run one of the window's commands (see docs/APP-WINDOW.md). Unknown
@@ -2047,8 +2062,35 @@ impl Engine {
                         true
                     })
                 }
+                "videoStart" => {
+                    let Some(id) = id_of(s, 0) else { return json!("That PC isn't paired any more.") };
+                    json!(s.video_start(id, &arg_str(args, 1), &arg_str(args, 2)))
+                }
+                "videoStop" => {
+                    let Some(id) = id_of(s, 0) else { return json!(false) };
+                    s.video_stop(id);
+                    json!(true)
+                }
+                "videoWatch" => {
+                    let Some(id) = id_of(s, 0) else { return json!(false) };
+                    json!(s.video_watch(id, arg_bool(args, 1)))
+                }
+                "videoQuality" => {
+                    let (rows, fps) = (arg_index(args, 1).unwrap_or(0), arg_index(args, 2).unwrap_or(0));
+                    let q = Quality { rows, fps: fps as u32, sharp: arg_bool(args, 3) };
+                    if q.sane() != q {
+                        return json!(false);
+                    }
+                    change(s, &|p, _| {
+                        p.video = q;
+                        true
+                    })
+                }
+                "videoThings" => s.video_things(),
                 "remove" => {
                     let Some(id) = id_of(s, 0) else { return json!(false) };
+                    s.video_stop(id);
+                    s.video_watch(id, false);
                     if let Some(l) = s.link.as_mut() {
                         let _ = l.forget(id);
                     }
@@ -2221,6 +2263,7 @@ impl Drop for Engine {
         // Close the router's opening (if any), waiting for it since the app
         // is about to end, and Link's port.
         let (router, closing) = self.with(|s| {
+            s.video.finish();
             s.link = None;
             (s.router.take(), std::mem::take(&mut s.closing))
         });

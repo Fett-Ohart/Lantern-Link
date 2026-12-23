@@ -57,7 +57,7 @@ pub mod qobject {
     impl cxx_qt::Threading for LinkCore {}
 }
 
-use crate::engine::{Engine, Options};
+use crate::engine::{Engine, Options, Watched, picture};
 use crate::router::RouterLook;
 use crate::settings::config_dir;
 use crate::sound::SoundSystem;
@@ -65,6 +65,7 @@ use crate::{app_instance, autostart};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
 use lantern_link::net::HOME_PORT;
+use lantern_video::live::Shot;
 use serde_json::Value;
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -94,6 +95,7 @@ pub fn real_options() -> Options {
                 .map_err(|e| key_error_text(e.kind()))
         }),
         sound: SoundSystem::pipewire(),
+        video: crate::video_linux::system(),
         router: RouterLook::Home,
         router_port: HOME_PORT,
         plat: if cfg!(windows) { "windows" } else { "linux" },
@@ -114,6 +116,7 @@ fn key_error_text(kind: std::io::ErrorKind) -> String {
 impl Default for LinkCoreRust {
     fn default() -> Self {
         let engine = Engine::start(real_options());
+        *WATCHED.lock().unwrap_or_else(|e| e.into_inner()) = Some(engine.watched());
         let _ = sync_login(&engine, false);
         LinkCoreRust {
             engine,
@@ -223,6 +226,45 @@ impl qobject::LinkCore {
             app_instance::serve(listener, move || qt.queue(|me| me.show_requested()).is_ok());
         }
     }
+}
+
+/// The pictures being watched, for the part of the window that shows them.
+static WATCHED: std::sync::Mutex<Option<Watched>> = std::sync::Mutex::new(None);
+
+/// For cpp/video_view.cpp: the picture due now from the PC `pc`, if it's a
+/// newer one than `n`. Kept until `lantern_link_picture_done`.
+///
+/// # Safety
+/// `pc` is a C string and the other pointers can be written to.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn lantern_link_picture(
+    pc: *const std::ffi::c_char,
+    n: *mut u64,
+    pixels: *mut *const u8,
+    w: *mut u32,
+    h: *mut u32,
+) -> *const Shot {
+    // SAFETY: the caller's promise.
+    let (id, have) = unsafe { (std::ffi::CStr::from_ptr(pc).to_string_lossy(), *n) };
+    let watched = WATCHED.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let Some(shot) = watched.and_then(|w| picture(&w, &id, have)) else {
+        return std::ptr::null();
+    };
+    // SAFETY: the caller's promise; the pixels live as long as the shot.
+    unsafe {
+        (*n, *pixels, *w, *h) = (shot.n, shot.pixels.as_ptr(), shot.w as u32, shot.h as u32);
+    }
+    std::sync::Arc::into_raw(shot)
+}
+
+/// Gives a picture back.
+///
+/// # Safety
+/// `shot` came from `lantern_link_picture` and is given back once.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn lantern_link_picture_done(shot: *const Shot) {
+    // SAFETY: the caller's promise.
+    drop(unsafe { std::sync::Arc::from_raw(shot) });
 }
 
 unsafe extern "C" {

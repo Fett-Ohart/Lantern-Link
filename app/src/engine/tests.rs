@@ -124,6 +124,7 @@ fn engine_at(
                 .map_err(|e| e.to_string())
         }),
         sound: pretend_sound(heard),
+        video: crate::video::pretend(),
         router,
         router_port,
         plat: "linux",
@@ -752,6 +753,7 @@ fn a_taken_port_is_explained() {
     let dir = folder("taken");
     let key = dir.join("link-key");
     let e = Engine::start(Options {
+        video: crate::video::pretend(),
         bind: taken.local_addr().unwrap().to_string(),
         find_at: Vec::new(),
         dir: Some(dir.clone()),
@@ -892,6 +894,7 @@ fn engine_with_sound(tag: &str, sound: SoundSystem) -> (Engine, PathBuf) {
     write_private(&d.join("pcs.json"), &pcs_json(&[other])).unwrap();
     let key = d.join("link-key");
     let e = Engine::start(Options {
+        video: crate::video::pretend(),
         bind: "127.0.0.1:0".into(),
         find_at: Vec::new(),
         dir: Some(d.clone()),
@@ -1076,6 +1079,7 @@ fn a_mix_only_pc_gets_nothing_before_the_device_list() {
         let heard = Arc::new(Heard::default());
         let key = dir.join("link-key");
         let e = Engine::start(Options {
+            video: crate::video::pretend(),
             bind: "127.0.0.1:0".into(),
             find_at: vec![],
             dir: Some(dir.clone()),
@@ -1116,6 +1120,7 @@ fn a_mix_only_pc_gets_nothing_before_the_device_list() {
     let heard = Arc::new(Heard::default());
     let key = dir.join("link-key");
     let e = Engine::start(Options {
+        video: crate::video::pretend(),
         bind: "127.0.0.1:0".into(),
         find_at: vec![ba],
         dir: Some(dir.clone()),
@@ -1296,6 +1301,7 @@ fn a_pc_that_answers_from_its_other_address_is_named_not_paired_on_its_own() {
         .unwrap()
         .port();
     let b = Engine::start(Options {
+        video: crate::video::pretend(),
         bind: format!("0.0.0.0:{free}"),
         find_at: Vec::new(),
         dir: Some(dir.clone()),
@@ -1361,6 +1367,7 @@ fn a_sound_system_that_answers_a_moment_late_is_found_soon() {
     });
     let key = dir.join("link-key");
     let e = Engine::start(Options {
+        video: crate::video::pretend(),
         bind: "127.0.0.1:0".into(),
         find_at: Vec::new(),
         dir: Some(dir.clone()),
@@ -1799,6 +1806,7 @@ fn a_failed_save_shows_beside_another_problem() {
     let dir = folder("save-and-trouble");
     let key = dir.join("link-key");
     let e = Engine::start(Options {
+        video: crate::video::pretend(),
         bind: taken.local_addr().unwrap().to_string(),
         find_at: Vec::new(),
         dir: Some(dir.clone()),
@@ -1937,4 +1945,281 @@ fn a_typed_internet_address_doesnt_pair_with_another_pc_in_that_home() {
     // Another internet address never counts.
     let other = [(id(3), "198.51.100.7:47801".parse().unwrap())];
     assert_eq!(answer_from(&other, typed, true, 5_000_000, &[]), None);
+}
+
+// ---- Video ---------------------------------------------------------------
+
+/// Two paired PCs, both on, with what can be shown already listed on `a`.
+/// Gives what each calls the other.
+fn two_with_video(tag: &str) -> (Pc, Pc, String, String) {
+    let (a, b) = two(tag);
+    pair(&a, &b);
+    wait_for("both to be online and able to show video", 10, || {
+        snap(&a)["peers"][0]["video"]["can"] == true && snap(&b)["peers"][0]["video"]["can"] == true
+    });
+    let id = |p: &Pc| snap(p)["peers"][0]["id"].as_str().unwrap().to_string();
+    let (to_b, to_a) = (id(&a), id(&b));
+    wait_for("the list of screens", 5, || {
+        a.e.call("videoThings", &[])["ready"] == true
+    });
+    (a, b, to_b, to_a)
+}
+
+fn report(p: &Pc) -> String {
+    p.e.call("reportText", &[]).as_str().unwrap().to_string()
+}
+
+fn video(p: &Pc) -> Value {
+    snap(p)["peers"][0]["video"].clone()
+}
+
+fn start(p: &Pc, id: &str, what: &str, thing: &str) -> Value {
+    p.e.call("videoStart", &[json!(id), json!(what), json!(thing)])
+}
+
+/// Wait until `p` gets new pictures from `id`; gives the size.
+fn pictures(p: &Pc, id: &str, many: u64) -> (usize, usize) {
+    let (w, mut n, mut size, mut got) = (p.e.watched(), 0, (0, 0), 0);
+    wait_for("pictures to arrive", 20, || {
+        if let Some(s) = picture(&w, id, n) {
+            (n, size) = (s.n, (s.w, s.h));
+            assert_eq!(s.pixels.len(), s.w * s.h * 4);
+            got += 1;
+        }
+        got >= many
+    });
+    size
+}
+
+#[test]
+fn video_is_shown_only_when_both_people_choose_it() {
+    let (a, b, to_b, to_a) = two_with_video("video");
+    // Nothing is offered or sent until someone presses Show.
+    assert_eq!(video(&a)["out"], "");
+    assert_eq!(video(&b)["offered"], "");
+    assert_eq!(
+        b.e.call("videoWatch", &[json!(to_a), json!(true)]),
+        json!(false),
+        "there's nothing to watch yet"
+    );
+    a.e.call(
+        "videoQuality",
+        &[json!(to_b), json!(720), json!(30), json!(false)],
+    );
+    assert_eq!(start(&a, &to_b, "camera", "c1"), "");
+    wait_for("the offer", 5, || video(&b)["offered"] == "camera");
+    assert_eq!(video(&a)["what"], "camera");
+    // Shown there, but nobody pressed Watch: no picture leaves this PC.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(video(&a)["out"], "waiting");
+    let id = |s: &str| LinkId(unhex::<16>(s).unwrap());
+    let sent = |p: &Pc, to: &str| {
+        p.e.with(|s| s.link.as_ref().unwrap().video_stats(id(to)).0.frames)
+    };
+    assert_eq!(sent(&a, &to_b), 0, "nothing is sent before Watch");
+    assert_eq!(
+        b.e.call("videoWatch", &[json!(to_a), json!(true)]),
+        json!(true)
+    );
+    assert_eq!(pictures(&b, &to_a, 20), (640, 480));
+    wait_for("the sender to see it's watched", 5, || {
+        video(&a)["out"] == "on" && video(&a)["w"] == 640
+    });
+    // The report tells the kind and counts, never what the thing is called.
+    let r = report(&a);
+    assert!(r.contains("Shows it a camera: 640 x 480"), "{r}");
+    assert!(!r.contains("Pretend"), "{r}");
+    assert!(report(&b).contains("Watches its video"));
+    // Not watched any more: sending stops, the offer stays.
+    b.e.call("videoWatch", &[json!(to_a), json!(false)]);
+    wait_for("waiting again", 5, || video(&a)["out"] == "waiting");
+    assert!(picture(&b.e.watched(), &to_a, 0).is_none());
+    let n = sent(&a, &to_b);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(sent(&a, &to_b) <= n + 1, "nothing more is sent");
+    // Watched again, then the sender stops: the watching ends by itself,
+    // and starting again later doesn't bring it back unasked.
+    b.e.call("videoWatch", &[json!(to_a), json!(true)]);
+    pictures(&b, &to_a, 5);
+    assert_eq!(a.e.call("videoStop", &[json!(to_b)]), json!(true));
+    assert_eq!(video(&a)["out"], "");
+    wait_for("watching to end", 6, || {
+        video(&b)["offered"] == "" && video(&b)["watching"] == false
+    });
+    assert_eq!(start(&a, &to_b, "screen", "s1"), "");
+    wait_for("the new offer", 5, || video(&b)["offered"] == "screen");
+    assert_eq!(video(&b)["watching"], false);
+}
+
+#[test]
+fn video_both_ways_beside_the_sound() {
+    let (a, b, to_b, to_a) = two_with_video("videoboth");
+    wait_for("the other list", 5, || {
+        b.e.call("videoThings", &[])["ready"] == true
+    });
+    for (p, id) in [(&a, &to_b), (&b, &to_a)] {
+        p.e.call(
+            "videoQuality",
+            &[json!(id), json!(720), json!(30), json!(false)],
+        );
+        assert_eq!(start(p, id, "window", "w1"), "");
+    }
+    for (p, id) in [(&a, &to_b), (&b, &to_a)] {
+        wait_for("the offer", 5, || video(p)["offered"] == "window");
+        assert_eq!(
+            p.e.call("videoWatch", &[json!(id), json!(true)]),
+            json!(true)
+        );
+    }
+    assert_eq!(pictures(&a, &to_b, 15), (1000, 700));
+    assert_eq!(pictures(&b, &to_a, 15), (1000, 700));
+    // The sound carries on beside it.
+    let before = b.heard.played.load(Ordering::Relaxed);
+    wait_for("sound to keep coming", 5, || {
+        b.heard.played.load(Ordering::Relaxed) > before + 48_000
+    });
+}
+
+#[test]
+fn pausing_removing_and_switching_off_stop_video_and_nothing_brings_it_back() {
+    let (a, b, to_b, to_a) = two_with_video("videostop");
+    a.e.call(
+        "videoQuality",
+        &[json!(to_b), json!(720), json!(30), json!(true)],
+    );
+    let show = || {
+        assert_eq!(start(&a, &to_b, "camera", "c1"), "");
+        wait_for("the offer", 8, || video(&b)["offered"] == "camera");
+        b.e.call("videoWatch", &[json!(to_a), json!(true)]);
+        pictures(&b, &to_a, 3);
+    };
+    show();
+    // Paused by the sender: stopped for good, not only while paused.
+    a.e.call("setPaused", &[json!(to_b), json!(true)]);
+    wait_for("the stop", 5, || video(&a)["out"] == "");
+    wait_for("the other PC to notice", 6, || video(&b)["offered"] == "");
+    assert!(
+        start(&a, &to_b, "camera", "c1")
+            .as_str()
+            .unwrap()
+            .contains("is paused")
+    );
+    a.e.call("setPaused", &[json!(to_b), json!(false)]);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(video(&a)["out"], "", "Resume doesn't start it again");
+    show();
+    // Paused by the watcher: it stops watching, so nothing is sent.
+    b.e.call("setPaused", &[json!(to_a), json!(true)]);
+    wait_for("watching to stop", 5, || video(&b)["watching"] == false);
+    wait_for("sending to stop", 6, || video(&a)["out"] != "on");
+    b.e.call("setPaused", &[json!(to_a), json!(false)]);
+    a.e.call("videoStop", &[json!(to_b)]);
+    show();
+    // Linking at home switched off.
+    a.e.call("setHome", &[json!(false)]);
+    wait_for("the stop", 5, || video(&a)["out"] == "");
+    a.e.call("setHome", &[json!(true)]);
+    wait_for("both to be back", 15, || video(&a)["can"] == true);
+    assert_eq!(video(&a)["out"], "");
+    wait_for("the other PC to notice", 6, || video(&b)["offered"] == "");
+    show();
+    // Removed: gone at once, on both.
+    a.e.call("remove", &[json!(to_b)]);
+    a.e.with(|s| assert!(!s.video.live()));
+    wait_for("the other PC to stop watching", 6, || {
+        b.e.with(|s| !s.video.live())
+    });
+    assert_ne!(start(&a, &to_b, "camera", "c1"), "");
+}
+
+#[test]
+fn a_restart_shows_nothing_but_keeps_the_quality() {
+    let (a, _b, to_b, _) = two_with_video("videorestart");
+    a.e.call(
+        "videoQuality",
+        &[json!(to_b), json!(1440), json!(60), json!(true)],
+    );
+    // Only choices the window offers are taken.
+    assert_eq!(
+        a.e.call(
+            "videoQuality",
+            &[json!(to_b), json!(99999), json!(60), json!(true)]
+        ),
+        json!(false)
+    );
+    assert_eq!(start(&a, &to_b, "screen", "s1"), "");
+    let Pc { e, heard, dir } = a;
+    drop(e);
+    let e = engine_in(&dir, heard);
+    let v = e.snapshot()["peers"][0]["video"].clone();
+    assert_eq!(
+        (
+            v["out"].as_str(),
+            v["rows"].as_u64(),
+            v["rate"].as_u64(),
+            v["sharp"].as_bool()
+        ),
+        (Some(""), Some(1440), Some(60), Some(true))
+    );
+    let saved = std::fs::read_to_string(dir.join("pcs.json")).unwrap();
+    assert!(!saved.contains("Pretend"), "what was shown isn't saved");
+}
+
+#[test]
+fn a_screen_that_goes_away_says_why_and_asks_for_a_new_pick() {
+    let (a, b, to_b, _) = two_with_video("videogone");
+    assert!(
+        start(&a, &to_b, "screen", "unplugged")
+            .as_str()
+            .unwrap()
+            .contains("isn't there any more")
+    );
+    assert!(
+        start(&a, &to_b, "microfilm", "s1")
+            .as_str()
+            .unwrap()
+            .contains("Pick a screen")
+    );
+    // One that opens badly.
+    a.e.with(|s| {
+        s.video
+            .fail_next("That camera is being used by another app.")
+    });
+    assert_eq!(start(&a, &to_b, "camera", "c1"), "");
+    wait_for("the reason", 5, || {
+        video(&a)["note"] == "That camera is being used by another app."
+    });
+    assert_eq!(video(&a)["out"], "");
+    assert_eq!(video(&b)["offered"], "");
+    // The reason goes when something is started again or it's put away.
+    a.e.call("videoStop", &[json!(to_b)]);
+    assert_eq!(video(&a)["note"], "");
+}
+
+#[test]
+fn a_watched_pc_that_drops_out_comes_back_by_itself() {
+    let (a, b, to_b, to_a) = two_with_video("videodrop");
+    a.e.call(
+        "videoQuality",
+        &[json!(to_b), json!(720), json!(30), json!(false)],
+    );
+    start(&a, &to_b, "camera", "c1");
+    wait_for("the offer", 5, || video(&b)["offered"] == "camera");
+    b.e.call("videoWatch", &[json!(to_a), json!(true)]);
+    pictures(&b, &to_a, 3);
+    // The watching PC stands still for a while (asleep, or its network
+    // hangs): the other one notices, and both carry on after.
+    b.e.with(|_| {
+        wait_for("the PC to be missed", 20, || {
+            snap(&a)["peers"][0]["online"] == false
+        })
+    });
+    let n = picture(&b.e.watched(), &to_a, 0).map_or(0, |p| p.n);
+    wait_for("both to be back", 30, || {
+        snap(&a)["peers"][0]["online"] == true
+    });
+    let w = b.e.watched();
+    wait_for("new pictures", 20, || {
+        picture(&w, &to_a, 0).is_some_and(|p| p.n > n + 5)
+    });
 }

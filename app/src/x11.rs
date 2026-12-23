@@ -849,7 +849,10 @@ mod tests {
     #[ignore]
     fn a_real_window_is_read_without_what_covers_it() {
         let (_, windows) = list();
-        let w = windows.iter().find(|w| w.label == "Test window").expect("the test window");
+        let w = windows
+            .iter()
+            .find(|w| w.label == "Test window")
+            .expect("the test window");
         let no = std::sync::atomic::AtomicBool::new(false);
         let mut eye = open(&w.id)(&no).unwrap();
         let mut t = Taken::default();
