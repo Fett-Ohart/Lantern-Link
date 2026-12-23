@@ -464,6 +464,12 @@ impl Eye for Modern {
                     self.failing = None;
                 }
                 None => {
+                    // A minimized window may have no picture until it's back.
+                    // SAFETY: plain question.
+                    if matches!(self.watch.t, Target::Window { h, .. } if unsafe { IsIconic(h as H) } != 0)
+                    {
+                        self.failing = None;
+                    }
                     let since = *self.failing.get_or_insert_with(Instant::now);
                     if self.watch.t.place().is_none() || since.elapsed() > PATIENCE {
                         return Look::Gone;
