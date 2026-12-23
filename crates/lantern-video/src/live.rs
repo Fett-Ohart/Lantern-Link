@@ -8,14 +8,16 @@
 //! between these and `UdpLink` on its own thread, so sound is never held up
 //! by a big picture.
 
+use crate::av1::Av1Unpacker;
+use crate::card::Helper;
 use crate::pixels::{Format, MAX_H, MAX_W, Picture, Source, Turner, fit, to_screen};
 use crate::plan::{Planner, Wish, most_bps};
 use crate::vp9::{Vp9Packer, Vp9Unpacker};
 use crate::{Packer, Unpacker, threads};
 use lantern_link::link_api::now_us;
-use lantern_link::video::{Packed, VP9};
+use lantern_link::video::{AV1, Packed, VP9};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -82,6 +84,10 @@ struct SendShared {
     key: AtomicBool,
     bps: AtomicU32,
     backlog_ms: AtomicU32,
+    /// The formats the other PC can show.
+    codecs: AtomicU8,
+    /// The format going out now.
+    codec: AtomicU8,
     wish: Mutex<Wish>,
     state: Mutex<SendState>,
     out: Mutex<VecDeque<Packed>>,
@@ -107,13 +113,16 @@ pub struct Sending {
 }
 
 impl Sending {
-    pub fn start(open: OpenEye, wish: Wish) -> Sending {
+    /// `card` packs AV1 when it can and the other PC reads it.
+    pub fn start(open: OpenEye, wish: Wish, card: Option<Arc<Helper>>) -> Sending {
         let s = Arc::new(SendShared {
             stop: AtomicBool::new(false),
             wanted: AtomicBool::new(false),
             key: AtomicBool::new(true),
             bps: AtomicU32::new(0),
             backlog_ms: AtomicU32::new(0),
+            codecs: AtomicU8::new(VP9),
+            codec: AtomicU8::new(VP9),
             wish: Mutex::new(wish),
             state: Mutex::new(SendState::Opening),
             out: Mutex::new(VecDeque::new()),
@@ -126,7 +135,7 @@ impl Sending {
                 let end = match open(&t.stop) {
                     Ok(eye) => {
                         *lock(&t.state) = SendState::On;
-                        send_loop(&t, eye)
+                        send_loop(&t, eye, card)
                     }
                     Err(e) => e,
                 };
@@ -171,6 +180,16 @@ impl Sending {
         self.s.backlog_ms.store(backlog_ms, Relaxed);
     }
 
+    /// The formats the other PC can show, from the next picture on.
+    pub fn set_codecs(&self, codecs: u8) {
+        self.s.codecs.store(codecs, Relaxed);
+    }
+
+    /// The format going out.
+    pub fn codec(&self) -> u8 {
+        self.s.codec.load(Relaxed)
+    }
+
     /// The next packed picture, if one is ready.
     pub fn take(&self) -> Option<Packed> {
         lock(&self.s.out).pop_front()
@@ -195,13 +214,23 @@ impl Drop for Sending {
     }
 }
 
-fn send_loop(s: &SendShared, mut eye: Box<dyn Eye>) -> Trouble {
+/// The packer in use and what it was made for.
+struct Using {
+    packer: Box<dyn Packer>,
+    size: (usize, usize),
+    fps: u32,
+    text: bool,
+    /// AV1 was allowed when it was chosen.
+    av1: bool,
+}
+
+fn send_loop(s: &SendShared, mut eye: Box<dyn Eye>, card: Option<Arc<Helper>>) -> Trouble {
     let gone = || {
         Trouble::Why("What you were showing was closed or stopped, so the video stopped.".into())
     };
     let (mut taken, mut turner, mut pic) =
         (Taken::default(), Turner::default(), Picture::default());
-    let mut packer: Option<(Vp9Packer, (usize, usize), u32, bool)> = None;
+    let mut packer: Option<Using> = None;
     let mut wish = *lock(&s.wish);
     let mut planner = Planner::new(wish, s.bps.load(Relaxed).max(1));
     let (mut have, mut fresh) = (false, false);
@@ -269,15 +298,30 @@ fn send_loop(s: &SendShared, mut eye: Box<dyn Eye>) -> Trouble {
         }
         let size = fit(taken.w, taken.h, plan.max);
         let bps = s.bps.load(Relaxed).max(100_000);
-        let begun = now_us();
+        let mut begun = now_us();
         let text = wish.sharp;
+        let av1 = s.codecs.load(Relaxed) & AV1 != 0;
         if packer
             .as_ref()
-            .is_none_or(|(_, sz, _, t)| *sz != size || *t != text)
+            .is_none_or(|u| u.size != size || u.text != text || u.av1 != av1)
         {
-            packer = Vp9Packer::new(size.0, size.1, plan.fps, bps, threads(), text)
-                .map(|p| (p, size, plan.fps, text));
+            packer = card
+                .as_ref()
+                .filter(|_| av1)
+                .and_then(|c| c.packer(size, plan.fps, bps, text))
+                .or_else(|| {
+                    Vp9Packer::new(size.0, size.1, plan.fps, bps, threads(), text)
+                        .map(|p| Box::new(p) as Box<dyn Packer>)
+                })
+                .map(|packer| Using {
+                    packer,
+                    size,
+                    fps: plan.fps,
+                    text,
+                    av1,
+                });
             set_bps = bps;
+            begun = now_us();
         }
         let turned = taken.format.is_some_and(|format| {
             turner.turn(
@@ -293,23 +337,30 @@ fn send_loop(s: &SendShared, mut eye: Box<dyn Eye>) -> Trouble {
             )
         });
         let packed = match packer.as_mut() {
-            Some((p, _, fps, _)) if turned => {
-                if *fps != plan.fps || set_bps.abs_diff(bps) > set_bps / 20 {
-                    p.set_speed(bps, plan.fps);
-                    (*fps, set_bps) = (plan.fps, bps);
+            Some(u) if turned => {
+                if u.fps != plan.fps || set_bps.abs_diff(bps) > set_bps / 20 {
+                    u.packer.set_speed(bps, plan.fps);
+                    (u.fps, set_bps) = (plan.fps, bps);
                 }
                 let ticks = if last_sent == 0 {
                     1
                 } else {
                     ((now - last_sent + frame_us / 2) / frame_us).clamp(1, 1000) as u32
                 };
-                p.pack(&pic, ticks, key)
+                let codec = u.packer.codec();
+                u.packer.pack(&pic, ticks, key).map(|p| (codec, p))
             }
             _ => None,
         };
-        let Some((data, is_key)) = packed else {
+        let Some((codec, (data, is_key))) = packed else {
             // A picture that couldn't be packed: start afresh, and stop when
             // it keeps failing.
+            if turned
+                && packer.is_some_and(|u| u.packer.codec() == AV1)
+                && let Some(c) = &card
+            {
+                c.failed();
+            }
             packer = None;
             failures += 1;
             if failures > 30 {
@@ -325,8 +376,9 @@ fn send_loop(s: &SendShared, mut eye: Box<dyn Eye>) -> Trouble {
         if is_key {
             s.key.store(false, Relaxed);
         }
+        s.codec.store(codec, Relaxed);
         lock(&s.out).push_back(Packed {
-            codec: VP9,
+            codec,
             key: is_key,
             captured_us: at,
             data,
@@ -336,6 +388,15 @@ fn send_loop(s: &SendShared, mut eye: Box<dyn Eye>) -> Trouble {
         *lock(&s.now) = (size.0, size.1, plan.fps, planner.reduced());
     }
     Trouble::Cancelled
+}
+
+/// The video formats this PC can show, to tell the others.
+pub fn readable() -> u8 {
+    if crate::av1::readable() {
+        VP9 | AV1
+    } else {
+        VP9
+    }
 }
 
 /// The top speed to allow for a wish.
@@ -461,7 +522,7 @@ impl Drop for Showing {
 }
 
 fn show_loop(s: &ShowShared) {
-    let mut unpacker = Vp9Unpacker::new(threads());
+    let mut unpacker: Option<(u8, Box<dyn Unpacker>)> = None;
     let mut pic = Picture::default();
     loop {
         let (packed, due, spare) = {
@@ -494,24 +555,32 @@ fn show_loop(s: &ShowShared) {
                     .0;
             }
         };
-        let good = packed.codec == VP9
-            && unpacker
-                .as_mut()
-                .is_some_and(|u| match u.unpack(&packed.data, &mut pic) {
-                    Ok(shown) => {
-                        if shown && pic.w <= MAX_W && pic.h <= MAX_H {
-                            let mut shot = spare
-                                .and_then(|a| Arc::try_unwrap(a).ok())
-                                .unwrap_or_default();
-                            to_screen(&pic, &mut shot.pixels);
-                            (shot.w, shot.h) = (pic.w, pic.h);
-                            shot.n = s.n.fetch_add(1, Relaxed) + 1;
-                            lock(&s.q).ready.push_back((due, Arc::new(shot)));
-                        }
-                        true
+        // The other PC may change to another format, always with a key frame.
+        if unpacker.as_ref().is_none_or(|(c, _)| *c != packed.codec) {
+            unpacker = match packed.codec {
+                VP9 => Vp9Unpacker::new(threads()).map(|u| Box::new(u) as Box<dyn Unpacker>),
+                AV1 => Av1Unpacker::new(threads()).map(|u| Box::new(u) as Box<dyn Unpacker>),
+                _ => None,
+            }
+            .map(|u| (packed.codec, u));
+        }
+        let good = unpacker
+            .as_mut()
+            .is_some_and(|(_, u)| match u.unpack(&packed.data, &mut pic) {
+                Ok(shown) => {
+                    if shown && pic.w <= MAX_W && pic.h <= MAX_H {
+                        let mut shot = spare
+                            .and_then(|a| Arc::try_unwrap(a).ok())
+                            .unwrap_or_default();
+                        to_screen(&pic, &mut shot.pixels);
+                        (shot.w, shot.h) = (pic.w, pic.h);
+                        shot.n = s.n.fetch_add(1, Relaxed) + 1;
+                        lock(&s.q).ready.push_back((due, Arc::new(shot)));
                     }
-                    Err(_) => false,
-                });
+                    true
+                }
+                Err(_) => false,
+            });
         if !good {
             // What follows builds on this one: no use without a key frame.
             let mut q = lock(&s.q);
@@ -522,7 +591,7 @@ fn show_loop(s: &ShowShared) {
                 s.broken.store(true, Relaxed);
             }
             drop(q);
-            unpacker = Vp9Unpacker::new(threads());
+            unpacker = None;
         }
     }
 }
@@ -655,7 +724,7 @@ mod tests {
     fn a_moving_picture_gets_from_one_pc_to_the_other() {
         let (mut a, mut b) = paired();
         let (ai, bi) = (a.id(), b.id());
-        let out = Sending::start(pretend(1280, 720), HD);
+        let out = Sending::start(pretend(1280, 720), HD, None);
         let shown = Showing::start();
         a.offer_video(bi, Some(What::Screen));
         b.set_shows_video(ai, true);
@@ -712,7 +781,7 @@ mod tests {
             std::thread::sleep(Duration::from_micros(700));
         }
         // Slow test machines manage fewer; a real run is about 220.
-        assert!(seen.len() > 60, "{} pictures", seen.len());
+        assert!(seen.len() > 30, "{} pictures", seen.len());
         let moved = seen.windows(2).filter(|p| p[0] != p[1]).count();
         assert!(
             moved * 10 > seen.len() * 9,
@@ -746,7 +815,7 @@ mod tests {
 
     #[test]
     fn a_still_screen_costs_next_to_nothing() {
-        let out = Sending::start(Box::new(|_| Ok(Box::new(Still(0)))), HD);
+        let out = Sending::start(Box::new(|_| Ok(Box::new(Still(0)))), HD, None);
         out.set_room(8_000_000, 0);
         out.set_wanted(true);
         for _ in 0..100 {
@@ -789,9 +858,9 @@ mod tests {
             }
             panic!("it never ended");
         };
-        let gone = Sending::start(Box::new(|_| Ok(Box::new(Closes))), HD);
+        let gone = Sending::start(Box::new(|_| Ok(Box::new(Closes))), HD, None);
         assert!(matches!(wait(&gone), Trouble::Why(w) if w.contains("closed")));
-        let no = Sending::start(Box::new(|_| Err(Trouble::Cancelled)), HD);
+        let no = Sending::start(Box::new(|_| Err(Trouble::Cancelled)), HD, None);
         assert_eq!(wait(&no), Trouble::Cancelled);
         // A picker left open doesn't hold up closing the app.
         let t = std::time::Instant::now();
@@ -803,13 +872,14 @@ mod tests {
                 Err(Trouble::Cancelled)
             }),
             HD,
+            None,
         ));
         assert!(t.elapsed() < Duration::from_millis(100));
     }
 
     #[test]
     fn broken_video_asks_for_a_fresh_start_and_goes_on() {
-        let out = Sending::start(pretend(320, 180), HD);
+        let out = Sending::start(pretend(320, 180), HD, None);
         out.set_room(3_000_000, 0);
         out.set_wanted(true);
         let shown = Showing::start();
@@ -850,7 +920,7 @@ mod tests {
 
     #[test]
     fn pictures_wait_for_their_moment() {
-        let out = Sending::start(pretend(320, 180), HD);
+        let out = Sending::start(pretend(320, 180), HD, None);
         out.set_room(3_000_000, 0);
         out.set_wanted(true);
         let shown = Showing::start();

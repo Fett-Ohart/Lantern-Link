@@ -53,6 +53,9 @@ QtObject {
     // otherwise "".
     property string trouble: ""
     property string loginTrouble: ""
+    property bool videoCard: true
+    property bool videoCardThere: false
+    property string videoCardNote: ""
     property string version: ""
     // False when PipeWire couldn't be reached, so no sound can move.
     property bool soundWorks: true
@@ -112,6 +115,10 @@ QtObject {
         routerState = s.routerState; publicAddress = s.publicAddress
         trouble = s.trouble; soundWorks = s.soundWorks
         loginTrouble = typeof s.loginTrouble === "string" ? s.loginTrouble : ""
+        // Older cores don't say anything about graphics cards.
+        videoCardThere = s.videoCardThere === true
+        videoCardNote = typeof s.videoCardNote === "string" ? s.videoCardNote : ""
+        videoCard = s.videoCard !== false
         if (typeof s.version === "string") version = s.version
         var changed = false
         var p = JSON.stringify(s.peers), f = JSON.stringify(s.found)
@@ -132,6 +139,7 @@ QtObject {
     onFirstRunChanged: if (!_syncing) _call("set", ["firstRun", firstRun])
     onCloseToTrayChanged: if (!_syncing) _call("set", ["closeToTray", closeToTray])
     onMinimizeToTrayChanged: if (!_syncing) _call("set", ["minimizeToTray", minimizeToTray])
+    onVideoCardChanged: if (!_syncing) _call("set", ["videoCard", videoCard])
     onOwnTitleBarChanged: if (!_syncing) _call("set", ["ownTitleBar", ownTitleBar])
     // The login entry can fail to save: the core then turns the switch back
     // off, and the next poll shows it.

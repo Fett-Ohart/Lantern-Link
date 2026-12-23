@@ -72,6 +72,8 @@ pub struct Settings {
     pub close_to_tray: bool,
     pub minimize_to_tray: bool,
     pub own_title_bar: bool,
+    /// Let a graphics card that can pack AV1 make the video.
+    pub video_card: bool,
 }
 
 impl Default for Settings {
@@ -87,6 +89,7 @@ impl Default for Settings {
             close_to_tray: true,
             minimize_to_tray: true,
             own_title_bar: true,
+            video_card: true,
         }
     }
 }
@@ -112,6 +115,7 @@ impl Settings {
             close_to_tray: b("closeToTray", d.close_to_tray),
             minimize_to_tray: b("minimizeToTray", d.minimize_to_tray),
             own_title_bar: b("ownTitleBar", d.own_title_bar),
+            video_card: b("videoCard", d.video_card),
         }
     }
 
@@ -120,6 +124,7 @@ impl Settings {
             "name": self.name, "homeOn": self.home_on, "lockOn": self.lock_on, "awayOn": self.away_on,
             "firstRun": self.first_run, "style": self.style, "startAtLogin": self.start_at_login,
             "closeToTray": self.close_to_tray, "minimizeToTray": self.minimize_to_tray, "ownTitleBar": self.own_title_bar,
+            "videoCard": self.video_card,
         })
     }
 
