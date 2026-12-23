@@ -257,10 +257,12 @@ impl Rate {
             self.bps = to.max(self.bps * 0.4).max(self.min);
             self.hold = now + 900_000;
             self.hold_unproven = now + 8_000_000;
-        } else if loss > 0.12 && (self.loss_cut == 0.0 || loss < self.loss_cut * 0.7) {
+        } else if loss > 0.12
+            && (self.loss_cut == 0.0 || loss < self.loss_cut * 0.7 || loss > self.loss_cut * 1.2)
+        {
             // A line that throws away what's too much: down to what gets
-            // through. When that doesn't help, it's just a bad line, and
-            // going slower still wouldn't either.
+            // through. When it stays about the same, it's just a bad line, and
+            // going slower still wouldn't help either.
             self.loss_cut = loss;
             self.lately = (0.0, 0.0);
             self.bps = (self.bps * (1.0 - loss) * 0.95).max(self.min);
@@ -385,6 +387,9 @@ pub struct VideoOut {
     key_wanted: bool,
     last_key: u64,
     last_key_bytes: usize,
+    /// How long it takes to go out, at the speed there was then: when the
+    /// line gets thin meanwhile, a new smaller one is better than waiting.
+    last_key_takes: u64,
     last_key_frame: Option<u32>,
     watcher_slow: bool,
     pub stats: VideoStats,
@@ -410,6 +415,7 @@ impl VideoOut {
             key_wanted: true,
             last_key: 0,
             last_key_bytes: 0,
+            last_key_takes: 0,
             last_key_frame: None,
             watcher_slow: false,
             stats: VideoStats::default(),
@@ -470,6 +476,8 @@ impl VideoOut {
             }
             self.last_key = now;
             self.last_key_bytes = f.data.len();
+            self.last_key_takes =
+                ((f.data.len() as f64 * 8e6 / self.rate.bps) as u64).min(5_000_000);
             // Enough to send it all once more.
             self.again_budget = self.again_budget.max(f.data.len() as f64);
             self.last_key_frame = Some(n);
@@ -491,17 +499,12 @@ impl VideoOut {
         true
     }
 
-    /// How long the last key frame takes to go out at this speed.
-    fn key_takes_us(&self) -> u64 {
-        ((self.last_key_bytes as f64 * 8e6 / self.rate.bps) as u64).min(5_000_000)
-    }
-
     /// Let go of what's too old to be asked for again.
     fn trim(&mut self, now: u64) {
         let mut bytes: usize = self.kept.iter().map(|s| s.data.len()).sum();
         while let Some(old) = self.kept.front() {
             let waiting = self.fresh.front().is_some_and(|(f, _)| *f == old.frame);
-            let keep = KEEP_US + if old.key { self.key_takes_us() } else { 0 };
+            let keep = KEEP_US + if old.key { self.last_key_takes } else { 0 };
             if (now.saturating_sub(old.at) < keep || waiting) && bytes <= KEEP_BYTES {
                 break;
             }
@@ -554,7 +557,7 @@ impl VideoOut {
         // A key frame already on its way answers the ask, and they never
         // follow each other quickly, whatever is asked.
         let since = now.saturating_sub(self.last_key);
-        let most = KEY_GAP_US + 2 * rtt_us.min(1_000_000) + self.key_takes_us();
+        let most = KEY_GAP_US + 2 * rtt_us.min(1_000_000) + self.last_key_takes;
         let on_its_way = self
             .last_key_frame
             .is_some_and(|k| since < KEY_GAP_US || (k >= r.done && since < most));
@@ -1086,6 +1089,8 @@ mod tests {
         drop: Box<dyn FnMut(u64) -> bool>,
         /// Most bytes a millisecond; more queues up.
         cap: usize,
+        /// Most bytes that wait there; what comes on top is lost.
+        most: usize,
         credit: usize,
         /// Where the next run's time starts.
         t0: u64,
@@ -1101,6 +1106,7 @@ mod tests {
                 delay: delay_ms * 1000,
                 drop: Box::new(|_| false),
                 cap: 1 << 30,
+                most: 1 << 30,
                 credit: 0,
                 t0: 1_000_000,
                 queue: VecDeque::new(),
@@ -1111,7 +1117,12 @@ mod tests {
         }
         fn step(&mut self, now: u64, o: &mut VideoOut, i: &mut VideoIn) {
             let rtt = self.delay * 2 + 1000;
-            self.queue.extend(o.packets(now));
+            for p in o.packets(now) {
+                let waiting: usize = self.queue.iter().map(Vec::len).sum();
+                if waiting + p.len() <= self.most {
+                    self.queue.push_back(p);
+                }
+            }
             self.credit = (self.credit + self.cap).min(self.cap.max(3000));
             while let Some(p) = self.queue.front() {
                 if p.len() > self.credit {
@@ -1436,6 +1447,47 @@ mod tests {
                 got.len(),
                 sent.len()
             );
+        }
+    }
+
+    /// A line that gets thin and drops what's too much, not queueing it.
+    #[test]
+    fn a_line_that_drops_packets_isnt_kept_too_full() {
+        for (before, after) in [(60, 12), (30, 15), (20, 8)] {
+            let start = before * 1_000_000 / 2;
+            let (mut o, mut i) = (VideoOut::new(1, start, 32_000_000), VideoIn::default());
+            let mut net = Net::new(3);
+            // 10 ms of waiting at most.
+            (net.cap, net.most) = (before as usize * 125, before as usize * 1250);
+            run(&mut net, &mut o, &mut i, 4);
+            // The next pictures are still as big as before.
+            (net.cap, net.most) = (after as usize * 125, after as usize * 1250);
+            run(&mut net, &mut o, &mut i, 6);
+            assert!(
+                o.bps() < after * 1_300_000,
+                "{before} to {after}: {}",
+                o.bps()
+            );
+        }
+    }
+
+    /// The line gets thin just when a big key frame is on its way: that one
+    /// isn't waited for, and the picture is soon back.
+    #[test]
+    fn a_short_bad_moment_doesnt_freeze_the_picture_for_long() {
+        for dip in 0..10 {
+            let (mut o, mut i) = (VideoOut::new(1, 20_000_000, 32_000_000), VideoIn::default());
+            let mut net = Net::new(3);
+            (net.cap, net.most) = (7500, 1_500_000);
+            run(&mut net, &mut o, &mut i, 6);
+            (net.cap, net.most) = (125 + dip * 12, 25_000 + dip * 2500);
+            run(&mut net, &mut o, &mut i, 2);
+            (net.cap, net.most) = (7500, 1_500_000);
+            let back = net.t0;
+            let (_, got) = run(&mut net, &mut o, &mut i, 4);
+            let first = got.iter().find(|f| f.captured_us >= back).unwrap();
+            let late = (first.captured_us - back) / 1000;
+            assert!(late < 700, "{dip}: {late} ms");
         }
     }
 
