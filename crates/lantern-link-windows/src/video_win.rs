@@ -874,10 +874,19 @@ mod tests {
         t.data[y * t.stride + x * 4..][..3].try_into().unwrap()
     }
 
+    /// Wine (where these tests also run) can lock up when two threads touch
+    /// windows for the very first time at once, so these take turns. The app
+    /// does that on one thread.
+    fn turn_taken() -> std::sync::MutexGuard<'static, ()> {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        ONE.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Two plain windows of our own, the red one half under the green one:
     /// the red one's picture is red all over, the screen's isn't.
     #[test]
     fn a_window_and_a_screen_are_read() {
+        let _one = turn_taken();
         // SAFETY: plain windows of our own on this thread.
         let make = |name: &str, color: u32, at: (i32, i32)| unsafe {
             let name = wide(name);
@@ -967,12 +976,14 @@ mod tests {
 
     #[test]
     fn a_window_number_used_again_by_another_program_isnt_shown() {
+        let _one = turn_taken();
         let t = Target::from_id("w:10010:1").unwrap();
         assert!(t.place().is_none());
     }
 
     #[test]
     fn cameras_are_listed_and_a_missing_one_is_explained() {
+        let _one = turn_taken();
         let _ = cameras();
         ready();
         let Err(Trouble::Why(w)) = open_camera("c:nosuch") else {
