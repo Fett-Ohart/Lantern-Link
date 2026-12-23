@@ -19,6 +19,12 @@ pub mod settings;
 pub mod sound;
 #[cfg(windows)]
 pub mod ui;
+#[path = "../../../app/src/video.rs"]
+pub mod video;
+#[cfg(windows)]
+pub mod video_win;
+#[cfg(windows)]
+pub mod video_window;
 #[cfg(windows)]
 pub mod wasapi;
 #[cfg(windows)]

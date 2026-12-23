@@ -25,8 +25,8 @@ QtObject {
     // mode: "send" | "receive" | "both" | "off"
     // source: "all" | "apps" | "mic" | "lantern"; mix: "stream" | "personal" | "chat"
     property var peers: [
-        { id: "p1", name: "Stream PC", online: true, paused: false, mode: "both", source: "all", mic: 0, mix: "stream", output: 0, delayMs: 41 },
-        { id: "p2", name: "Laptop", online: false, paused: false, mode: "receive", source: "all", mic: 0, mix: "stream", output: 0, delayMs: 0 }
+        { id: "p1", name: "Stream PC", online: true, paused: false, mode: "both", source: "all", mic: 0, mix: "stream", output: 0, delayMs: 41, video: _noVideo(true) },
+        { id: "p2", name: "Laptop", online: false, paused: false, mode: "receive", source: "all", mic: 0, mix: "stream", output: 0, delayMs: 0, video: _noVideo(false) }
     ]
     // PCs at home running Lantern Link that aren't paired yet.
     property var found: [ { id: "f1", name: "Living room PC" } ]
@@ -101,7 +101,41 @@ QtObject {
     }
     function setMic(id, index) { return index >= 0 && index < mics.length ? _change(id, "mic", index) : false }
     function setOutput(id, index) { return index >= 0 && index < outputs.length ? _change(id, "output", index) : false }
-    function setPaused(id, on) { return _change(id, "paused", !!on) }
+    // Pausing stops video, and Resume doesn't start it again.
+    function setPaused(id, on) { if (on) { videoStop(id); videoWatch(id, false) } return _change(id, "paused", !!on) }
+
+    // ---- Video -----------------------------------------------------------
+    // out: "" | "opening" | "waiting" | "on"; what, offered: "screen" |
+    // "window" | "camera". There's no picture here: videoSource is empty.
+    readonly property string videoSource: ""
+    property bool simDesktopAsks: false          // like Wayland: the desktop asks which screen or window
+    property var simCameras: [ { id: "c1", label: "Desk camera" } ]
+    property string simVideoTrouble: ""          // what Start showing answers
+    function _noVideo(can) { return { can: can, out: "", what: "", w: 0, h: 0, fps: 0, less: false, note: "", rows: 1080, rate: 60, sharp: false, offered: "", watching: false, camera: false } }
+    function _video(id, over) { var p = peer(id); return p && p.video ? _change(id, "video", Object.assign({}, p.video, over)) : false }
+    function videoThings() {
+        return { ready: true, asksScreen: simDesktopAsks, asksWindow: simDesktopAsks,
+                 screens: simDesktopAsks ? [] : [ { id: "s1", label: "Main screen (2560 x 1440)" }, { id: "s2", label: "Second screen (1920 x 1080)" } ],
+                 windows: simDesktopAsks ? [] : [ { id: "w1", label: "Web browser" }, { id: "w2", label: "Paint program" } ],
+                 cameras: simCameras }
+    }
+    function videoStart(id, what, thing) {
+        var p = peer(id)
+        if (!p || !p.online || p.paused) return "That PC isn't on right now."
+        if (simVideoTrouble !== "") return simVideoTrouble
+        _video(id, { out: "waiting", what: what, note: "" })
+        return ""
+    }
+    function videoStop(id) { return _video(id, { out: "", what: "", w: 0, h: 0, fps: 0, less: false, note: "" }) }
+    function videoWatch(id, on) {
+        var p = peer(id)
+        if (!p || !p.video || (on && !p.video.offered)) return false
+        return _video(id, { watching: !!on, camera: !!on })
+    }
+    function videoQuality(id, rows, rate, sharp) { return _video(id, { rows: rows, rate: rate, sharp: !!sharp }) }
+    // Pretend only: the other PC watches this one, or shows something.
+    function simWatched(id, on) { var p = peer(id); return _video(id, on ? { out: "on", w: 1920, h: 1080, fps: 60 } : { out: p.video.out ? "waiting" : "", w: 0, h: 0, fps: 0 }) }
+    function simOffer(id, what) { return _video(id, what ? { offered: what } : { offered: "", watching: false, camera: false }) }
     function remove(id) {
         var i = _peer(id)
         if (i < 0) return false
@@ -195,7 +229,7 @@ QtObject {
         var name = pairWith === "the other PC" ? "Media PC" : pairWith
         var n = 1
         while (_peer("p" + n) >= 0) n++
-        peers = peers.concat([{ id: "p" + n, name: name, online: true, paused: false, mode: "both", source: "all", mic: 0, mix: "stream", output: 0, delayMs: 38, away: _pairAway }])
+        peers = peers.concat([{ id: "p" + n, name: name, online: true, paused: false, mode: "both", source: "all", mic: 0, mix: "stream", output: 0, delayMs: 38, away: _pairAway, video: _noVideo(true) }])
         pairWith = name
         found = found.filter(function (f) { return f.name !== name })
         revision++

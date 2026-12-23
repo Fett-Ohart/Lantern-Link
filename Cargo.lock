@@ -725,6 +725,7 @@ dependencies = [
  "cxx-qt-lib",
  "lantern-link",
  "lantern-lock",
+ "lantern-video",
  "serde_json",
 ]
 
@@ -742,6 +743,7 @@ version = "0.1.0"
 dependencies = [
  "lantern-link",
  "lantern-lock",
+ "lantern-video",
  "serde_json",
 ]
 
@@ -752,6 +754,13 @@ dependencies = [
  "lantern-link",
  "snow",
  "spake2",
+]
+
+[[package]]
+name = "lantern-video"
+version = "0.1.0"
+dependencies = [
+ "lantern-link",
 ]
 
 [[package]]

@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 lantern-link = { path = "../crates/lantern-link" }
 lantern-lock = { path = "../crates/lantern-lock" }
+lantern-video = { path = "../crates/lantern-video" }
 serde_json = "1"
 # Qt 6 window, through the CXX-Qt bridge (MIT/Apache-2.0, KDAB).
 cxx = "1"

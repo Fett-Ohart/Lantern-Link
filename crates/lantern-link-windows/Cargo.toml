@@ -30,5 +30,6 @@ wine-check = []
 [dependencies]
 lantern-link = { path = "../lantern-link" }
 lantern-lock = { path = "../lantern-lock" }
+lantern-video = { path = "../lantern-video" }
 # Already used by the Linux app (vendored with it); the shared engine needs it.
 serde_json = "1"

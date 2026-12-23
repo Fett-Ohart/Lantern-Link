@@ -14,6 +14,7 @@ use crate::icons::{self, Icon};
 use crate::router::RouterLook;
 use crate::settings::config_dir;
 use crate::sound::SoundSystem;
+use crate::video_window::VideoWindow;
 use lantern_link::net::LINK_PORT;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -59,7 +60,7 @@ struct RECT {
 }
 
 #[repr(C)]
-struct MSG {
+pub(crate) struct MSG {
     hwnd: HWND,
     message: u32,
     wparam: usize,
@@ -70,7 +71,7 @@ struct MSG {
 }
 
 #[repr(C)]
-struct PAINTSTRUCT {
+pub(crate) struct PAINTSTRUCT {
     hdc: H,
     erase: i32,
     rc: RECT,
@@ -152,6 +153,7 @@ unsafe extern "system" {
     fn CloseClipboard() -> i32;
     fn FlashWindow(h: HWND, invert: i32) -> i32;
     fn SetForegroundWindow(h: HWND) -> i32;
+    fn GetForegroundWindow() -> HWND;
     fn FindWindowW(class: *const u16, name: *const u16) -> HWND;
     fn DestroyWindow(h: HWND) -> i32;
     fn GetDC(h: HWND) -> H;
@@ -255,6 +257,8 @@ const WM_APP_ENTER: u32 = 0x8001;
 const WM_APP_TRAY: u32 = 0x8002;
 /// A second copy asks this one to show its window.
 const WM_APP_SHOW: u32 = 0x8003;
+/// The person closed a video window; the number says which.
+const WM_APP_UNWATCH: u32 = 0x8004;
 const WM_LBUTTONUP_: u32 = 0x202;
 const WM_LBUTTONDBLCLK: u32 = 0x203;
 const WM_RBUTTONUP: u32 = 0x205;
@@ -327,6 +331,7 @@ const METER_HI: u32 = 0xffff5fd2;
 const CAP: u32 = 0xffffffff;
 const OK: u32 = 0xff4dffb5;
 const WARN: u32 = 0xffffb547;
+const DANGER: u32 = 0xffff4f7b;
 /// Text boxes are Windows' own and need a solid color behind them.
 const FIELD: u32 = 0xff151a38;
 const RADIUS: f32 = 16.0;
@@ -400,6 +405,14 @@ enum Act {
     Output(String),
     App(String),
     Pause(String, bool),
+    /// Pick what to show ("" puts it away again).
+    ShowKind(String, String),
+    ShowThing(String),
+    ShowStart(String),
+    ShowStop(String),
+    ShowStopAll,
+    ShowQuality(String, u64, u64, bool),
+    Watch(String, bool),
     Remove(String),
     RemoveYes(String),
     Keep,
@@ -832,6 +845,7 @@ impl Ctx<'_> {
 struct View<'a> {
     s: &'a Value,
     levels: &'a Value,
+    setup: &'a Setup,
     confirm: Option<&'a str>,
     show_address: bool,
     show_report: bool,
@@ -871,7 +885,7 @@ fn welcome(c: &mut Ctx, v: &View, logo: Option<&Picture>, x0: f32, y0: f32, avai
         Align::Center,
     );
     y += 40.0 + 18.0;
-    let sub = "Send sound between your PCs, privately and with very little delay. It works with any sound: a game, music, a microphone or a whole PC. No special gear needed.";
+    let sub = "Send sound and video between your PCs, privately and with very little delay. It works with any sound: a game, music, a microphone or a whole PC. You can also show a screen, a window or a camera. No special gear needed.";
     let sh = c.c.measure_wrapped(sub, w, 15.0, Weight::Regular);
     if c.draw {
         c.c.text(
@@ -1035,6 +1049,9 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
                 cy += c.note("Pick where this PC plays the sound. For OBS, pick a virtual cable.", "", Tone::Plain, lx, cy, (w - LABEL_W - 8.0).min(600.0), 13.0) + 14.0;
             }
         }
+        if online && !paused {
+            cy += video_part(c, v, p, &name, x, cy, w);
+        }
         let mut bx = lx;
         if online {
             bx += c.pill(if paused { "Resume" } else { "Pause" }, if paused { "play" } else { "pause" }, false, bx, cy, 36.0, Act::Pause(id.to_string(), !paused)) + 8.0;
@@ -1052,6 +1069,352 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
     })
 }
 
+/// What's being picked to show to a PC.
+#[derive(Default)]
+struct Setup {
+    pc: String,
+    kind: String,
+    thing: String,
+    things: Value,
+    problem: String,
+}
+
+impl Setup {
+    /// The list for the kind being picked.
+    fn list(&self) -> Vec<(String, String)> {
+        let k = match self.kind.as_str() {
+            "screen" => "screens",
+            "window" => "windows",
+            "camera" => "cameras",
+            _ => return Vec::new(),
+        };
+        self.things[k]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|t| (sv(t, "id").to_string(), sv(t, "label").to_string()))
+            .collect()
+    }
+
+    /// The entry picked, or the first one once that has gone.
+    fn picked(&self) -> Option<(String, String)> {
+        let l = self.list();
+        l.iter()
+            .find(|(id, _)| *id == self.thing)
+            .or(l.first())
+            .cloned()
+    }
+}
+
+/// "its screen", "your camera", "a window".
+fn thing_words(what: &str, mine: bool) -> &'static str {
+    match (what, mine) {
+        ("camera", true) => "your camera",
+        ("camera", false) => "its camera",
+        ("window", _) => "a window",
+        (_, true) => "your screen",
+        (_, false) => "its screen",
+    }
+}
+
+/// The video part of a PC's card: what that PC shows, and showing it
+/// something. Returns its height.
+fn video_part(c: &mut Ctx, v: &View, p: &Value, name: &str, x: f32, y: f32, w: f32) -> f32 {
+    let vid = &p["video"];
+    let id = s_of(p, "id").to_string();
+    let lx = x + LABEL_W + 8.0;
+    let lw = w - LABEL_W - 8.0;
+    let mut cy = y;
+    let label = |c: &mut Ctx, cy: f32| {
+        c.line(
+            "Video",
+            x,
+            cy,
+            LABEL_W,
+            36.0,
+            13.0,
+            Weight::Regular,
+            DIM,
+            Align::Left,
+        );
+    };
+    let offered = s_of(vid, "offered");
+    let mut labelled = false;
+    if !offered.is_empty() {
+        label(c, cy);
+        labelled = true;
+        let t = format!("{name} is showing {}", thing_words(offered, false));
+        let watching = b(vid, "watching");
+        let btn = if watching { "Stop watching" } else { "Watch" };
+        let bw = c.width(btn, 13.0, Weight::SemiBold) + 56.0;
+        let tw = c.width(&t, 13.0, Weight::Regular) + 4.0;
+        let one = tw + 8.0 + bw <= lw;
+        c.line(
+            &t,
+            lx,
+            cy,
+            tw.min(lw),
+            36.0,
+            13.0,
+            Weight::Regular,
+            TEXT,
+            Align::Left,
+        );
+        let (bx, by) = if one {
+            (lx + tw + 8.0, cy)
+        } else {
+            (lx, cy + 40.0)
+        };
+        c.pill(
+            btn,
+            if watching { "eye-off" } else { "eye" },
+            !watching,
+            bx,
+            by,
+            36.0,
+            Act::Watch(id.clone(), !watching),
+        );
+        cy = by + 36.0 + 10.0;
+        if watching {
+            cy += c.note(
+                "For OBS, add a window capture and pick the video's window.",
+                "",
+                Tone::Plain,
+                lx,
+                cy,
+                lw.min(600.0),
+                13.0,
+            ) + 10.0;
+        }
+    }
+    let out = s_of(vid, "out");
+    let setup = (v.setup.pc == id && out.is_empty()).then_some(v.setup);
+    if !b(vid, "can") {
+        if labelled {
+            return cy + 4.0 - y;
+        }
+        return c.note(
+            &format!("To show video to {name}, update Lantern Link there."),
+            "",
+            Tone::Plain,
+            lx,
+            cy,
+            lw.min(600.0),
+            12.0,
+        ) + 14.0;
+    }
+    if !labelled {
+        label(c, cy);
+    }
+    if out.is_empty() {
+        let kinds = [
+            ("screen", "Show a screen"),
+            ("window", "Show a window"),
+            ("camera", "Show a camera"),
+        ];
+        let kind = setup.map_or("", |s| s.kind.as_str());
+        let (h, ex) = c.choice(&kinds, kind, lx, cy, lw - 32.0, &|k| {
+            Act::ShowKind(id.clone(), k.into())
+        });
+        c.info(&format!("video:{id}"), &format!("Lets someone at {name} see a screen, one window or a camera of this PC, beside the sound. Nothing is sent until you press Start showing here and Watch is pressed there. It goes straight to that PC, always locked. New, and not yet tried on many PCs."), ex + 8.0, cy + h - 27.0);
+        cy += h + 10.0;
+        let why = match setup {
+            Some(s) if !s.problem.is_empty() => s.problem.as_str(),
+            _ => s_of(vid, "note"),
+        };
+        if !why.is_empty() {
+            cy += c.note(why, "warn", Tone::Warn, lx, cy, lw.min(600.0), 13.0) + 10.0;
+        }
+        let Some(s) = setup.filter(|s| !s.kind.is_empty()) else {
+            return cy + 4.0 - y;
+        };
+        let picked = s.picked();
+        if let Some((_, l)) = &picked {
+            c.pick(l, lx, cy, lw.min(420.0), Act::ShowThing(id.clone()));
+            cy += 34.0 + 10.0;
+        }
+        let about = match (b(&s.things, "ready"), picked.is_some(), s.kind.as_str()) {
+            (false, ..) => "Looking for what can be shown...",
+            (_, false, "camera") => "No camera was found. Plug one in and it shows up here.",
+            (_, false, "window") => "No open window was found. Open one and it shows up here.",
+            (_, false, _) => "This PC's screens can't be read.",
+            (_, _, "camera") => "The picture from that camera can be seen there until you stop.",
+            (_, _, "window") => "Only that window is shown, even when another one covers it.",
+            _ => {
+                "Everything on that screen can be seen there, private messages too, until you stop."
+            }
+        };
+        cy += c.note(about, "", Tone::Plain, lx, cy, lw.min(600.0), 13.0) + 12.0;
+        let mut bx = lx;
+        if picked.is_some() {
+            bx += c.pill(
+                "Start showing",
+                "play",
+                true,
+                bx,
+                cy,
+                36.0,
+                Act::ShowStart(id.clone()),
+            ) + 8.0;
+        }
+        c.pill(
+            "Never mind",
+            "",
+            false,
+            bx,
+            cy,
+            36.0,
+            Act::ShowKind(id.clone(), String::new()),
+        );
+        cy += 36.0 + 12.0;
+    } else {
+        let what = thing_words(s_of(vid, "what"), true);
+        let n = |k: &str| vid[k].as_u64().unwrap_or(0);
+        let t = match out {
+            "opening" => format!("Starting to show {what}"),
+            "waiting" => format!("Showing {what} · nobody has pressed Watch there yet"),
+            _ if n("w") > 0 => format!(
+                "Showing {what} · {} x {}, {} a second",
+                n("w"),
+                n("h"),
+                n("fps")
+            ),
+            _ => format!("Showing {what}"),
+        };
+        if c.draw {
+            c.c.dot(lx + 5.0, cy + 18.0, 5.0, DANGER);
+        }
+        let tw = c.width(&t, 13.0, Weight::Regular) + 4.0;
+        let bw = c.width("Stop showing", 13.0, Weight::SemiBold) + 56.0;
+        c.line(
+            &t,
+            lx + 18.0,
+            cy,
+            tw.min(lw - 18.0),
+            36.0,
+            13.0,
+            Weight::Regular,
+            TEXT,
+            Align::Left,
+        );
+        let (bx, by) = if 18.0 + tw + 8.0 + bw <= lw {
+            (lx + 18.0 + tw + 8.0, cy)
+        } else {
+            (lx, cy + 40.0)
+        };
+        c.pill(
+            "Stop showing",
+            "eye-off",
+            false,
+            bx,
+            by,
+            36.0,
+            Act::ShowStop(id.clone()),
+        );
+        cy = by + 36.0 + 10.0;
+        if b(vid, "less") {
+            cy += c.note(
+                "Made smaller or slower for now, so it keeps up with the network and this PC.",
+                "",
+                Tone::Plain,
+                lx,
+                cy,
+                lw.min(600.0),
+                12.0,
+            ) + 10.0;
+        }
+    }
+    // How it should look: before and while it's shown.
+    let (rows, rate, sharp) = (
+        vid["rows"].as_u64().unwrap_or(1080),
+        vid["rate"].as_u64().unwrap_or(60),
+        b(vid, "sharp"),
+    );
+    let sx = lx + 72.0;
+    let sw = lw - 72.0 - 32.0;
+    let mut row = |c: &mut Ctx,
+                   label: &str,
+                   opts: &[(&str, &str)],
+                   value: &str,
+                   mk: &dyn Fn(&str) -> Act,
+                   key: &str,
+                   help: &str| {
+        c.line(
+            label,
+            lx,
+            cy,
+            64.0,
+            36.0,
+            13.0,
+            Weight::Regular,
+            DIM,
+            Align::Left,
+        );
+        let (h, ex) = c.choice(opts, value, sx, cy, sw, mk);
+        c.info(&format!("{key}:{id}"), help, ex + 8.0, cy + h - 27.0);
+        cy += h + 8.0;
+    };
+    row(
+        c,
+        "Best for",
+        &[("motion", "Games and video"), ("sharp", "Text and desktop")],
+        if sharp { "sharp" } else { "motion" },
+        &|k| Act::ShowQuality(id.clone(), rows, rate, k == "sharp"),
+        "videofor",
+        "When the network is slow, Games and video keeps the movement smooth and lets the picture get softer. Text and desktop keeps small letters sharp and lets it move less smoothly.",
+    );
+    row(
+        c,
+        "Size",
+        &[
+            ("720", "720p"),
+            ("1080", "1080p"),
+            ("1440", "1440p"),
+            ("2160", "4K"),
+        ],
+        &rows.to_string(),
+        &|k| Act::ShowQuality(id.clone(), k.parse().unwrap_or(1080), rate, sharp),
+        "videosize",
+        "The largest picture to send. 1080p suits most PCs. Larger ones look sharper but work both PCs and the network harder. Lantern Link makes it smaller by itself when it has to.",
+    );
+    row(
+        c,
+        "Speed",
+        &[("30", "30 a second"), ("60", "60 a second")],
+        &rate.to_string(),
+        &|k| Act::ShowQuality(id.clone(), rows, k.parse().unwrap_or(60), sharp),
+        "videorate",
+        "How many pictures are sent each second. 60 moves more smoothly, 30 is easier on both PCs.",
+    );
+    cy + 6.0 - y
+}
+
+/// What this PC shows right now, in one line; "" when nothing.
+fn showing_text(s: &Value) -> String {
+    let list: Vec<&Value> = s["peers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| !sv(&p["video"], "out").is_empty())
+        .collect();
+    match list.as_slice() {
+        [] => String::new(),
+        [p] => {
+            let start = if sv(&p["video"], "out") == "opening" {
+                "Starting to show"
+            } else {
+                "Showing"
+            };
+            format!(
+                "{start} {} to {}",
+                thing_words(sv(&p["video"], "what"), true),
+                pc_name(&p["name"])
+            )
+        }
+        more => format!("Showing video to {} PCs", more.len()),
+    }
+}
+
 fn s_of<'v>(v: &'v Value, k: &str) -> &'v str {
     sv(v, k)
 }
@@ -1062,7 +1425,7 @@ fn pcs_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
         + page_head(
             c,
             "Your PCs",
-            "Send sound between your PCs. You pair each PC once with a code.",
+            "Send sound and video between your PCs. You pair each PC once with a code.",
             x,
             y0,
             w,
@@ -1156,7 +1519,7 @@ fn pcs_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
     let note = if lock {
         "Only the PCs you paired with can hear the sound. Pairing and keys are always locked."
     } else {
-        "Sound to a PC at home goes unlocked once that PC turns this off too. Pairing and keys are still locked, and sound over the internet is always locked. Turn this back on when you're done."
+        "Sound to a PC at home goes unlocked once that PC turns this off too. Pairing and keys are still locked, and sound over the internet is always locked, and so is all video. Turn this back on when you're done."
     };
     y += c.note(
         note,
@@ -1518,6 +1881,17 @@ struct App {
     quiet: bool,
     name_edited: [bool; 2],
     ticks: u64,
+    /// What's being picked to show.
+    setup: Setup,
+    /// The windows of the PCs being watched, each with its number.
+    watching: HashMap<String, (usize, VideoWindow)>,
+    numbers: usize,
+    /// The tray icon with a red dot, for while video is shown.
+    icon_showing: H,
+    /// What was shown at the last look ("" for nothing).
+    showing: String,
+    /// What was last said about each PC's video: offered, shown.
+    said: HashMap<String, (String, String)>,
 }
 
 impl App {
@@ -1623,7 +1997,7 @@ impl App {
                 self.set_text(Field::Theirs, "");
             }
             Page::Settings => self.show_report = false,
-            Page::Pcs => {}
+            Page::Pcs => self.setup = Setup::default(),
         }
         self.confirm = None;
         self.pinned = None;
@@ -1717,6 +2091,7 @@ impl App {
         copy_wide(&mut d.tip, "Lantern Link");
         // SAFETY: our own icon data.
         self.tray_on = unsafe { Shell_NotifyIconW(NIM_ADD, &d) } != 0;
+        self.tray_sign();
     }
 
     fn tray_remove(&mut self) {
@@ -1771,6 +2146,9 @@ impl App {
         let got = unsafe {
             let m = CreatePopupMenu();
             AppendMenuW(m, MF_STRING, 1, wide("Open Lantern Link").as_ptr());
+            if !self.showing.is_empty() {
+                AppendMenuW(m, MF_STRING, 3, wide("Stop showing video").as_ptr());
+            }
             AppendMenuW(m, MF_SEPARATOR, 0, null());
             AppendMenuW(m, MF_STRING, 2, wide("Quit Lantern Link").as_ptr());
             let mut pt = POINT { x: 0, y: 0 };
@@ -1791,6 +2169,7 @@ impl App {
         };
         match got {
             1 => self.show_window(),
+            3 => self.stop_showing(),
             // SAFETY: our own window; closing it for real ends Lantern Link.
             2 => unsafe {
                 DestroyWindow(self.hwnd);
@@ -2044,9 +2423,162 @@ impl App {
                 self.report_at = Instant::now();
             }
             Act::Focus(f) => self.focus(f),
+            Act::ShowKind(id, kind) => {
+                self.call("videoStop", json!([id]));
+                self.setup = Setup {
+                    pc: id,
+                    kind,
+                    ..Setup::default()
+                };
+                self.look_for_things();
+            }
+            Act::ShowThing(id) => {
+                let (list, picked) = (self.setup.list(), self.setup.picked());
+                let items: Vec<(String, bool, bool)> = list
+                    .iter()
+                    .map(|t| (t.1.replace('&', "&&"), Some(t) == picked.as_ref(), true))
+                    .collect();
+                if self.setup.pc == id
+                    && let Some(i) = self.menu(r, &items)
+                {
+                    self.setup.thing = list[i].0.clone();
+                }
+            }
+            Act::ShowStart(id) => {
+                if let Some((thing, _)) = self.setup.picked()
+                    && self.setup.pc == id
+                {
+                    let why = self.call("videoStart", json!([id, self.setup.kind, thing]));
+                    let why = why.as_str().unwrap_or("That didn't work. Try again.");
+                    if why.is_empty() {
+                        self.setup = Setup::default();
+                    } else {
+                        self.setup.problem = why.into();
+                    }
+                }
+            }
+            Act::ShowStop(id) => {
+                self.call("videoStop", json!([id]));
+            }
+            Act::ShowStopAll => self.stop_showing(),
+            Act::ShowQuality(id, rows, rate, sharp) => {
+                self.call("videoQuality", json!([id, rows, rate, sharp]));
+            }
+            Act::Watch(id, on) => {
+                self.call("videoWatch", json!([id, on]));
+            }
         }
         self.refresh();
+        self.follow_video();
         self.invalidate();
+    }
+
+    /// Read again what can be shown, while something is being picked.
+    fn look_for_things(&mut self) {
+        if !self.setup.kind.is_empty() {
+            self.setup.things = self.call("videoThings", json!([]));
+        }
+    }
+
+    fn stop_showing(&mut self) {
+        for p in self.snap["peers"].as_array().into_iter().flatten() {
+            self.call("videoStop", json!([sv(p, "id")]));
+        }
+    }
+
+    /// A short message by the tray icon, only while the window isn't in
+    /// front.
+    fn tell(&self, title: &str, text: &str) {
+        // SAFETY: plain questions, and our own icon.
+        unsafe {
+            if !self.tray_on || GetForegroundWindow() == self.hwnd {
+                return;
+            }
+            let mut d = self.tray_data();
+            d.flags = NIF_INFO;
+            d.info_flags = NIIF_INFO;
+            copy_wide(&mut d.info_title, title);
+            copy_wide(&mut d.info, text);
+            Shell_NotifyIconW(NIM_MODIFY, &d);
+        }
+    }
+
+    /// Keep the video windows, the tray icon and the messages in step with
+    /// what's shown and watched.
+    fn follow_video(&mut self) {
+        let peers = self.snap["peers"].as_array().cloned().unwrap_or_default();
+        let mut said = HashMap::new();
+        for p in &peers {
+            let (id, vid) = (sv(p, "id").to_string(), &p["video"]);
+            let name = p["name"]
+                .as_str()
+                .filter(|n| !n.is_empty())
+                .unwrap_or("The other PC");
+            let (offered, out) = (sv(vid, "offered").to_string(), sv(vid, "out").to_string());
+            let was = self.said.get(&id).cloned().unwrap_or_default();
+            if b(vid, "watching") && !self.watching.contains_key(&id) {
+                self.numbers += 1;
+                let what = if offered.is_empty() {
+                    "screen"
+                } else {
+                    &offered
+                };
+                let w = VideoWindow::open(
+                    self.engine.watched(),
+                    id.clone(),
+                    format!("{name}: {what}"),
+                    self.hwnd as usize,
+                    WM_APP_UNWATCH,
+                    self.numbers,
+                );
+                self.watching.insert(id.clone(), (self.numbers, w));
+            }
+            if !offered.is_empty() && offered != was.0 && !b(vid, "watching") {
+                self.tell(
+                    &format!("{name} is showing {}", thing_words(&offered, false)),
+                    "Open Lantern Link and press Watch to see it.",
+                );
+            }
+            if out == "on" && was.1 != "on" {
+                self.tell(
+                    &format!("{name} is watching {}", thing_words(sv(vid, "what"), true)),
+                    "Press Stop showing in Lantern Link to end it.",
+                );
+            }
+            // While a PC is out of touch its offer is unknown, not gone.
+            let offered = if b(p, "online") { offered } else { was.0 };
+            said.insert(id, (offered, out));
+        }
+        self.said = said;
+        self.watching.retain(|id, _| {
+            peers
+                .iter()
+                .any(|p| sv(p, "id") == id && b(&p["video"], "watching"))
+        });
+        let showing = showing_text(&self.snap);
+        if showing != self.showing {
+            self.showing = showing;
+            self.tray_sign();
+        }
+    }
+
+    /// The tray icon and its text: a red dot while video is shown.
+    fn tray_sign(&self) {
+        if !self.tray_on {
+            return;
+        }
+        let mut d = self.tray_data();
+        d.flags = NIF_ICON | NIF_TIP;
+        let on = !self.showing.is_empty();
+        d.icon = if on { self.icon_showing } else { self.icon };
+        let tip = if on {
+            format!("Lantern Link: {}", self.showing)
+        } else {
+            "Lantern Link".into()
+        };
+        copy_wide(&mut d.tip, &tip);
+        // SAFETY: our own icon.
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) };
     }
 
     fn paint_now(&mut self) {
@@ -2078,7 +2610,13 @@ impl App {
                 c.gradient(RectF::new(0.0, 0.0, w, h), BG, BG2);
                 let first = b(&self.snap, "firstRun");
                 let left = if first { 0.0 } else { RAIL_W };
-                let clip = RectF::new(left, 0.0, w - left, h);
+                // Room for the red bar while video is shown.
+                let bar = if self.showing.is_empty() || first {
+                    0.0
+                } else {
+                    44.0
+                };
+                let clip = RectF::new(left, bar, w - left, h - bar);
                 let mut ctx = Ctx {
                     c: &c,
                     draw: true,
@@ -2095,6 +2633,7 @@ impl App {
                 let view = View {
                     s: &self.snap,
                     levels: &self.levels,
+                    setup: &self.setup,
                     confirm: self.confirm.as_deref(),
                     show_address: self.show_address,
                     show_report: self.show_report,
@@ -2105,7 +2644,7 @@ impl App {
                     tray_on: self.tray_on,
                 };
                 c.clip(Some(clip));
-                let top = -self.scroll;
+                let top = bar - self.scroll;
                 let content = if first {
                     welcome(&mut ctx, &view, self.logo.as_ref(), 0.0, top, w)
                 } else {
@@ -2118,9 +2657,29 @@ impl App {
                         Page::Away => away_page(&mut ctx, &view, x, y, cw),
                         Page::Settings => settings_page(&mut ctx, &view, x, y, cw),
                     };
-                    h + 28.0
+                    bar + h + 28.0
                 };
                 c.clip(None);
+                if bar > 0.0 {
+                    ctx.clip = RectF::new(0.0, 0.0, w, h);
+                    c.fill_rect(RectF::new(left, 0.0, w - left, bar), 0x29ff4f7b);
+                    c.fill_rect(RectF::new(left, bar - 1.0, w - left, 1.0), 0x80ff4f7b);
+                    c.dot(left + 29.0, bar / 2.0, 5.0, DANGER);
+                    let stop = "Stop showing";
+                    let bw = ctx.width(stop, 13.0, Weight::SemiBold) + 32.0;
+                    ctx.line(
+                        &self.showing,
+                        left + 46.0,
+                        0.0,
+                        w - left - 46.0 - bw - 30.0,
+                        bar,
+                        13.0,
+                        Weight::SemiBold,
+                        TEXT,
+                        Align::Left,
+                    );
+                    ctx.pill(stop, "", false, w - bw - 18.0, 7.0, 30.0, Act::ShowStopAll);
+                }
                 // A thin bar shows where the page is when it's taller than
                 // the window.
                 if content > h {
@@ -2212,13 +2771,13 @@ impl App {
             DeleteObject(bmp);
             DeleteDC(mem);
             self.hits = hits;
-            self.place_edits(&fields, h);
+            self.place_edits(&fields, h, if self.showing.is_empty() { 0.0 } else { 44.0 });
         }
     }
 
     /// Put Windows' text boxes where this frame drew their places, and
     /// hide the ones not on the page (or partly scrolled out of view).
-    fn place_edits(&mut self, fields: &[(Field, RectF)], h: f32) {
+    fn place_edits(&mut self, fields: &[(Field, RectF)], h: f32, top: f32) {
         let first = b(&self.snap, "firstRun");
         let left = if first { 0.0 } else { RAIL_W };
         for f in FIELDS {
@@ -2226,7 +2785,7 @@ impl App {
                 .iter()
                 .find(|(x, _)| *x == f)
                 .map(|(_, r)| *r)
-                .filter(|r| r.y >= 0.0 && r.bottom() <= h && r.x >= left);
+                .filter(|r| r.y >= top && r.bottom() <= h && r.x >= left);
             let at = want.map(|r| {
                 let k = self.k;
                 (
@@ -2329,6 +2888,10 @@ impl App {
         self.levels = self.engine.levels();
         if self.ticks.is_multiple_of(2) {
             self.refresh();
+            self.follow_video();
+            if self.ticks.is_multiple_of(20) {
+                self.look_for_things();
+            }
             let st = sv(&self.snap, "pairState").to_string();
             let tries = self.snap["triesLeft"].as_i64().unwrap_or(3);
             // Another PC asked to pair: show where to type its code, and
@@ -2604,6 +3167,18 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> is
                 }
                 0
             }
+            WM_APP_UNWATCH => {
+                let id = app
+                    .watching
+                    .iter()
+                    .find(|(_, (n, _))| *n == w)
+                    .map(|(id, _)| id.clone());
+                if let Some(id) = id {
+                    app.watching.remove(&id);
+                    app.act(Act::Watch(id, false), RectF::default());
+                }
+                0
+            }
             WM_APP_SHOW => {
                 app.show_window();
                 0
@@ -2699,6 +3274,11 @@ pub fn run() -> i32 {
         // small picture rather than shrunk.
         let small = LoadImageW(inst, 1, 1, GetSystemMetrics(49), GetSystemMetrics(50), 0);
         let tray_icon = if small.is_null() { icon } else { small };
+        let icon_showing = Picture::from_png(include_bytes!(
+            "../../../app/qml/LanternLink/images/lantern-link-showing-64.png"
+        ))
+        .map(|p| p.icon())
+        .unwrap_or(tray_icon);
         let wc = WNDCLASSEXW {
             size: std::mem::size_of::<WNDCLASSEXW>() as u32,
             style: 0,
@@ -2834,6 +3414,12 @@ pub fn run() -> i32 {
             quiet: false,
             name_edited: [false; 2],
             ticks: 0,
+            setup: Setup::default(),
+            watching: HashMap::new(),
+            numbers: 0,
+            icon_showing,
+            showing: String::new(),
+            said: HashMap::new(),
         });
         app.make_fonts();
         let name = sv(&app.snap, "name").to_string();
@@ -2930,6 +3516,7 @@ fn options() -> Options {
                     }
                 })
         }),
+        video: crate::video_win::system(),
         sound: SoundSystem::windows(),
         router: RouterLook::Home,
         router_port: LINK_PORT,

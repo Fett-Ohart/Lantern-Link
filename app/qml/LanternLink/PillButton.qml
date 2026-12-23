@@ -15,7 +15,7 @@ Rectangle {
     signal clicked()
     readonly property var t: Theme.c
     width: label.width + 32 + (icon ? 24 : 0); height: 36; radius: Math.min(t.radius, 18)
-    color: primary ? t.accent : (area.containsMouse ? t.panel2 : t.panel)
+    color: primary ? t.accent : (area.containsMouse ? Theme.tint(t.text, 0.16) : t.panel)
     border.color: activeFocus ? (primary ? t.text : t.accent) : (primary ? t.accent : t.border)
     border.width: activeFocus ? 2 : 1
     activeFocusOnTab: true

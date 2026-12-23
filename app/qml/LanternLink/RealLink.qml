@@ -150,6 +150,15 @@ QtObject {
     function remove(id) { return _call("remove", [id]) === true }
     function rename(newName) { var n = _call("rename", [String(newName)]); return typeof n === "string" ? n : name }
 
+    // ---- Video -------------------------------------------------------------
+    // The part of the app that draws the pictures (see VideoWindow.qml).
+    readonly property url videoSource: Qt.resolvedUrl("VideoPicture.qml")
+    function videoThings() { return _ask("videoThings", []) || null }
+    function videoStart(id, what, thing) { var v = _call("videoStart", [id, String(what), String(thing)]); return typeof v === "string" ? v : "That didn't work. Try again." }
+    function videoStop(id) { return _call("videoStop", [id]) === true }
+    function videoWatch(id, on) { return _call("videoWatch", [id, !!on]) === true }
+    function videoQuality(id, rows, rate, sharp) { return _call("videoQuality", [id, Number(rows), Number(rate), !!sharp]) === true }
+
     // ---- Meters ------------------------------------------------------------
     property int levelTick: 0
     property var _levels: ({})

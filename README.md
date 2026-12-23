@@ -4,7 +4,7 @@
 
 # Lantern Link
 
-Lantern Link sends live sound from one of your PCs to another, with very
+Lantern Link sends live sound, and video if you like, from one of your PCs to another, with very
 little delay: across your home network, or over the internet to a PC in
 another home. Pair two PCs once with a six-digit code and they remember
 each other. The sound between them is locked (encrypted) by
@@ -20,8 +20,9 @@ can use it to:
 - listen to one PC through the headphones plugged into another
 - send sound to a friend's or a second home's PC over the internet
 
-> **Early, not released yet.** There is no download yet, so for now you
-> build it yourself (see [The app](#the-app)). The app runs on the real Link
+> **Early, not released yet.** On Linux there is no download yet, so for
+> now you build it yourself (see [The app](#the-app)). For Windows there is
+> an [early test download](https://github.com/Fett-Ohart/Lantern-Link/releases/tag/link-windows-v0.1.0-early), not signed yet. The app runs on the real Link
 > code and works, but it still has [known issues](#known-issues), and help
 > is welcome (see [How to help](#how-to-help)). The shared Lantern Link code
 > (pairing, the lock and the sound link), its test app and the standalone
@@ -47,6 +48,11 @@ can use it to:
 - **At home or in another home:** at home there is nothing to set up. For a
   PC somewhere else, see
   [Linking with a PC in another home](#linking-with-a-pc-in-another-home).
+- **Video too:** show a screen, one window or a camera to a paired PC. Nothing
+  is sent until you press Start showing and someone there presses Watch, a red
+  bar shows the whole time it's on, and video is always locked (see
+  [docs/VIDEO.md](docs/VIDEO.md)). New, and not yet tried between two real
+  PCs.
 - **Locked by default:** the sound is encrypted between your PCs, and
   always over the internet.
 - **Stays out of the way:** it can start when you log in and wait in the
@@ -71,12 +77,13 @@ pictures are taken from the real window, with made-up PCs.
 | --- | --- |
 | <img src="assets/app/another-home-open.png" alt="A PC in another home: the router opened the way in, the address stays hidden until Show"> | <img src="assets/app/settings.png" alt="Settings: the four looks, this PC's name, window and tray options, and Report a problem"> |
 
-| First start | Windows version (planned) |
+| First start | Windows design (preview) |
 | --- | --- |
 | <img src="assets/app/welcome.png" alt="Welcome: name this PC and two plain choices"> | <img src="assets/app/your-pcs-windows.png" alt="A preview of the planned Windows version, where you would pick where each PC plays the sound. Today's app runs on Linux, where received sound comes in on its own sound device"> |
 
-The Windows picture is a preview of a planned version. Today's app runs on
-Linux only. There, sound from another PC comes in on its own sound device,
+The Windows picture is a preview of the planned design. The first
+[early Windows test version](https://github.com/Fett-Ohart/Lantern-Link/releases/tag/link-windows-v0.1.0-early) is out, and it may look different. On
+Linux, sound from another PC comes in on its own sound device,
 named after that PC, which apps like OBS can pick.
 
 The other looks:
@@ -85,7 +92,8 @@ The other looks:
 | --- | --- | --- |
 | <img src="assets/app/your-pcs-ember.png" alt="Your PCs in the Ember look"> | <img src="assets/app/your-pcs-daylight.png" alt="Your PCs in the Daylight look"> | <img src="assets/app/your-pcs-console.png" alt="Your PCs in the Console look"> |
 
-To build the app (needs Rust, Qt 6 and PipeWire's development files):
+To build the app (needs Rust, Qt 6 and PipeWire's development files, a C
+compiler, make, perl and nasm):
 
 ```
 cargo build --release -p lantern-link-app
@@ -162,9 +170,9 @@ been tested between two real homes yet.
   exactly, none were lost, and the average delay was about 43 ms, with 2
   short moments where the buffer ran dry. Music and test tones played
   smoothly.
-- **Windows:** the Windows receiver has only been tested under Wine so far,
-  where every block arrived exactly with the lock on. It still needs a test
-  on a real Windows PC.
+- **Windows:** the early Windows version has only been tested under Wine
+  so far, against a Linux PC: pairing, sound both ways and reconnecting all
+  worked. It still needs a test on a real Windows PC.
 - **Two-way sound:** sending both ways at once has passed tests between two
   copies on one PC, but not yet between two real PCs.
 - **Two homes:** linking over the internet is built in, but hasn't been
@@ -172,16 +180,15 @@ been tested between two real homes yet.
 - **Automated tests:** every build runs unit tests, shared checks for the
   network code, tests with hostile packets, a test where two separate
   copies pair and send sound both ways, and tests that click through the
-  whole window: 69 tests for the app, 101 for the shared core and 119 for the
+  whole window: 80 tests for the app, 106 for the shared core and 129 for the
   window.
 
 ## Plans
 
 - Fix the [known issues](#known-issues) below.
 - Try two-way sound between two real PCs, and linking two real homes.
-- A download, once it's ready.
-- A small Windows app that can send and receive (today there is only the
-  Windows test app).
+- A Linux download, once it's ready.
+- A signed Windows version, checked on a real Windows PC.
 
 ## Known issues
 
@@ -192,9 +199,10 @@ These are still open:
   between two copies of the app on one PC.
 - **Linking two different homes over the internet isn't tried yet** with
   real PCs.
-- **Windows:** there is only the small test app, which receives test sound
-  and has been tried under Wine only. The Windows version in the picture
-  above is planned.
+- **Windows:** the early test version isn't signed yet, so Windows warns
+  before it runs. It's been tried under Wine only, the Tab key doesn't move
+  between buttons yet, and "Everything you hear" and "One app" haven't been
+  tried on a real Windows PC.
 - **One at a time on the same PC:** Lantern Audio's built-in Link and this
   app use the same network port, so only one of them can link on a PC at
   once. On different PCs they find each other.
@@ -239,6 +247,8 @@ Lantern Link is free and open, and help of any size is welcome.
   and privacy-safe reports. Plain Rust with no outside libraries.
 - `crates/lantern-lock`: the lock: SPAKE2 for the code, Noise for keys and
   sealing, and the key file.
+- `crates/lantern-video`: packs and unpacks video, with `crates/libvpx`, our
+  copy of Google's VP9 library.
 - `crates/snow`, `crates/spake2`: the copied security libraries, with their
   licenses and `UPSTREAM.md` notes.
 - `crates/cxx`, `crates/cxx-qt`: the copied libraries that join the app's
@@ -282,6 +292,10 @@ repo with their own licenses kept, and listed in
 Open Font License), Solar icons by 480 Design (CC BY 4.0), and the CXX and
 CXX-Qt libraries (MIT or Apache-2.0).
 
-The pictures in `assets/` are our own drawings, made by
-`tools/make_pictures.py`. The text in them uses the Manrope font (SIL Open
-Font License 1.1).
+The pictures in `assets/` are our own. The icon, banner and social preview
+are drawn by `tools/make_pictures.py`, and the window pictures in
+`assets/app/` are taken from the real app by `tools/app_shots.py`. The text in
+them uses the Manrope font (SIL Open Font License 1.1).
+
+The desktop entry, app info and package scripts are in `packaging/`. See
+[packaging/README.md](packaging/README.md).

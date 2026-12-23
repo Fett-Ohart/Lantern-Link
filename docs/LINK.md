@@ -40,11 +40,12 @@ which receives test sounds (see `LINK-TEST.md`).
 | Two separate copies (`tests/link_two_copies.rs`) | Done: two processes pair (one wrong code first) and send one second of sound each way at real speed. |
 | Sound in and out (PipeWire, `src/link_audio.rs`) | Done and checked in a test PipeWire: a Lantern mix read in 5 ms blocks, and Link sound played out of its own device. |
 | Finding PCs on the network by themselves (`link_live.rs`) | Done: while "Link with my PCs at home" is on, a small hello goes out on the home network every 3 seconds (UDP port 47801). It holds this PC's Link name and its id; nothing else, and never past the home network. Off by default. |
+| A PC in another home (`link_live.rs`, `link_router.rs`) | Done: "Link with a PC in another home" on the Lantern Link page, off by default and not kept between starts. While it's on, internet addresses are read, the router is asked (UPnP) to let port 47801 in, and a PC can be reached by its typed internet address; that PC shows a code to type on the other side, or the other side reaches this one and this one types theirs. An unpaired PC on the internet isn't listed unless it's pairing. Turning it off closes the router again and leaves PCs paired over the internet alone (still saved). Same port and pairing as the Lantern Link app, checked against its core over two real internet addresses in a network of its own (`tests/internet_link_check.sh`). Over the internet the sound is always locked. |
 | This PC's Link name | "Lantern PC" unless the person picks another with Rename on the Lantern Link page (setting `link_pc_name`, up to 40 characters). The computer's own name (its hostname) is never sent, since it can hold a person's name (owner's rule, Dec 16 2026). |
 | Real home test (Dec 16 2026) | Done: Lantern Audio on a SteamOS desktop sent locked test sound over Wi-Fi to the Linux test app on a Linux Mint laptop for 4.6 minutes: 21312 of 21312 blocks exact, none lost, 43 ms delay on average (98 ms at worst), and it sounded smooth. The sound paused twice; see the buffer notes below. |
 
 The way in from the internet is only open while the test with a PC
-somewhere else is on.
+somewhere else, or "Link with a PC in another home", is on.
 
 After the first real home test (Dec 16 2026) the test screen was made
 clearer: the home address comes first, in big type, with its own Copy
@@ -160,7 +161,8 @@ themselves, on both screens, and nothing on the network can listen in.
    minutes and one use; pairing only works while both screens show it.
 6. **Home first; the internet only when asked.** Lantern Link answers on
    this PC, home network addresses and private networks. Only when the user
-   turns on Link with a PC somewhere else does it take internet addresses
+   turns on "Link with a PC in another home" (or the test with a PC
+   somewhere else) does it take internet addresses
    too, and ask the home router (UPnP) to let its one port through to this
    PC, closing it again when turned off. No outside service is used.
 7. **Unpairing** deletes the other PC's key at once and tells it, if it is

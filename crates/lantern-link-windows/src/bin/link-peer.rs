@@ -95,6 +95,7 @@ mod peer {
         let heard = Arc::new(Heard::default());
         let (h_out, key) = (heard.clone(), dir.join("link-key"));
         let e = Engine::start(Options {
+            video: lantern_link_windows::video::pretend(),
             bind: format!("0.0.0.0:{port}"),
             find_at: Vec::new(),
             dir: Some(dir.clone()),

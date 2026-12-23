@@ -195,6 +195,8 @@ pub struct SavedPc {
     /// "Spotify.exe"), when the source is "apps".
     pub app: String,
     pub paused: bool,
+    /// How video shown to it should look.
+    pub video: crate::video::Quality,
 }
 
 impl SavedPc {
@@ -211,6 +213,7 @@ impl SavedPc {
             output: String::new(),
             app: String::new(),
             paused: false,
+            video: crate::video::Quality::default(),
         }
     }
 
@@ -339,6 +342,13 @@ pub fn load_pcs(path: &Path) -> Vec<SavedPc> {
             Value::Null => false,
             v => v.as_bool().unwrap_or(true),
         };
+        let n = |k: &str| it["video"][k].as_u64().unwrap_or(0) as usize;
+        pc.video = crate::video::Quality {
+            rows: n("rows"),
+            fps: n("fps") as u32,
+            sharp: it["video"]["sharp"].as_bool().unwrap_or(false),
+        }
+        .sane();
         if !out.iter().any(|o| o.key == pc.key) {
             out.push(pc);
         }
@@ -352,7 +362,8 @@ pub fn pcs_json(pcs: &[SavedPc]) -> Value {
             .take(MAX_SAVED)
             .map(|p| {
                 json!({ "key": hex(&p.key), "name": p.name, "address": p.address, "away": p.away, "mode": p.mode.key(),
-                        "source": p.source, "mic": p.mic, "mix": p.mix, "output": p.output, "app": p.app, "paused": p.paused })
+                        "source": p.source, "mic": p.mic, "mix": p.mix, "output": p.output, "app": p.app, "paused": p.paused,
+                        "video": { "rows": p.video.rows, "fps": p.video.fps, "sharp": p.video.sharp } })
             })
             .collect(),
     )

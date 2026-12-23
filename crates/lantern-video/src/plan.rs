@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lantern Link contributors
+//! How big a picture and how many a second the connection and this PC can
+//! carry right now.
+
+/// The most the person asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Wish {
+    pub max: (usize, usize),
+    pub fps: u32,
+    /// Text and desktops: keep the size as long as possible and show fewer
+    /// pictures a second instead. Games and films: the other way round.
+    pub sharp: bool,
+}
+
+/// What to send now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Plan {
+    pub max: (usize, usize),
+    pub fps: u32,
+}
+
+/// The steps down from a wish, best first.
+fn steps(w: Wish) -> Vec<Plan> {
+    const HEIGHTS: [usize; 7] = [2160, 1440, 1080, 720, 540, 360, 240];
+    const RATES: [u32; 5] = [60, 30, 20, 10, 5];
+    let mut sizes = vec![w.max];
+    sizes.extend(
+        HEIGHTS
+            .iter()
+            .filter(|h| **h < w.max.1)
+            .map(|h| (w.max.0 * h / w.max.1.max(1), *h)),
+    );
+    let mut rates = vec![w.fps];
+    rates.extend(RATES.iter().filter(|r| **r < w.fps));
+    let floor = if w.sharp { 5 } else { 30 };
+    rates.retain(|r| *r >= floor || *r == w.fps);
+    let mut out = vec![Plan {
+        max: sizes[0],
+        fps: rates[0],
+    }];
+    let (mut s, mut r) = (0, 0);
+    while s + 1 < sizes.len() || r + 1 < rates.len() {
+        // Sharp: fewer pictures first. Smooth: smaller first, down to 720
+        // rows, then half the pictures, then smaller again.
+        let slower = r + 1 < rates.len()
+            && (s + 1 >= sizes.len()
+                || if w.sharp {
+                    rates[r + 1] >= 10 || s + 2 >= sizes.len()
+                } else {
+                    sizes[s].1 <= 720
+                });
+        if slower {
+            r += 1
+        } else {
+            s += 1
+        }
+        out.push(Plan {
+            max: sizes[s],
+            fps: rates[r],
+        });
+    }
+    out
+}
+
+/// Bits a second a picture that size needs to look good live in VP9.
+fn needs(p: Plan, sharp: bool) -> f64 {
+    let bits = if sharp { 0.045 } else { 0.055 };
+    (p.max.0 * p.max.1) as f64 * p.fps as f64 * bits
+}
+
+/// The top speed worth using for a wish, in bits a second.
+pub fn most_bps(w: Wish) -> u32 {
+    (needs(
+        Plan {
+            max: w.max,
+            fps: w.fps,
+        },
+        w.sharp,
+    ) * 3.5)
+        .clamp(3e6, 80e6) as u32
+}
+
+/// Picks the plan, and only changes it when it's clearly worth it: every
+/// change of size starts with a key frame.
+pub struct Planner {
+    wish: Wish,
+    steps: Vec<Plan>,
+    at: usize,
+    /// The highest step this PC keeps up with, and when to try better.
+    busy: usize,
+    busy_until: u64,
+    slow: u32,
+    good_since: u64,
+}
+
+impl Planner {
+    pub fn new(wish: Wish, bps: u32) -> Planner {
+        let steps = steps(wish);
+        let at = steps
+            .iter()
+            .position(|p| needs(*p, wish.sharp) <= bps as f64)
+            .unwrap_or(steps.len() - 1);
+        Planner {
+            wish,
+            steps,
+            at,
+            busy: 0,
+            busy_until: 0,
+            slow: 0,
+            good_since: 0,
+        }
+    }
+
+    pub fn plan(&self) -> Plan {
+        self.steps[self.at]
+    }
+
+    /// Down from what was asked for right now.
+    pub fn reduced(&self) -> bool {
+        self.at > 0
+    }
+
+    /// Look again, at `now` (µs), with the speed the connection carries and
+    /// how long the last picture took to make (µs, everything together).
+    /// True when the plan changed.
+    pub fn look(&mut self, now: u64, bps: u32, took_us: u64) -> bool {
+        // This PC can't keep up: a second of pictures that took too long.
+        let time = 1_000_000 / self.plan().fps.max(1) as u64;
+        if took_us > time * 9 / 10 {
+            self.slow += 1;
+        } else {
+            self.slow = self.slow.saturating_sub(2);
+        }
+        if self.slow > self.plan().fps && self.at + 1 < self.steps.len() {
+            self.slow = 0;
+            self.at += 1;
+            self.busy = self.at;
+            // Tried again after a while (a game may have closed).
+            self.busy_until = now + 60_000_000;
+            self.good_since = 0;
+            return true;
+        }
+        if now >= self.busy_until {
+            self.busy = 0;
+        }
+        let need = |i: usize| needs(self.steps[i], self.wish.sharp);
+        // Down when even a rough picture doesn't fit any more.
+        if self.at + 1 < self.steps.len() && (bps as f64) < need(self.at) * 0.55 {
+            while self.at + 1 < self.steps.len() && (bps as f64) < need(self.at) * 0.8 {
+                self.at += 1;
+            }
+            self.good_since = 0;
+            return true;
+        }
+        // Up again once there has been room for three seconds.
+        if self.at > self.busy && bps as f64 > need(self.at - 1) * 1.1 {
+            if self.good_since == 0 {
+                self.good_since = now.max(1);
+            } else if now - self.good_since > 3_000_000 {
+                self.at -= 1;
+                self.good_since = 0;
+                return true;
+            }
+        } else {
+            self.good_since = 0;
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HD: Wish = Wish {
+        max: (1920, 1080),
+        fps: 60,
+        sharp: false,
+    };
+
+    #[test]
+    fn steps_go_down_to_something_tiny() {
+        for w in [
+            HD,
+            Wish { sharp: true, ..HD },
+            Wish {
+                max: (3840, 2160),
+                fps: 30,
+                sharp: false,
+            },
+            Wish {
+                max: (640, 200),
+                fps: 5,
+                sharp: false,
+            },
+        ] {
+            let s = steps(w);
+            assert_eq!(
+                s[0],
+                Plan {
+                    max: w.max,
+                    fps: w.fps
+                }
+            );
+            for p in s.windows(2) {
+                assert!(needs(p[1], w.sharp) < needs(p[0], w.sharp), "{w:?} {p:?}");
+            }
+            assert!(
+                needs(*s.last().unwrap(), w.sharp) < 300_000.0 || w.max.1 <= 240,
+                "{w:?} {:?}",
+                s.last()
+            );
+        }
+        assert_eq!(steps(HD)[1].max.1, 720, "games get smaller first");
+        assert_eq!(
+            steps(Wish { sharp: true, ..HD })[1],
+            Plan {
+                max: (1920, 1080),
+                fps: 30
+            },
+            "text gets slower first"
+        );
+    }
+
+    #[test]
+    fn it_follows_the_connection_without_flapping() {
+        let mut p = Planner::new(HD, 12_000_000);
+        assert_eq!(p.plan().max.1, 1080);
+        let mut changes = 0;
+        let mut now = 0;
+        // Wobbling around the edge isn't a reason to change.
+        for i in 0..3000u64 {
+            now += 16_000;
+            changes += p.look(now, if i % 100 < 50 { 5_000_000 } else { 7_000_000 }, 5000) as u32;
+        }
+        assert!(changes <= 1, "{changes}");
+        for _ in 0..500 {
+            now += 16_000;
+            p.look(now, 900_000, 5000);
+        }
+        let low = p.plan();
+        assert!(low.max.1 <= 540, "{low:?}");
+        for _ in 0..3000 {
+            now += 16_000;
+            p.look(now, 20_000_000, 5000);
+        }
+        assert_eq!(p.plan().max.1, 1080);
+        assert_eq!(p.plan().fps, 60);
+    }
+
+    #[test]
+    fn a_pc_that_cant_keep_up_gets_less_to_do() {
+        let mut p = Planner::new(HD, 20_000_000);
+        let mut now = 0;
+        for _ in 0..200 {
+            now += 25_000;
+            // 1080 rows take too long here; 720 don't.
+            let took = if p.plan().max.1 >= 1080 {
+                25_000
+            } else {
+                9_000
+            };
+            p.look(now, 20_000_000, took);
+        }
+        assert_eq!(p.plan().max.1, 720);
+        // It stays there for a while, though the connection has room.
+        for _ in 0..1000 {
+            now += 16_000;
+            p.look(now, 20_000_000, 9_000);
+        }
+        assert_eq!(p.plan().max.1, 720);
+    }
+}

@@ -1,0 +1,865 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lantern Link contributors
+//! Screens, windows and cameras on Windows, with no driver.
+//!
+//! - Screens and windows are read with Windows.Graphics.Capture (Windows 10
+//!   version 1903 and newer, cpp/video.cpp), which also sees games and
+//!   windows drawn by the graphics card. Windows may draw a yellow line
+//!   around what's shown, which is welcome: it says so.
+//! - Where that isn't there, the older way (GDI) reads them, more slowly.
+//! - Cameras come through Media Foundation.
+
+use crate::video::{Thing, Things, VideoSystem};
+use lantern_link::link_api::clean_name;
+use lantern_link::video::What;
+use lantern_video::live::{Eye, Look, OpenEye, Taken, Trouble};
+use lantern_video::pixels::Format;
+use std::ffi::c_void;
+use std::ptr::{null, null_mut};
+use std::sync::Once;
+use std::time::{Duration, Instant};
+
+type H = *mut c_void;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub(crate) struct Rect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+#[repr(C)]
+pub(crate) struct MonitorInfo {
+    pub size: u32,
+    pub monitor: Rect,
+    pub work: Rect,
+    flags: u32,
+    device: [u16; 32],
+}
+
+#[repr(C)]
+struct BitmapInfo {
+    size: u32,
+    w: i32,
+    h: i32,
+    planes: u16,
+    bits: u16,
+    compression: u32,
+    rest: [u32; 6],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+#[repr(C)]
+struct CursorInfo {
+    size: u32,
+    flags: u32,
+    cursor: H,
+    at: Point,
+}
+
+#[repr(C)]
+struct IconInfo {
+    icon: i32,
+    x: u32,
+    y: u32,
+    mask: H,
+    color: H,
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn EnumDisplayMonitors(
+        dc: H,
+        clip: *const Rect,
+        f: unsafe extern "system" fn(H, H, *mut Rect, isize) -> i32,
+        l: isize,
+    ) -> i32;
+    fn GetMonitorInfoW(m: H, i: *mut MonitorInfo) -> i32;
+    fn EnumWindows(f: unsafe extern "system" fn(H, isize) -> i32, l: isize) -> i32;
+    fn IsWindowVisible(h: H) -> i32;
+    fn IsWindow(h: H) -> i32;
+    fn IsIconic(h: H) -> i32;
+    fn GetWindow(h: H, cmd: u32) -> H;
+    fn GetWindowLongPtrW(h: H, i: i32) -> isize;
+    fn GetWindowTextW(h: H, s: *mut u16, n: i32) -> i32;
+    fn GetWindowThreadProcessId(h: H, pid: *mut u32) -> u32;
+    fn GetWindowRect(h: H, r: *mut Rect) -> i32;
+    fn GetDC(h: H) -> H;
+    fn GetWindowDC(h: H) -> H;
+    fn ReleaseDC(h: H, dc: H) -> i32;
+    fn PrintWindow(h: H, dc: H, flags: u32) -> i32;
+    fn GetCursorInfo(i: *mut CursorInfo) -> i32;
+    fn GetIconInfo(c: H, i: *mut IconInfo) -> i32;
+    fn DrawIconEx(
+        dc: H,
+        x: i32,
+        y: i32,
+        icon: H,
+        w: i32,
+        h: i32,
+        step: u32,
+        brush: H,
+        flags: u32,
+    ) -> i32;
+}
+
+#[link(name = "gdi32")]
+unsafe extern "system" {
+    fn CreateCompatibleDC(dc: H) -> H;
+    fn CreateDIBSection(
+        dc: H,
+        i: *const BitmapInfo,
+        usage: u32,
+        bits: *mut *mut c_void,
+        sec: H,
+        off: u32,
+    ) -> H;
+    fn SelectObject(dc: H, o: H) -> H;
+    fn DeleteObject(o: H) -> i32;
+    fn DeleteDC(dc: H) -> i32;
+    fn BitBlt(d: H, x: i32, y: i32, w: i32, h: i32, s: H, sx: i32, sy: i32, rop: u32) -> i32;
+    fn GdiFlush() -> i32;
+}
+
+#[link(name = "dwmapi")]
+unsafe extern "system" {
+    fn DwmGetWindowAttribute(h: H, a: u32, v: *mut c_void, n: u32) -> i32;
+}
+
+unsafe extern "C" {
+    fn ll_win_setup();
+    fn ll_win_thread_start();
+    fn ll_wgc_new(window: H, monitor: H) -> H;
+    fn ll_wgc_take(h: H, out: *mut u8, room: usize, w: *mut u32, hh: *mut u32) -> i32;
+    fn ll_wgc_free(h: H);
+    fn ll_cam_list(each: extern "C" fn(H, *const u16, *const u16), ctx: H) -> i32;
+    fn ll_cam_open(id: *const u16, why: *mut i32) -> H;
+    fn ll_cam_take(h: H, out: *mut u8, room: usize, w: *mut u32, hh: *mut u32) -> i32;
+    fn ll_cam_free(h: H);
+}
+
+/// Ready this thread for the COM parts in cpp/video.cpp.
+pub(crate) fn ready() {
+    static ONCE: Once = Once::new();
+    // SAFETY: once, before anything else there; then per thread, as often
+    // as wanted.
+    unsafe {
+        ONCE.call_once(|| ll_win_setup());
+        ll_win_thread_start();
+    }
+}
+
+fn text(w: &[u16]) -> String {
+    let n = w.iter().position(|c| *c == 0).unwrap_or(w.len());
+    String::from_utf16_lossy(&w[..n])
+}
+
+/// The screens now: handle, details.
+fn monitors() -> Vec<(usize, MonitorInfo)> {
+    unsafe extern "system" fn each(m: H, _: H, _: *mut Rect, l: isize) -> i32 {
+        // SAFETY: `l` is the list below, alive for the whole call.
+        unsafe {
+            let mut i: MonitorInfo = std::mem::zeroed();
+            i.size = std::mem::size_of::<MonitorInfo>() as u32;
+            if GetMonitorInfoW(m, &mut i) != 0 {
+                (*(l as *mut Vec<(usize, MonitorInfo)>)).push((m as usize, i));
+            }
+        }
+        1
+    }
+    let mut v: Vec<(usize, MonitorInfo)> = Vec::new();
+    // SAFETY: the list outlives the call.
+    unsafe { EnumDisplayMonitors(null_mut(), null(), each, &mut v as *mut _ as isize) };
+    v
+}
+
+fn screens() -> Vec<Thing> {
+    let all = monitors();
+    let one = all.len() == 1;
+    all.iter()
+        .enumerate()
+        .map(|(n, (_, i))| {
+            let (w, h) = (
+                i.monitor.right - i.monitor.left,
+                i.monitor.bottom - i.monitor.top,
+            );
+            let name = match (one, i.flags & 1 != 0) {
+                (true, _) => "Your screen".to_string(),
+                (_, true) => format!("Screen {} (main)", n + 1),
+                _ => format!("Screen {}", n + 1),
+            };
+            Thing {
+                id: format!("m:{}", text(&i.device)),
+                label: format!("{name}, {w} x {h}"),
+            }
+        })
+        .collect()
+}
+
+fn pid_of(h: H) -> u32 {
+    let mut pid = 0;
+    // SAFETY: plain question; 0 for a window that's gone.
+    unsafe { GetWindowThreadProcessId(h, &mut pid) };
+    pid
+}
+
+/// The windows a person would call open: on this desktop, with a title, not
+/// a small tool window, not Lantern Link's own.
+fn windows() -> Vec<Thing> {
+    unsafe extern "system" fn each(h: H, l: isize) -> i32 {
+        // SAFETY: plain questions about a window; `l` is the list below.
+        unsafe {
+            const OWNER: u32 = 4;
+            const EXSTYLE: i32 = -20;
+            const TOOL: isize = 0x80;
+            const APP: isize = 0x40000;
+            const CLOAKED: u32 = 14;
+            let ex = GetWindowLongPtrW(h, EXSTYLE);
+            let mut cloaked = 0u32;
+            DwmGetWindowAttribute(h, CLOAKED, (&mut cloaked as *mut u32).cast(), 4);
+            let pid = pid_of(h);
+            if IsWindowVisible(h) == 0
+                || cloaked != 0
+                || (ex & APP == 0 && (ex & TOOL != 0 || !GetWindow(h, OWNER).is_null()))
+                || pid == std::process::id()
+            {
+                return 1;
+            }
+            let mut t = [0u16; 256];
+            GetWindowTextW(h, t.as_mut_ptr(), 256);
+            let label = clean_name(&text(&t));
+            // Windows' own desktop.
+            if label.is_empty() || label == "Program Manager" {
+                return 1;
+            }
+            (*(l as *mut Vec<Thing>)).push(Thing {
+                id: format!("w:{:x}:{pid:x}", h as usize),
+                label,
+            });
+        }
+        1
+    }
+    let mut v: Vec<Thing> = Vec::new();
+    // SAFETY: the list outlives the call.
+    unsafe { EnumWindows(each, &mut v as *mut _ as isize) };
+    v
+}
+
+/// A text of Windows' own, ended by a zero.
+///
+/// # Safety
+/// `p` is null or such a text.
+unsafe fn from_wide(p: *const u16) -> Vec<u16> {
+    if p.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: the caller's promise.
+    unsafe {
+        let n = (0..).take_while(|i| *p.add(*i) != 0).count();
+        std::slice::from_raw_parts(p, n).to_vec()
+    }
+}
+
+fn cameras() -> Vec<Thing> {
+    extern "C" fn each(ctx: H, id: *const u16, name: *const u16) {
+        // SAFETY: the list below, and two texts from Windows.
+        let (v, id, name) = unsafe {
+            (
+                &mut *(ctx as *mut Vec<Thing>),
+                from_wide(id),
+                from_wide(name),
+            )
+        };
+        let label = clean_name(&String::from_utf16_lossy(&name));
+        v.push(Thing {
+            id: format!("c:{}", String::from_utf16_lossy(&id)),
+            label: if label.is_empty() {
+                "Camera".into()
+            } else {
+                label
+            },
+        });
+    }
+    ready();
+    let mut v: Vec<Thing> = Vec::new();
+    // SAFETY: the list outlives the call.
+    unsafe { ll_cam_list(each, &mut v as *mut _ as H) };
+    v
+}
+
+/// What's being read.
+#[derive(Clone)]
+enum Target {
+    /// A screen, by Windows' name for it.
+    Screen(String),
+    Window {
+        h: usize,
+        pid: u32,
+    },
+}
+
+impl Target {
+    fn from_id(id: &str) -> Option<Target> {
+        if let Some(name) = id.strip_prefix("m:") {
+            return Some(Target::Screen(name.into()));
+        }
+        let (h, pid) = id.strip_prefix("w:")?.split_once(':')?;
+        Some(Target::Window {
+            h: usize::from_str_radix(h, 16).ok()?,
+            pid: u32::from_str_radix(pid, 16).ok()?,
+        })
+    }
+
+    /// Where it is on the desktop now, or `None` when it has gone. Windows
+    /// can give a closed window's number to a new one, so the program it
+    /// belongs to is checked every time.
+    fn place(&self) -> Option<Rect> {
+        match self {
+            Target::Screen(name) => monitors()
+                .into_iter()
+                .find(|(_, i)| text(&i.device) == *name)
+                .map(|(_, i)| i.monitor),
+            Target::Window { h, pid } => {
+                let mut r = Rect::default();
+                // SAFETY: plain questions; a closed window answers no.
+                let ok = unsafe {
+                    IsWindow(*h as H) != 0
+                        && pid_of(*h as H) == *pid
+                        && GetWindowRect(*h as H, &mut r) != 0
+                };
+                ok.then_some(r)
+            }
+        }
+    }
+}
+
+/// Is `t` still there? Asked a few times a second, not for every picture.
+struct Watch {
+    t: Target,
+    at: Instant,
+}
+
+impl Watch {
+    fn gone(&mut self) -> bool {
+        if self.at.elapsed() < Duration::from_millis(250) {
+            return false;
+        }
+        self.at = Instant::now();
+        self.t.place().is_none()
+    }
+}
+
+/// Windows.Graphics.Capture.
+struct Modern {
+    h: H,
+    watch: Watch,
+}
+
+// SAFETY: made, used and freed on the video's own thread; the box is only
+// handed from its opener to its loop there.
+unsafe impl Send for Modern {}
+
+impl Drop for Modern {
+    fn drop(&mut self) {
+        // SAFETY: a live handle, freed once.
+        unsafe { ll_wgc_free(self.h) }
+    }
+}
+
+impl Modern {
+    fn open(t: &Target) -> Option<Modern> {
+        let (window, monitor) = match t {
+            Target::Window { h, .. } => (*h as H, null_mut()),
+            Target::Screen(name) => (
+                null_mut(),
+                monitors()
+                    .into_iter()
+                    .find(|(_, i)| text(&i.device) == *name)?
+                    .0 as H,
+            ),
+        };
+        // SAFETY: a window or a screen of Windows' own; a bad one is refused.
+        let h = unsafe { ll_wgc_new(window, monitor) };
+        (!h.is_null()).then(|| Modern {
+            h,
+            watch: Watch {
+                t: t.clone(),
+                at: Instant::now(),
+            },
+        })
+    }
+}
+
+/// Take a picture with one of the `ll_*_take` functions, giving it the room
+/// it asks for.
+fn take(out: &mut Taken, f: &dyn Fn(*mut u8, usize, &mut u32, &mut u32) -> i32) -> i32 {
+    let (mut w, mut h) = (0, 0);
+    let mut got = f(out.data.as_mut_ptr(), out.data.len(), &mut w, &mut h);
+    if got == 2 {
+        out.data.resize(w as usize * h as usize * 4, 0);
+        got = f(out.data.as_mut_ptr(), out.data.len(), &mut w, &mut h);
+    }
+    if got == 1 {
+        out.data.truncate(w as usize * h as usize * 4);
+        (out.w, out.h, out.stride) = (w as usize, h as usize, w as usize * 4);
+        (out.format, out.at_us) = (Some(Format::Bgrx), 0);
+    }
+    got
+}
+
+impl Eye for Modern {
+    fn look(&mut self, out: &mut Taken, wait: Duration) -> Look {
+        let until = Instant::now() + wait;
+        loop {
+            // SAFETY: a live handle, and room for what's asked.
+            match take(out, &|p, n, w, h| unsafe {
+                ll_wgc_take(self.h, p, n, w, h)
+            }) {
+                1 => return Look::New,
+                -1 => return Look::Gone,
+                _ => {}
+            }
+            if self.watch.gone() {
+                return Look::Gone;
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Look::Same;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(2)));
+        }
+    }
+}
+
+/// The older way, for every Windows: ask for a copy each time.
+struct Older {
+    t: Target,
+    dc: H,
+    bitmap: H,
+    before: H,
+    bits: *mut u8,
+    size: (i32, i32),
+}
+
+// SAFETY: as Modern's; GDI's own pictures may be used from any one thread.
+unsafe impl Send for Older {}
+
+impl Drop for Older {
+    fn drop(&mut self) {
+        self.clear();
+        // SAFETY: our own memory picture.
+        unsafe { DeleteDC(self.dc) };
+    }
+}
+
+impl Older {
+    fn open(t: Target) -> Option<Older> {
+        // SAFETY: a memory picture of our own, freed in Drop.
+        let dc = unsafe { CreateCompatibleDC(null_mut()) };
+        (!dc.is_null()).then(|| Older {
+            t,
+            dc,
+            bitmap: null_mut(),
+            before: null_mut(),
+            bits: null_mut(),
+            size: (0, 0),
+        })
+    }
+
+    fn clear(&mut self) {
+        if !self.bitmap.is_null() {
+            // SAFETY: our own bitmap, taken out of our own picture first.
+            unsafe {
+                SelectObject(self.dc, self.before);
+                DeleteObject(self.bitmap);
+            }
+            self.bitmap = null_mut();
+        }
+    }
+
+    /// Room for a picture of this size.
+    fn room(&mut self, w: i32, h: i32) -> bool {
+        if !self.bitmap.is_null() && self.size == (w, h) {
+            return true;
+        }
+        self.clear();
+        // SAFETY: a plain struct; all zeros is its empty value.
+        let mut i: BitmapInfo = unsafe { std::mem::zeroed() };
+        // Below zero: the top row comes first.
+        (i.size, i.w, i.h, i.planes, i.bits) = (40, w, -h, 1, 32);
+        let mut bits = null_mut();
+        // SAFETY: a bitmap of our own; Windows gives its memory in `bits`.
+        unsafe {
+            self.bitmap = CreateDIBSection(self.dc, &i, 0, &mut bits, null_mut(), 0);
+            if self.bitmap.is_null() || bits.is_null() {
+                self.bitmap = null_mut();
+                return false;
+            }
+            self.before = SelectObject(self.dc, self.bitmap);
+        }
+        (self.bits, self.size) = (bits.cast(), (w, h));
+        true
+    }
+
+    /// Draw the mouse pointer in, as it looks on the screen.
+    fn pointer(&self, r: Rect) {
+        // SAFETY: plain questions; the two bitmaps handed to us are freed.
+        unsafe {
+            let mut c: CursorInfo = std::mem::zeroed();
+            c.size = std::mem::size_of::<CursorInfo>() as u32;
+            if GetCursorInfo(&mut c) == 0 || c.flags & 1 == 0 || c.cursor.is_null() {
+                return;
+            }
+            if c.at.x < r.left || c.at.x >= r.right || c.at.y < r.top || c.at.y >= r.bottom {
+                return;
+            }
+            let mut i: IconInfo = std::mem::zeroed();
+            if GetIconInfo(c.cursor, &mut i) == 0 {
+                return;
+            }
+            DrawIconEx(
+                self.dc,
+                c.at.x - r.left - i.x as i32,
+                c.at.y - r.top - i.y as i32,
+                c.cursor,
+                0,
+                0,
+                0,
+                null_mut(),
+                3,
+            );
+            DeleteObject(i.mask);
+            DeleteObject(i.color);
+        }
+    }
+}
+
+impl Eye for Older {
+    fn look(&mut self, out: &mut Taken, wait: Duration) -> Look {
+        std::thread::sleep(wait);
+        let Some(r) = self.t.place() else {
+            return Look::Gone;
+        };
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        if let Target::Window { h, .. } = &self.t {
+            // A minimized window has no picture: the last one stays.
+            // SAFETY: plain question.
+            if unsafe { IsIconic(*h as H) } != 0 {
+                return Look::Same;
+            }
+        }
+        if w <= 0 || h <= 0 || w > 16384 || h > 16384 || !self.room(w, h) {
+            return Look::Same;
+        }
+        // SAFETY: our own picture, big enough; every DC is given back.
+        let ok = unsafe {
+            match &self.t {
+                Target::Screen(_) => {
+                    let s = GetDC(null_mut());
+                    // With layered windows (menus, see-through ones) too.
+                    let ok = BitBlt(self.dc, 0, 0, w, h, s, r.left, r.top, 0x40CC_0020);
+                    ReleaseDC(null_mut(), s);
+                    ok != 0
+                }
+                Target::Window { h: win, .. } => {
+                    let win = *win as H;
+                    // 2: also what the graphics card draws.
+                    let mut ok = PrintWindow(win, self.dc, 2) != 0;
+                    if !ok {
+                        let s = GetWindowDC(win);
+                        ok = BitBlt(self.dc, 0, 0, w, h, s, 0, 0, 0x00CC_0020) != 0;
+                        ReleaseDC(win, s);
+                    }
+                    ok
+                }
+            }
+        };
+        if !ok {
+            return Look::Same;
+        }
+        self.pointer(r);
+        let size = w as usize * h as usize * 4;
+        // SAFETY: GDI is done writing after GdiFlush; the bitmap holds
+        // `size` bytes.
+        let now = unsafe {
+            GdiFlush();
+            std::slice::from_raw_parts(self.bits, size)
+        };
+        let shape = (w as usize, h as usize, w as usize * 4);
+        if (out.w, out.h, out.stride) == shape && out.data == now {
+            return Look::Same;
+        }
+        out.data.clear();
+        out.data.extend_from_slice(now);
+        (out.w, out.h, out.stride) = shape;
+        (out.format, out.at_us) = (Some(Format::Bgrx), 0);
+        Look::New
+    }
+}
+
+struct Camera(H);
+
+// SAFETY: as Modern's.
+unsafe impl Send for Camera {}
+
+impl Drop for Camera {
+    fn drop(&mut self) {
+        // SAFETY: a live handle, freed once.
+        unsafe { ll_cam_free(self.0) }
+    }
+}
+
+impl Eye for Camera {
+    fn look(&mut self, out: &mut Taken, _: Duration) -> Look {
+        // SAFETY: a live handle, and room for what's asked.
+        match take(out, &|p, n, w, h| unsafe {
+            ll_cam_take(self.0, p, n, w, h)
+        }) {
+            1 => Look::New,
+            -1 => Look::Gone,
+            _ => Look::Same,
+        }
+    }
+}
+
+fn open_camera(id: &str) -> Result<Box<dyn Eye>, Trouble> {
+    let id: Vec<u16> = id
+        .strip_prefix("c:")
+        .unwrap_or("")
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let mut why = 0;
+    // SAFETY: a text ended by a zero.
+    let h = unsafe { ll_cam_open(id.as_ptr(), &mut why) };
+    if !h.is_null() {
+        return Ok(Box::new(Camera(h)));
+    }
+    Err(Trouble::Why(match why {
+        1 => "Windows doesn't let apps use the camera right now. Turn it on in Windows' Settings, Privacy, Camera (also for desktop apps), then try again.",
+        2 => "Another app is using that camera. Close it there, then try again.",
+        _ => "That camera didn't start. Unplug it, plug it back in and try again.",
+    }.into()))
+}
+
+fn open(what: What, id: &str) -> OpenEye {
+    let id = id.to_string();
+    Box::new(move |_| {
+        ready();
+        if what == What::Camera {
+            return open_camera(&id);
+        }
+        let gone = || Trouble::Why("That isn't there any more. Pick it again.".into());
+        let t = Target::from_id(&id).ok_or_else(gone)?;
+        t.place().ok_or_else(gone)?;
+        if let Some(m) = Modern::open(&t) {
+            return Ok(Box::new(m) as Box<dyn Eye>);
+        }
+        Older::open(t)
+            .map(|o| Box::new(o) as Box<dyn Eye>)
+            .ok_or_else(|| Trouble::Why("Windows didn't let Lantern Link read that.".into()))
+    })
+}
+
+/// The real one for this PC.
+pub fn system() -> VideoSystem {
+    if std::env::var_os("LANTERN_LINK_PRETEND_VIDEO").is_some() {
+        return crate::video::pretend();
+    }
+    VideoSystem {
+        list: Box::new(|| Things {
+            screens: screens(),
+            windows: windows(),
+            cameras: cameras(),
+            ..Things::default()
+        }),
+        open: Box::new(open),
+        // Windows lets only signed parts installed for the whole PC add a
+        // camera, so apps like OBS capture the video's own window instead.
+        open_out: None,
+    }
+}
+
+/// A name for Windows' text calls.
+pub(crate) fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::MSG as Msg;
+    use std::sync::atomic::AtomicBool;
+
+    type Proc = unsafe extern "system" fn(H, u32, usize, isize) -> isize;
+
+    #[repr(C)]
+    struct WndClass {
+        style: u32,
+        proc_: Proc,
+        extra: [i32; 2],
+        instance: H,
+        icon: H,
+        cursor: H,
+        brush: H,
+        menu: *const u16,
+        name: *const u16,
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn RegisterClassW(c: *const WndClass) -> u16;
+        fn CreateWindowExW(
+            ex: u32,
+            class: *const u16,
+            name: *const u16,
+            style: u32,
+            x: i32,
+            y: i32,
+            w: i32,
+            h: i32,
+            parent: H,
+            menu: H,
+            inst: H,
+            p: H,
+        ) -> H;
+        fn DefWindowProcW(h: H, m: u32, w: usize, l: isize) -> isize;
+        fn PeekMessageW(m: *mut Msg, h: H, a: u32, b: u32, remove: u32) -> i32;
+        fn DispatchMessageW(m: *const Msg) -> isize;
+        fn DestroyWindow(h: H) -> i32;
+        fn UpdateWindow(h: H) -> i32;
+    }
+    #[link(name = "gdi32")]
+    unsafe extern "system" {
+        fn CreateSolidBrush(c: u32) -> H;
+    }
+
+    fn turn() {
+        // SAFETY: this thread's own messages.
+        unsafe {
+            let mut m: Msg = std::mem::zeroed();
+            while PeekMessageW(&mut m, null_mut(), 0, 0, 1) != 0 {
+                DispatchMessageW(&m);
+            }
+        }
+    }
+
+    fn dot(t: &Taken, x: usize, y: usize) -> [u8; 3] {
+        t.data[y * t.stride + x * 4..][..3].try_into().unwrap()
+    }
+
+    /// Two plain windows of our own, the red one half under the green one:
+    /// the red one's picture is red all over, the screen's isn't.
+    #[test]
+    fn a_window_and_a_screen_are_read() {
+        // SAFETY: plain windows of our own on this thread.
+        let make = |name: &str, color: u32, at: (i32, i32)| unsafe {
+            let name = wide(name);
+            RegisterClassW(&WndClass {
+                style: 0,
+                proc_: DefWindowProcW,
+                extra: [0; 2],
+                instance: null_mut(),
+                icon: null_mut(),
+                cursor: null_mut(),
+                brush: CreateSolidBrush(color),
+                menu: null(),
+                name: name.as_ptr(),
+            });
+            let h = CreateWindowExW(
+                8,
+                name.as_ptr(),
+                name.as_ptr(),
+                0x9000_0000,
+                at.0,
+                at.1,
+                200,
+                150,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            );
+            assert!(!h.is_null());
+            UpdateWindow(h);
+            h
+        };
+        let red = make("lantern-red", 0x0000ff, (60, 60));
+        let green = make("lantern-green", 0x00ff00, (160, 60));
+        turn();
+        std::thread::sleep(Duration::from_millis(200));
+        turn();
+        let list = screens();
+        assert!(!list.is_empty() && list[0].id.starts_with("m:"));
+        assert!(
+            windows().iter().all(|w| !w.label.starts_with("lantern-")),
+            "Lantern Link's own windows aren't offered"
+        );
+        let no = AtomicBool::new(false);
+        ready();
+        // The older way, which works everywhere (Wine has no other).
+        let id = |h: H| format!("w:{:x}:{:x}", h as usize, std::process::id());
+        let mut eye = Older::open(Target::from_id(&id(red)).unwrap()).unwrap();
+        let mut t = Taken::default();
+        assert_eq!(eye.look(&mut t, Duration::ZERO), Look::New);
+        assert_eq!((t.w, t.h, t.stride), (200, 150, 800));
+        assert_eq!(
+            (dot(&t, 5, 5), dot(&t, 150, 75)),
+            ([0, 0, 255], [0, 0, 255])
+        );
+        assert_eq!(eye.look(&mut t, Duration::ZERO), Look::Same);
+        let mut eye = Older::open(Target::from_id(&list[0].id).unwrap()).unwrap();
+        let mut s = Taken::default();
+        assert_eq!(eye.look(&mut s, Duration::ZERO), Look::New);
+        assert_eq!(
+            (dot(&s, 70, 70), dot(&s, 200, 100)),
+            ([0, 0, 255], [0, 255, 0])
+        );
+        // Through the front door, whichever way this Windows can.
+        let mut eye = open(What::Window, &id(red))(&no).ok().unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        let mut t = Taken::default();
+        while eye.look(&mut t, Duration::from_millis(20)) != Look::New {
+            turn();
+            assert!(Instant::now() < until);
+        }
+        assert_eq!(dot(&t, 100, 75), [0, 0, 255]);
+        // Closed: said once, not another window's picture.
+        // SAFETY: our own windows.
+        unsafe {
+            DestroyWindow(red);
+            DestroyWindow(green);
+        }
+        turn();
+        while eye.look(&mut t, Duration::from_millis(20)) != Look::Gone {
+            assert!(Instant::now() < until, "the end is noticed");
+        }
+        assert!(open(What::Window, &id(red))(&no).is_err());
+        assert!(open(What::Window, "w:zz")(&no).is_err());
+        assert!(open(What::Screen, r"m:\\.\NOSUCH")(&no).is_err());
+    }
+
+    #[test]
+    fn a_window_number_used_again_by_another_program_isnt_shown() {
+        let t = Target::from_id("w:10010:1").unwrap();
+        assert!(t.place().is_none());
+    }
+
+    #[test]
+    fn cameras_are_listed_and_a_missing_one_is_explained() {
+        let _ = cameras();
+        ready();
+        let Err(Trouble::Why(w)) = open_camera("c:nosuch") else {
+            panic!("a camera that isn't there opened");
+        };
+        assert!(w.contains("camera"), "{w}");
+    }
+}

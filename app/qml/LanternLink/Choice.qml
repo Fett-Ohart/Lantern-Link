@@ -49,7 +49,7 @@ Flow {
             readonly property bool on: modelData[0] === ch.value
             objectName: "choice:" + ch.name + ":" + modelData[0]
             width: lbl.implicitWidth + 32; height: 36; radius: Math.min(ch.t.radius, 18)
-            color: on ? ch.t.accent : (area.containsMouse ? ch.t.panel2 : ch.t.well)
+            color: on ? ch.t.accent : (area.containsMouse ? Theme.tint(ch.t.text, 0.10) : ch.t.well)
             border.color: on ? ch.t.accent : (activeFocus ? ch.t.accent : ch.t.border)
             activeFocusOnTab: true
             onActiveFocusChanged: { if (activeFocus) ch.held = modelData[0]; else Qt.callLater(ch.checkHeld) }
