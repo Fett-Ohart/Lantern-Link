@@ -367,29 +367,59 @@ fn slept_us() -> u64 {
 fn in_front() -> bool {
     use std::ffi::{c_char, c_int, c_void};
     use std::sync::OnceLock;
-    type Sessions = unsafe extern "C" fn(u32, c_int, *mut c_void) -> c_int;
+    type Sessions = unsafe extern "C" fn(u32, c_int, *mut *mut *mut c_char) -> c_int;
+    type Seat = unsafe extern "C" fn(*const c_char, *mut *mut c_char) -> c_int;
+    type Active = unsafe extern "C" fn(*const c_char) -> c_int;
     unsafe extern "C" {
         fn dlopen(name: *const c_char, flags: c_int) -> *mut c_void;
         fn dlsym(lib: *mut c_void, name: *const c_char) -> *mut c_void;
         fn getuid() -> u32;
+        fn free(p: *mut c_void);
     }
-    static ASK: OnceLock<Option<Sessions>> = OnceLock::new();
-    // SAFETY: systemd's own library, and a function of it with this shape
-    // (sd-login's manual page). Neither goes away.
+    static ASK: OnceLock<Option<(Sessions, Seat, Active)>> = OnceLock::new();
+    // SAFETY: systemd's own library, and functions of it with these shapes
+    // (sd-login's manual pages). They never go away.
     let ask = ASK.get_or_init(|| unsafe {
         let lib = dlopen(c"libsystemd.so.0".as_ptr(), 2);
         if lib.is_null() {
             return None;
         }
-        let f = dlsym(lib, c"sd_uid_get_sessions".as_ptr());
-        (!f.is_null()).then(|| std::mem::transmute::<*mut c_void, Sessions>(f))
+        let get = |name: &std::ffi::CStr| {
+            let f = dlsym(lib, name.as_ptr());
+            (!f.is_null()).then_some(f)
+        };
+        Some((
+            std::mem::transmute::<*mut c_void, Sessions>(get(c"sd_uid_get_sessions")?),
+            std::mem::transmute::<*mut c_void, Seat>(get(c"sd_session_get_seat")?),
+            std::mem::transmute::<*mut c_void, Active>(get(c"sd_session_is_active")?),
+        ))
     });
-    // SAFETY: only counts are asked for: this person's sessions, and the
-    // ones of them that are in front.
-    ask.is_none_or(|f| unsafe {
-        let count = |front| f(getuid(), front, std::ptr::null_mut());
-        count(0) <= 0 || count(1) != 0
-    })
+    let Some((sessions, seat, active)) = ask else {
+        return true;
+    };
+    let mut list = std::ptr::null_mut();
+    let (mut at_a_screen, mut front) = (false, false);
+    // SAFETY: this person's sessions, as a list of `n` texts that are given
+    // back. Only the ones at a screen count: others, for programs in the
+    // background or over the network, are always called active.
+    unsafe {
+        let n = sessions(getuid(), 0, &mut list);
+        for i in 0..n.max(0) as usize {
+            let s = *list.add(i);
+            let mut name = std::ptr::null_mut();
+            let seated = seat(s, &mut name) >= 0 && !name.is_null();
+            free(name.cast());
+            if seated {
+                at_a_screen = true;
+                front |= active(s) != 0;
+            }
+            free(s.cast());
+        }
+        if n >= 0 {
+            free(list.cast());
+        }
+    }
+    front || !at_a_screen
 }
 
 #[cfg(windows)]
@@ -946,6 +976,18 @@ mod tests {
         let long = w(What::Window, &("é".repeat(60) + " (2)"));
         assert_eq!(long, format!("the window \"{}... (2)\"", "é".repeat(42)));
         assert_eq!(w(What::Camera, "HD Webcam"), "your camera \"HD Webcam\"");
+    }
+
+    /// `tests/helpers/sessions.sh` makes up the sessions and says what's
+    /// right.
+    #[cfg(unix)]
+    #[test]
+    #[ignore]
+    fn the_desktop_in_front_is_known() {
+        let right = std::env::var("LANTERN_IN_FRONT").unwrap() == "yes";
+        for _ in 0..1000 {
+            assert_eq!(in_front(), right);
+        }
     }
 
     #[test]
