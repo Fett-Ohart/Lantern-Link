@@ -254,6 +254,12 @@ impl Video {
         }
     }
 
+    /// Test helper: whether anything is being read to show.
+    #[cfg(test)]
+    pub(super) fn reads(&self) -> bool {
+        self.out.values().any(|o| o.sending.wanted())
+    }
+
     /// Something is being shown or watched, so the engine looks often.
     pub(super) fn live(&self) -> bool {
         !self.out.is_empty() || !self.into.is_empty()
@@ -498,6 +504,7 @@ impl State {
             let Some(l) = self.link.as_mut() else {
                 // Link is down: nobody can watch, so nothing is read.
                 o.sending.set_wanted(false);
+                o.wanted = false;
                 continue;
             };
             l.offer_video(id, (state == SendState::On).then_some(o.what));

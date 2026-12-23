@@ -942,4 +942,27 @@ mod tests {
         assert!(new > 100, "{new}");
         assert_eq!(sizes, [(400, 300), (500, 360)]);
     }
+
+    /// Needs `tests/helpers/xmon.c` running on that screen: LEFT goes away
+    /// and RIGHT takes its place.
+    #[test]
+    #[ignore]
+    fn another_screen_is_never_shown_when_they_change() {
+        let mut t = Taken::default();
+        let no = std::sync::atomic::AtomicBool::new(false);
+        let mut eye = open("x11s:LEFT")(&no).unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        let mut got = 0;
+        loop {
+            assert!(Instant::now() < end);
+            match eye.look(&mut t, Duration::ZERO) {
+                Look::Gone => break,
+                Look::Same | Look::New => got += 1,
+            }
+            let p = &t.data[(200 * t.w + 300) * 4..][..3];
+            assert_eq!(p, [255, 0, 0], "only the blue one");
+        }
+        assert!(got > 100, "{got}");
+        assert!(eye.why().unwrap().contains("changed around"));
+    }
 }
