@@ -1578,6 +1578,7 @@ fn files_it_may_not_open_are_never_written_over() {
     };
     write_private(&dir.join("settings.json"), &s.to_json()).unwrap();
     write_private(&dir.join("pcs.json"), &pcs_json(&saved)).unwrap();
+    lantern_lock::key_file::load_or_make(&dir.join("link-key")).unwrap();
     let lock = |f: &str, mode| {
         std::fs::set_permissions(dir.join(f), std::fs::Permissions::from_mode(mode)).unwrap()
     };
