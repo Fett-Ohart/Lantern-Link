@@ -47,6 +47,8 @@ const LEAVING: Duration = Duration::from_secs(3);
 struct Out {
     sending: Sending,
     what: What,
+    /// Its id from the list; empty when the desktop asked.
+    thing: String,
     quality: Quality,
     /// When the other PC was last there.
     seen: u64,
@@ -340,6 +342,20 @@ impl State {
         if !listed {
             return "That isn't there any more. Pick it again.".into();
         }
+        // A camera gives its pictures to one at a time.
+        let same = |o: &Out| what == What::Camera && o.what == what && o.thing == thing;
+        if let Some(other) = self
+            .video
+            .out
+            .iter()
+            .find(|(i, o)| **i != id && same(o))
+            .and_then(|(i, _)| self.saved.iter().find(|p| p.id() == *i))
+        {
+            return format!(
+                "You're already showing that camera to {}. Stop that first.",
+                other.name
+            );
+        }
         self.video.stop_out(id);
         self.video.notes.remove(&id);
         let seen = self.now();
@@ -353,6 +369,7 @@ impl State {
             Out {
                 sending,
                 what,
+                thing: thing.into(),
                 quality: pc.video,
                 seen,
                 unwatched: 0,
@@ -388,6 +405,10 @@ impl State {
             return false;
         }
         let now = self.now();
+        if !self.video.out.contains_key(&id) {
+            // What stopped before is old news.
+            self.video.notes.remove(&id);
+        }
         if !self.video.into.contains_key(&id) {
             let showing = Arc::new(Showing::start());
             let name = self.saved.iter().find(|p| p.id() == id);

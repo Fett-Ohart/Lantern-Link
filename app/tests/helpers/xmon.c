@@ -44,6 +44,14 @@ int main(int n, char **v) {
   screen(d, "RIGHT", 600, NULL);
   XSync(d, False);
   usleep((useconds_t)((n > 1 ? atof(v[1]) : 2) * 1e6));
+  // A game asks for another size first.
+  XRRMonitorInfo less = {.name = XInternAtom(d, "LEFT", False), .width = 400, .height = 300, .mwidth = 100, .mheight = 60, .noutput = 1, .outputs = m[0].outputs};
+  XGrabServer(d);
+  XRRDeleteMonitor(d, DefaultRootWindow(d), less.name);
+  XRRSetMonitor(d, DefaultRootWindow(d), &less);
+  XUngrabServer(d);
+  XSync(d, False);
+  usleep(300000);
   XGrabServer(d);
   XRRDeleteMonitor(d, DefaultRootWindow(d), XInternAtom(d, "LEFT", False));
   XRRDeleteMonitor(d, DefaultRootWindow(d), XInternAtom(d, "RIGHT", False));

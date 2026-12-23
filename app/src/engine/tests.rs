@@ -2399,6 +2399,10 @@ fn video_stays_off_after_a_long_break() {
     wait_for("watching to stop", 5, || video(&b)["watching"] == false);
     assert!(note(&b).contains("slept"), "{}", note(&b));
     wait_for("nothing to go out", 5, || video(&a)["out"] == "waiting");
+    // Watching again takes the note away.
+    b.e.call("videoWatch", &[json!(to_a), json!(true)]);
+    assert_eq!(note(&b), "");
+    b.e.call("videoWatch", &[json!(to_a), json!(false)]);
     // The other PC goes away. A short break changes nothing, a long one
     // ends it.
     b.e.call("videoWatch", &[json!(to_a), json!(true)]);

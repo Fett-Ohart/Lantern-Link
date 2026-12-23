@@ -457,6 +457,8 @@ struct ShowQueue {
     spare: Vec<Arc<Shot>>,
     /// Since when too many wait to be unpacked (0: they don't).
     behind: u64,
+    /// It gave up on pictures for that, until this time a reason to say so.
+    slow_until: u64,
     /// What comes is no use before a key frame.
     need_key: bool,
     stop: bool,
@@ -538,11 +540,17 @@ impl Showing {
     pub fn push(&self, p: Packed, due: u64) {
         let now = now_us();
         let mut q = lock(&self.s.q);
+        // Many at once after a break in the network are soon unpacked; it's
+        // different when there have been too many for a while.
+        let behind = q.behind != 0 && now.saturating_sub(q.behind) > 250_000;
         let late = q
             .waiting
             .front()
             .is_some_and(|(_, due)| *due + TOO_LATE_US < now);
-        if q.waiting.len() > 60 || (late && q.waiting.len() > TOO_LATE) {
+        if q.waiting.len() > 60 || (behind && late && q.waiting.len() > TOO_LATE) {
+            if behind {
+                q.slow_until = now + 1_000_000;
+            }
             // Can't keep up at all: start over from a key frame.
             q.waiting.clear();
             q.need_key = true;
@@ -566,7 +574,8 @@ impl Showing {
     /// them, for a while already.
     pub fn slow(&self) -> bool {
         let q = lock(&self.s.q);
-        q.behind != 0 && now_us().saturating_sub(q.behind) > BEHIND_US
+        let now = now_us();
+        now < q.slow_until || (q.behind != 0 && now.saturating_sub(q.behind) > BEHIND_US)
     }
 
     /// The picture to show at `now` (`now_us`); `None` before the first.

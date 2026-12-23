@@ -35,6 +35,8 @@ const MAX_READY: usize = 60;
 /// How long a frame may wait for a missing piece before a fresh key frame is
 /// asked for instead (250 ms).
 const GIVE_UP_US: u64 = 250_000;
+/// The longest it may take while pieces of it still come in (8 s).
+const MOST_STUCK_US: u64 = 8_000_000;
 /// Out-of-order packets get this long before they count as missing (3 ms),
 /// and the end of the newest frame this long (20 ms).
 const REORDER_US: u64 = 3_000;
@@ -58,6 +60,9 @@ const REPORTS_AT_ONCE: f64 = 40.0;
 const MAX_SPAN: u32 = 600;
 /// While waiting for a key frame, a frame nothing more came of is let go.
 const STALE_US: u64 = 2_000_000;
+/// How long a line that was full isn't tried again, and the longest.
+const UNDER_US: u64 = 2_000_000;
+const UNDER_MOST_US: u64 = 20_000_000;
 /// Least time between key frames made on request.
 const KEY_GAP_US: u64 = 400_000;
 
@@ -167,6 +172,10 @@ pub struct Rate {
     /// That line was full before: no faster than just under it, until this
     /// time; then a little more is tried.
     under: (f64, u64),
+    /// How long that lasts: longer each time the line fills up again soon.
+    under_for: u64,
+    /// The loss at the last cut made for loss alone (0: none lately).
+    loss_cut: f64,
     /// Packets expected and missing lately, older ones counting less.
     lately: (f64, f64),
     /// The least any packet of this window was held up. A line that's full
@@ -189,6 +198,8 @@ impl Rate {
             bytes: 0,
             line: 0.0,
             under: (0.0, 0),
+            under_for: UNDER_US,
+            loss_cut: 0.0,
             lately: (0.0, 0.0),
             least_delay_ms: NO_DELAY,
         }
@@ -225,46 +236,55 @@ impl Rate {
         } else {
             0.0
         };
+        // A still picture sends a packet or two at a time: one of them held
+        // up says nothing about the line.
         let late = match self.least_delay_ms {
             NO_DELAY => 0,
+            _ if expected < 10 => 0,
             l => l,
         };
         // Loss alone is mostly weak Wi-Fi, where going slower doesn't help;
         // with packets queueing too, or a lot of it, the line is full.
-        let cut = if late > 150 || loss > 0.25 {
-            0.7
-        } else if late > 60 || loss > 0.12 || (loss > 0.04 && late > 25) {
-            0.85
-        } else {
-            1.0
-        };
-        if cut < 1.0 {
-            let to = if late > 60 {
-                // Just under what the line carries; well under it while a
-                // lot still waits on the way.
-                let part = if late > 250 { 0.5 } else { 0.8 };
-                self.line = self.line.max(got);
-                (self.bps * cut).min(got * part).max(self.bps * 0.4)
-            } else {
-                // Not far below what does get through.
-                (self.bps * cut).max((got * 0.85).min(self.bps))
-            };
-            self.bps = to.max(self.min);
+        if loss < 0.05 {
+            self.loss_cut = 0.0;
+        }
+        if late > 60 || (loss > 0.04 && late > 25) {
+            // Just under what the line carries; well under it while a lot
+            // still waits on the way.
+            let part = if late > 250 { 0.5 } else { 0.8 };
+            self.line = self.line.max(got);
+            let to = (self.bps * if late > 150 { 0.7 } else { 0.85 }).min(got * part);
+            self.bps = to.max(self.bps * 0.4).max(self.min);
+            self.hold = now + 900_000;
+            self.hold_unproven = now + 8_000_000;
+        } else if loss > 0.12 && (self.loss_cut == 0.0 || loss < self.loss_cut * 0.7) {
+            // A line that throws away what's too much: down to what gets
+            // through. When that doesn't help, it's just a bad line, and
+            // going slower still wouldn't either.
+            self.loss_cut = loss;
+            self.lately = (0.0, 0.0);
+            self.bps = (self.bps * (1.0 - loss) * 0.95).max(self.min);
             self.hold = now + 900_000;
             self.hold_unproven = now + 8_000_000;
         } else if now >= self.hold && late < 35 && loss < 0.06 {
-            // Back to just under what the line was seen to carry.
+            // Back to just under what the line was seen to carry. A line
+            // that fills up again soon is left alone for longer.
             let line = std::mem::take(&mut self.line) * 0.92;
             if line > 0.0 {
+                let soon = now.saturating_sub(self.under.1) < 20_000_000;
+                self.under_for = if soon {
+                    (self.under_for * 3).min(UNDER_MOST_US)
+                } else {
+                    UNDER_US
+                };
                 self.bps = self.bps.max(line).min(self.max);
-                self.under = (line, now + 10_000_000);
+                self.under = (line, now + self.under_for);
             }
             let faster = if now < self.under.1 {
                 1.0
-            } else if self.bps < self.under.0 * 1.3 {
+            } else if self.under_for > UNDER_US && self.bps < self.under.0 * 1.2 {
                 1.015
             } else {
-                self.under.0 = 0.0;
                 1.06
             };
             // Quickly up to twice what has really been carried. A still
@@ -471,12 +491,18 @@ impl VideoOut {
         true
     }
 
+    /// How long the last key frame takes to go out at this speed.
+    fn key_takes_us(&self) -> u64 {
+        ((self.last_key_bytes as f64 * 8e6 / self.rate.bps) as u64).min(5_000_000)
+    }
+
     /// Let go of what's too old to be asked for again.
     fn trim(&mut self, now: u64) {
         let mut bytes: usize = self.kept.iter().map(|s| s.data.len()).sum();
         while let Some(old) = self.kept.front() {
             let waiting = self.fresh.front().is_some_and(|(f, _)| *f == old.frame);
-            if (now.saturating_sub(old.at) < KEEP_US || waiting) && bytes <= KEEP_BYTES {
+            let keep = KEEP_US + if old.key { self.key_takes_us() } else { 0 };
+            if (now.saturating_sub(old.at) < keep || waiting) && bytes <= KEEP_BYTES {
                 break;
             }
             bytes -= old.data.len();
@@ -528,9 +554,10 @@ impl VideoOut {
         // A key frame already on its way answers the ask, and they never
         // follow each other quickly, whatever is asked.
         let since = now.saturating_sub(self.last_key);
-        let on_its_way = self.last_key_frame.is_some_and(|k| {
-            since < KEY_GAP_US || (k >= r.done && since < KEY_GAP_US + 2 * rtt_us.min(1_000_000))
-        });
+        let most = KEY_GAP_US + 2 * rtt_us.min(1_000_000) + self.key_takes_us();
+        let on_its_way = self
+            .last_key_frame
+            .is_some_and(|k| since < KEY_GAP_US || (k >= r.done && since < most));
         if need_key && !on_its_way {
             self.key_wanted = true;
         }
@@ -647,6 +674,8 @@ pub struct VideoIn {
     first_trip: Option<u32>,
     /// The least a packet was late since the last report.
     delay_ms: Option<u16>,
+    /// How much later than the quickest packets come now, smoothed.
+    late_us: f64,
     last_report: u64,
     /// How long after its capture a frame is whole here, on this PC's
     /// clock: follows the slowest lately.
@@ -791,7 +820,9 @@ impl VideoIn {
         }
         self.base[0] = Some(self.base[0].map_or(t, |b| b.min(t)));
         let quickest = self.base.iter().flatten().min().copied().unwrap_or(t);
-        let ms = (t as i64 - quickest as i64) / 1000;
+        let late = (t as i64 - quickest as i64).clamp(0, 2_000_000);
+        self.late_us += (late as f64 - self.late_us) * 0.1;
+        let ms = late / 1000;
         let ms = ms.clamp(0, 60_000) as u16;
         self.delay_ms = Some(self.delay_ms.map_or(ms, |d| d.min(ms)));
     }
@@ -915,8 +946,19 @@ impl VideoIn {
     pub fn report(&mut self, now: u64, rtt_us: u64) -> Option<Vec<u8>> {
         let stream = self.stream?;
         // Given up on: a piece that won't come.
+        // While more of it, or of a key frame after it, still comes in it's
+        // only slow: a big frame takes its time on a thin line.
+        let moved = self
+            .waiting
+            .iter()
+            .filter(|(n, p)| p.key || Some(**n) == self.next)
+            .map(|(_, p)| p.last_at)
+            .max()
+            .unwrap_or(0)
+            .min(self.stuck_since.saturating_add(MOST_STUCK_US));
         if self.stuck_since != 0
-            && now.saturating_sub(self.stuck_since) > GIVE_UP_US.max(rtt_us * 3)
+            && now.saturating_sub(self.stuck_since.max(moved))
+                > GIVE_UP_US.max(rtt_us * 3 + self.late_us as u64)
         {
             self.drop_waiting();
         }
@@ -976,7 +1018,8 @@ impl VideoIn {
             .next
             .or_else(|| self.waiting.iter().find(|(_, p)| p.key).map(|(k, _)| *k));
         let Some(from) = from else { return out };
-        let again = (rtt_us * 3 / 2).max(10_000);
+        // As long as the ask and the answer take, queues on the way included.
+        let again = (rtt_us * 3 / 2).max(10_000) + self.late_us as u64 * 3 / 2;
         let due = |asked: u64| asked == 0 || now.saturating_sub(asked) >= again;
         for f in from..=top {
             if out.len() >= MAX_ASKS {
@@ -1199,7 +1242,7 @@ mod tests {
         // The line gets wide again: so does the video.
         let slow = o.bps();
         net.cap = 1 << 30;
-        run(&mut net, &mut o, &mut i, 8);
+        run(&mut net, &mut o, &mut i, 30);
         assert!(o.bps() > slow * 3 / 2, "{slow} {}", o.bps());
     }
 

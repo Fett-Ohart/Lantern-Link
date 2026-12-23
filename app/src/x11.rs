@@ -155,6 +155,7 @@ library! {
         XGetWindowAttributes: fn(*mut Display, Window, *mut Attributes) -> c_int;
         XTranslateCoordinates: fn(*mut Display, Window, Window, c_int, c_int, *mut c_int, *mut c_int, *mut Window) -> c_int;
         XFreePixmap: fn(*mut Display, c_ulong) -> c_int;
+        XQueryExtension: fn(*mut Display, *const c_char, *mut c_int, *mut c_int, *mut c_int) -> c_int;
     }
     c"libXext.so.6" {
         XShmQueryExtension: fn(*mut Display) -> c_int;
@@ -356,6 +357,19 @@ impl Server {
         out
     }
 
+    fn on_wayland(&self) -> bool {
+        let (mut a, mut b, mut c) = (0, 0, 0);
+        // SAFETY: our own connection and three numbers to fill in.
+        let there = unsafe {
+            (self.a.XQueryExtension)(self.d, c"XWAYLAND".as_ptr(), &mut a, &mut b, &mut c)
+        };
+        there != 0
+            || self
+                .monitors()
+                .iter()
+                .any(|(n, _)| n.starts_with("XWAYLAND"))
+    }
+
     /// Tells a window apart from another program's that got its number after
     /// it was closed: made from its program's number and kind.
     fn owner(&self, w: Window) -> u64 {
@@ -396,9 +410,16 @@ impl Server {
     }
 }
 
-/// The screens and windows there now.
+fn names(all: &[(String, [c_int; 4])]) -> Vec<String> {
+    let mut n: Vec<_> = all.iter().map(|(n, _)| n.clone()).collect();
+    n.sort();
+    n
+}
+
+/// The screens and windows there now. None on a Wayland desktop: its X
+/// server only knows X11 apps, and its screens are black.
 pub fn list() -> (Vec<Thing>, Vec<Thing>) {
-    let Some(s) = Server::open() else {
+    let Some(s) = Server::open().filter(|s| !s.on_wayland()) else {
         return Default::default();
     };
     let m = s.monitors();
@@ -508,8 +529,8 @@ enum Target {
     Monitor {
         name: String,
         place: [c_int; 4],
-        /// It was the only one.
-        alone: bool,
+        /// The names of all there were.
+        all: Vec<String>,
     },
     Window {
         id: Window,
@@ -570,7 +591,7 @@ impl Screen {
             Target::Monitor {
                 name: name.into(),
                 place,
-                alone: all.len() == 1,
+                all: names(&all),
             }
         } else {
             let (id, owner) = id.strip_prefix("x11w:")?.split_once(':')?;
@@ -606,12 +627,17 @@ impl Screen {
     /// shown has gone.
     fn ready(&mut self) -> bool {
         match &mut self.target {
-            Target::Monitor { name, place, alone } => {
+            Target::Monitor { name, place, all } => {
                 // Asked for every picture: with several screens, a change
                 // could put another one where this one was. Then it stops.
-                let all = self.s.monitors();
-                let now = all.iter().find(|(n, _)| n == name).map(|(_, p)| *p);
-                let Some(now) = now.filter(|p| p == place || (*alone && all.len() == 1)) else {
+                // Only another size, as games ask for, is fine.
+                let there = self.s.monitors();
+                let now = there.iter().find(|(n, _)| n == name).map(|(_, p)| *p);
+                let same = |p: &[c_int; 4]| {
+                    p == place
+                        || (names(&there) == *all && (all.len() == 1 || p[..2] == place[..2]))
+                };
+                let Some(now) = now.filter(same) else {
                     self.changed = true;
                     return false;
                 };
@@ -943,8 +969,8 @@ mod tests {
         assert_eq!(sizes, [(400, 300), (500, 360)]);
     }
 
-    /// Needs `tests/helpers/xmon.c` running on that screen: LEFT goes away
-    /// and RIGHT takes its place.
+    /// Needs `tests/helpers/xmon.c` running on that screen: LEFT gets
+    /// smaller, then it goes away and RIGHT takes its place.
     #[test]
     #[ignore]
     fn another_screen_is_never_shown_when_they_change() {
@@ -952,17 +978,21 @@ mod tests {
         let no = std::sync::atomic::AtomicBool::new(false);
         let mut eye = open("x11s:LEFT")(&no).unwrap();
         let end = Instant::now() + Duration::from_secs(20);
-        let mut got = 0;
+        let (mut got, mut sizes) = (0, Vec::new());
         loop {
             assert!(Instant::now() < end);
             match eye.look(&mut t, Duration::ZERO) {
                 Look::Gone => break,
                 Look::Same | Look::New => got += 1,
             }
+            if sizes.last() != Some(&(t.w, t.h)) {
+                sizes.push((t.w, t.h));
+            }
             let p = &t.data[(200 * t.w + 300) * 4..][..3];
             assert_eq!(p, [255, 0, 0], "only the blue one");
         }
         assert!(got > 100, "{got}");
+        assert_eq!(sizes, [(600, 400), (400, 300)]);
         assert!(eye.why().unwrap().contains("changed around"));
     }
 }
