@@ -74,6 +74,14 @@ Column {
         else if (hand === "watch" && video.watching !== true && offered !== "") { hand = ""; watchBtn.forceActiveFocus() }
     }
     onVideoChanged: if (hand !== "") Qt.callLater(handOver)
+    // Only for a moment: later on the keyboard may be busy elsewhere.
+    onHandChanged: if (hand !== "") handTimer.restart()
+    Timer { id: handTimer; interval: 2000; onTriggered: v.hand = "" }
+    // It stopped by itself (the desktop's dialog was cancelled, say) while
+    // the keyboard was on Stop showing.
+    onOutChanged: if (out === "" && hand === "" && (stopBtn.activeFocus || stopHad)) { hand = "kind"; Qt.callLater(handOver) }
+    property bool stopHad: false
+    function stopLeft() { stopHad = stopBtn.activeFocus }
     function quality(rows, rate, sharp) { link.videoQuality(pid, rows, rate, sharp) }
     onVisibleChanged: if (!visible) { kind = ""; problem = ""; hand = "" }
     Timer { interval: 1000; repeat: true; triggeredOnStart: true; running: v.kind !== "" && v.visible; onTriggered: v.look() }
@@ -187,7 +195,7 @@ Column {
                   + (v.out === "waiting" ? " · nobody has pressed Watch there yet"
                      : (v.out === "on" && v.video.w > 0 ? " · " + v.video.w + " x " + v.video.h + ", " + v.video.fps + " a second" + (v.video.card === true ? " · by the graphics card" : "") : ""))
         }
-        PillButton { id: stopBtn; objectName: "video:" + v.pid + ":stop"; about: v.pcName; icon: "eye-off"; text: "Stop showing"; onClicked: { v.hand = activeFocus ? "kind" : ""; v.link.videoStop(v.pid) } }
+        PillButton { id: stopBtn; onActiveFocusChanged: activeFocus ? v.stopHad = true : Qt.callLater(v.stopLeft); objectName: "video:" + v.pid + ":stop"; about: v.pcName; icon: "eye-off"; text: "Stop showing"; onClicked: { v.hand = activeFocus ? "kind" : ""; v.link.videoStop(v.pid) } }
     }
     Txt {
         objectName: "video:" + v.pid + ":less"

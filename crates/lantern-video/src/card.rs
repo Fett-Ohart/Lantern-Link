@@ -94,6 +94,10 @@ impl Helper {
     /// A packer that is known to work at this size, or `None` to use VP9.
     /// The first time for each size takes a moment: see the top.
     pub fn packer(&self, size: Size, fps: u32, bps: u32, text: bool) -> Option<Box<dyn Packer>> {
+        // What can't be checked here isn't started either.
+        if !crate::av1::readable() {
+            return None;
+        }
         let mut k = self.known();
         if k.off.is_some() {
             return None;

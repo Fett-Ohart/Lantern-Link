@@ -31,6 +31,7 @@ void ll_vcam_free(void *handle);
 #ifndef LANTERN_HAVE_PIPEWIRE
 
 #include <unistd.h>
+void ll_vcap_active(void *, int) {}
 void *ll_vcap_new(int fd, std::uint32_t) { if (fd >= 0) ::close(fd); return nullptr; }
 int ll_vcap_wait(void *, std::uint64_t *, int, std::uint32_t *, std::uint32_t *, std::uint32_t *, int *) { return -1; }
 std::size_t ll_vcap_copy(void *, std::uint8_t *, std::size_t) { return 0; }

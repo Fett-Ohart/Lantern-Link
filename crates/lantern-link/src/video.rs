@@ -46,8 +46,10 @@ const ALL: u16 = u16::MAX;
 /// this many bytes.
 const KEEP_US: u64 = 1_000_000;
 const KEEP_BYTES: usize = 24 << 20;
-/// Reports closer together than this aren't honest: one is enough.
-const REPORT_LEAST_US: u64 = 1_000;
+/// Reports taken in a second, and at once: many come together after a hiccup
+/// of the network, each naming other pieces. More than this isn't honest.
+const REPORTS_A_SECOND: f64 = 300.0;
+const REPORTS_AT_ONCE: f64 = 40.0;
 /// Frames further apart than this don't belong together.
 const MAX_SPAN: u32 = 600;
 /// While waiting for a key frame, a frame nothing more came of is let go.
@@ -292,10 +294,12 @@ pub struct VideoOut {
     /// Bytes that may be sent again now: a watcher that keeps asking can't
     /// make this PC send much more than the video itself.
     again_budget: f64,
+    reports_left: f64,
     reported: u64,
     rate: Rate,
     key_wanted: bool,
     last_key: u64,
+    last_key_bytes: usize,
     last_key_frame: Option<u32>,
     pub stats: VideoStats,
 }
@@ -314,10 +318,12 @@ impl VideoOut {
             budget: (3 * PIECE) as f64,
             budget_at: 0,
             again_budget: start_bps as f64 / 8.0,
+            reports_left: REPORTS_AT_ONCE,
             reported: 0,
             rate: Rate::new(start_bps, max_bps),
             key_wanted: true,
             last_key: 0,
+            last_key_bytes: 0,
             last_key_frame: None,
             stats: VideoStats::default(),
         }
@@ -371,6 +377,9 @@ impl VideoOut {
                 s.queued.fill(false);
             }
             self.last_key = now;
+            self.last_key_bytes = f.data.len();
+            // Enough to send it all once more.
+            self.again_budget = self.again_budget.max(f.data.len() as f64);
             self.last_key_frame = Some(n);
         }
         self.stats.frames += 1;
@@ -405,10 +414,16 @@ impl VideoOut {
 
     /// Take in what the receiver says. `rtt_us` is the round trip.
     pub fn report(&mut self, now: u64, r: &Report, rtt_us: u64) {
-        if r.stream != self.stream || now.saturating_sub(self.reported) < REPORT_LEAST_US {
+        if r.stream != self.stream {
             return;
         }
+        let since = now.saturating_sub(self.reported) as f64 / 1e6;
         self.reported = now;
+        self.reports_left = (self.reports_left + since * REPORTS_A_SECOND).min(REPORTS_AT_ONCE);
+        if self.reports_left < 1.0 {
+            return;
+        }
+        self.reports_left -= 1.0;
         self.rate.report(now, r);
         let mut need_key = r.need_key;
         for &(frame, piece) in &r.missing {
@@ -451,9 +466,10 @@ impl VideoOut {
         let dt = now.saturating_sub(self.budget_at).min(20_000);
         self.budget_at = now;
         // Half the speed on top, and up to a second's worth at once for a
-        // bad moment.
-        let most = self.rate.bps / 8.0;
-        self.again_budget = (self.again_budget + most * 0.5 * dt as f64 / 1e6).min(most);
+        // bad moment, or the newest whole picture: nothing shows without it.
+        let second = self.rate.bps / 8.0;
+        let most = second.max(self.last_key_bytes as f64 * 1.2);
+        self.again_budget = (self.again_budget + second * 0.5 * dt as f64 / 1e6).min(most);
         self.trim(now);
         if self.fresh.is_empty() && self.again.is_empty() {
             self.budget = (3 * PIECE) as f64;
@@ -1202,6 +1218,37 @@ mod tests {
         assert!(sent < bps as usize / 8 * 3, "{sent} bytes");
         assert!(o.kept.is_empty(), "nothing is kept for ever");
         assert!(took.as_millis() < 2500, "{took:?}");
+    }
+
+    /// Wi-Fi often hands several packets over at once: every report among
+    /// them counts, as each asks for other pieces.
+    #[test]
+    fn reports_that_come_together_all_count() {
+        let mut o = VideoOut::new(1, 20_000_000, 20_000_000);
+        o.push(1_000_000, frame(0, true, 30 * PIECE));
+        let mut out = 0;
+        for ms in 0..60 {
+            out += o.packets(1_000_000 + ms * 1000).len();
+        }
+        assert_eq!(out, 30);
+        for piece in 0..30u16 {
+            let r = Report {
+                stream: 1,
+                need_key: false,
+                expected: 30,
+                received: 0,
+                bytes: 0,
+                delay_ms: 0,
+                done: 0,
+                missing: vec![(0, piece)],
+            };
+            o.report(1_200_000 + piece as u64 * 20, &r, 10_000);
+        }
+        let mut again = 0;
+        for ms in 0..60 {
+            again += o.packets(1_201_000 + ms * 1000).len();
+        }
+        assert_eq!(again, 30);
     }
 
     #[test]

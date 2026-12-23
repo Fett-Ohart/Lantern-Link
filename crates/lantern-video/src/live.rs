@@ -54,6 +54,12 @@ pub trait Eye: Send {
     /// screen) until the next `look`, wait about `wait`, and say whether
     /// it's still there.
     fn rest(&mut self, wait: Duration) -> bool;
+
+    /// After `Look::Gone`: why, in plain words, when more is known than that
+    /// it went away.
+    fn why(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Opens an [`Eye`]. Runs on the sending thread, so it may wait for the
@@ -230,8 +236,10 @@ struct Using {
 }
 
 fn send_loop(s: &SendShared, mut eye: Box<dyn Eye>, card: Option<Arc<Helper>>) -> Trouble {
-    let gone = || {
-        Trouble::Why("What you were showing was closed or stopped, so the video stopped.".into())
+    let gone = |eye: &dyn Eye| {
+        Trouble::Why(eye.why().unwrap_or_else(|| {
+            "What you were showing was closed or stopped, so the video stopped.".into()
+        }))
     };
     let (mut taken, mut turner, mut pic) =
         (Taken::default(), Turner::default(), Picture::default());
@@ -246,7 +254,7 @@ fn send_loop(s: &SendShared, mut eye: Box<dyn Eye>, card: Option<Arc<Helper>>) -
         if !s.wanted.load(Relaxed) {
             // Nobody watches: nothing is read, and what was is let go.
             if !eye.rest(Duration::from_millis(50)) {
-                return gone();
+                return gone(eye.as_ref());
             }
             (taken, have, fresh) = (Taken::default(), false, false);
             planner = Planner::new(wish, s.bps.load(Relaxed).max(1));
@@ -264,7 +272,7 @@ fn send_loop(s: &SendShared, mut eye: Box<dyn Eye>, card: Option<Arc<Helper>>) -
         let now = now_us();
         let wait = next.saturating_sub(now);
         match eye.look(&mut taken, Duration::from_micros(wait.max(1000))) {
-            Look::Gone => return gone(),
+            Look::Gone => return gone(eye.as_ref()),
             Look::New => {
                 (have, fresh) = (true, true);
                 extra = SHARPEN;

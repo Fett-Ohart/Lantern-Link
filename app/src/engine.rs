@@ -1335,6 +1335,7 @@ impl State {
     }
 
     fn tick(&mut self) {
+        self.after_sleep();
         self.note_heard();
         self.save_again();
         self.sync_names();
