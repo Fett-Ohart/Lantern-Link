@@ -834,7 +834,7 @@ fn a_lost_list_or_key_is_said() {
     a.e.set_find_at(vec![addr(&b)]);
     b.e.set_find_at(vec![addr(&a)]);
     let old = snap(&b)["peers"][0]["id"].clone();
-    b.e.call("remove", &[old.clone()]);
+    b.e.call("remove", std::slice::from_ref(&old));
     // (The old one may still be listed for a few seconds.)
     let mut id = Value::Null;
     wait_for("the PC with its new key", 10, || {
