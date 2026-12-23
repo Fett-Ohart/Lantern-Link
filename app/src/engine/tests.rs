@@ -862,10 +862,19 @@ fn a_lost_list_or_key_is_said() {
         dir: dir.clone(),
         heard,
     };
+    a.e.set_find_at(vec![addr(&b)]);
+    b.e.set_find_at(vec![addr(&a)]);
     let old = snap(&b)["peers"][0]["id"].clone();
-    b.e.call("remove", &[old]);
-    let id = found_id(&b, "Desk PC");
-    assert_eq!(b.e.call("startPair", &[json!(id)]), json!(true));
+    b.e.call("remove", &[old.clone()]);
+    // (The old one may still be listed for a few seconds.)
+    let mut id = Value::Null;
+    wait_for("the PC with its new key", 10, || {
+        let there = snap(&b)["found"].clone();
+        let new = |f: &&Value| f["name"] == "Desk PC" && f["id"] != old;
+        let new = there.as_array().and_then(|f| f.iter().find(new));
+        new.map(|f| id = f["id"].clone()).is_some()
+    });
+    assert_eq!(b.e.call("startPair", &[id]), json!(true));
     let code = snap(&b)["shownCode"].clone();
     wait_for("the code to be asked for", 10, || state(&a) == "code");
     assert_eq!(a.e.call("submitCode", &[code]), json!(true));
