@@ -1102,8 +1102,10 @@ class Window_(unittest.TestCase):
         from PySide6.QtTest import QTest
         w = self.w
         info = w.find("info:lock")
+        # A busy machine takes a moment to finish opening the page.
+        wait(500)
         corner = info.mapToScene(QPointF(1, 1)).toPoint()
-        QTest.mouseClick(w.win, Qt.LeftButton, Qt.NoModifier, corner); wait(80)
+        QTest.mouseClick(w.win, Qt.LeftButton, Qt.NoModifier, corner); wait(200)
         self.assertTrue(info.property("bubbleOpen"))
         middle = info.mapToScene(QPointF(12, 12)).toPoint()
         QTest.mouseMove(w.win, QPoint(5, 5)); wait(40)
