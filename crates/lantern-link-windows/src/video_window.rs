@@ -49,8 +49,28 @@ struct BitmapInfo {
     rest: [u32; 6],
 }
 
+/// Where a window is, and whether it's maximized.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Placement {
+    length: u32,
+    flags: u32,
+    show: u32,
+    points: [Point; 2],
+    normal: Rect,
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn SetThreadExecutionState(s: u32) -> u32;
+    fn GetModuleHandleW(n: *const u16) -> H;
+    fn GetProcAddress(m: H, n: *const u8) -> *const c_void;
+}
+
 #[link(name = "user32")]
 unsafe extern "system" {
+    fn GetWindowPlacement(h: H, p: *mut Placement) -> i32;
+    fn SetWindowPlacement(h: H, p: *const Placement) -> i32;
     fn RegisterClassW(c: *const WndClass) -> u16;
     fn CreateWindowExW(
         ex: u32,
@@ -78,7 +98,6 @@ unsafe extern "system" {
     fn SetWindowLongPtrW(h: H, i: i32, v: isize) -> isize;
     fn GetWindowLongPtrW(h: H, i: i32) -> isize;
     fn SetWindowPos(h: H, after: H, x: i32, y: i32, w: i32, hh: i32, flags: u32) -> i32;
-    fn GetWindowRect(h: H, r: *mut Rect) -> i32;
     fn GetClientRect(h: H, r: *mut Rect) -> i32;
     fn AdjustWindowRect(r: *mut Rect, style: u32, menu: i32) -> i32;
     fn MonitorFromWindow(h: H, flags: u32) -> H;
@@ -105,6 +124,24 @@ unsafe extern "system" {
 #[link(name = "gdi32")]
 unsafe extern "system" {
     fn GetStockObject(i: i32) -> H;
+    fn CreateFontW(
+        h: i32,
+        w: i32,
+        esc: i32,
+        ori: i32,
+        weight: i32,
+        italic: u32,
+        under: u32,
+        strike: u32,
+        set: u32,
+        out: u32,
+        clip: u32,
+        quality: u32,
+        pitch: u32,
+        face: *const u16,
+    ) -> H;
+    fn SelectObject(dc: H, o: H) -> H;
+    fn DeleteObject(o: H) -> i32;
     fn SetTextColor(dc: H, c: u32) -> u32;
     fn SetBkMode(dc: H, m: i32) -> i32;
     fn SetStretchBltMode(dc: H, m: i32) -> i32;
@@ -162,7 +199,14 @@ struct State {
     /// The picture shown now.
     shot: Option<Arc<Shot>>,
     /// Before filling the screen: where it was.
-    before: Option<Rect>,
+    before: Option<Placement>,
+    /// Told that the other PC is out of touch, and what's drawn now.
+    away: Arc<AtomicBool>,
+    gone: bool,
+    /// The other PC's name.
+    name: String,
+    /// The screen is kept from going dark.
+    awake: bool,
     /// The person closed it.
     closed: bool,
     moved: std::time::Instant,
@@ -174,6 +218,7 @@ struct State {
 /// waited for: a menu open in it would hold the main window up).
 pub struct VideoWindow {
     stop: Arc<AtomicBool>,
+    away: Arc<AtomicBool>,
 }
 
 impl VideoWindow {
@@ -182,21 +227,29 @@ impl VideoWindow {
     pub fn open(
         watched: Watched,
         id: String,
-        title: String,
+        name: String,
+        what: &str,
         main: usize,
         told: u32,
         number: usize,
     ) -> VideoWindow {
         let stop = Arc::new(AtomicBool::new(false));
-        let s = stop.clone();
+        let away = Arc::new(AtomicBool::new(false));
+        let title = format!("{name}: {what}");
+        let (s, a) = (stop.clone(), away.clone());
         let started = std::thread::Builder::new()
             .name("lantern-link-video".into())
-            .spawn(move || run(&s, watched, id, &title, main as H, told, number));
+            .spawn(move || run(&s, a, watched, id, name, &title, main as H, told, number));
         if started.is_err() {
             // SAFETY: a message to our own window.
             unsafe { PostMessageW(main as H, told, number, 0) };
         }
-        VideoWindow { stop }
+        VideoWindow { stop, away }
+    }
+
+    /// The other PC is out of touch, or back.
+    pub fn away(&self, on: bool) {
+        self.away.store(on, SeqCst);
     }
 }
 
@@ -206,10 +259,13 @@ impl Drop for VideoWindow {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     stop: &AtomicBool,
+    away: Arc<AtomicBool>,
     watched: Watched,
     id: String,
+    name: String,
     title: &str,
     main: H,
     told: u32,
@@ -261,6 +317,10 @@ fn run(
             screen: ll_show_new(hwnd),
             shot: None,
             before: None,
+            away,
+            gone: false,
+            name,
+            awake: false,
             closed: false,
             moved: std::time::Instant::now(),
             at: Point::default(),
@@ -290,6 +350,7 @@ fn run(
             }
             step(p);
         }
+        SetThreadExecutionState(0x8000_0000);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         ll_show_free((*p).screen);
         DestroyWindow(hwnd);
@@ -302,6 +363,17 @@ unsafe fn step(p: *mut State) {
     // SAFETY: the window's own state, on its thread.
     unsafe {
         let st = &mut *p;
+        let gone = st.away.load(SeqCst);
+        if gone != st.gone {
+            st.gone = gone;
+            st.redraw = true;
+        }
+        // Full screen, as for a film: the screen doesn't go dark meanwhile.
+        let awake = st.before.is_some() && !gone && !st.closed;
+        if awake != st.awake {
+            st.awake = awake;
+            SetThreadExecutionState(0x8000_0000 | if awake { 0x3 } else { 0 });
+        }
         if IsIconic(st.hwnd) != 0 || st.closed {
             return;
         }
@@ -362,7 +434,7 @@ unsafe fn shape(hwnd: H, w: i32, h: i32) {
             bottom: ((h as f64 * k) as i32).max(135),
             ..Rect::default()
         };
-        AdjustWindowRect(&mut r, STYLE, 0);
+        with_frame(&mut r, dpi(hwnd));
         SetWindowPos(
             hwnd,
             null_mut(),
@@ -380,8 +452,9 @@ unsafe fn draw(st: &State, new: Option<&Arc<Shot>>) {
     // SAFETY: our own window; the pixels outlive the call and there are
     // w * h * 4 of them.
     unsafe {
-        let Some(s) = new.or(st.shot.as_ref()) else {
-            return wait_text(st.hwnd);
+        let shot = new.or(st.shot.as_ref()).filter(|_| !st.gone);
+        let Some(s) = shot else {
+            return wait_text(st);
         };
         let (w, h) = (s.w as u32, s.h as u32);
         if !st.screen.is_null() {
@@ -437,8 +510,45 @@ unsafe fn draw(st: &State, new: Option<&Arc<Shot>>) {
     }
 }
 
-unsafe fn wait_text(hwnd: H) {
-    // SAFETY: our own window.
+/// Dots an inch on the window's screen (96 is 100%).
+fn dpi(hwnd: H) -> u32 {
+    // SAFETY: a function of Windows' own (Windows 10 1607 and newer), called
+    // as Microsoft describes it.
+    unsafe {
+        let f = GetProcAddress(
+            GetModuleHandleW(wide("user32.dll").as_ptr()),
+            c"GetDpiForWindow".as_ptr().cast(),
+        );
+        if f.is_null() {
+            return 96;
+        }
+        let f: unsafe extern "system" fn(H) -> u32 = std::mem::transmute(f);
+        f(hwnd).clamp(96, 960)
+    }
+}
+
+/// Make `r` the whole window around a picture that size.
+unsafe fn with_frame(r: &mut Rect, dpi: u32) {
+    // SAFETY: as in `dpi`.
+    unsafe {
+        let f = GetProcAddress(
+            GetModuleHandleW(wide("user32.dll").as_ptr()),
+            c"AdjustWindowRectExForDpi".as_ptr().cast(),
+        );
+        if f.is_null() {
+            AdjustWindowRect(r, STYLE, 0);
+        } else {
+            type Adjust = unsafe extern "system" fn(*mut Rect, u32, i32, u32, u32) -> i32;
+            let f: Adjust = std::mem::transmute(f);
+            f(r, STYLE, 0, 0, dpi);
+        }
+    }
+}
+
+/// In place of a picture: why there's none.
+unsafe fn wait_text(st: &State) {
+    let hwnd = st.hwnd;
+    // SAFETY: our own window; the font is let go again.
     unsafe {
         let mut r = Rect::default();
         GetClientRect(hwnd, &mut r);
@@ -446,8 +556,20 @@ unsafe fn wait_text(hwnd: H) {
         FillRect(dc, &r, GetStockObject(4));
         SetTextColor(dc, 0x00ff_f0ee);
         SetBkMode(dc, 1);
-        let t = wide("Waiting for the picture...");
-        DrawTextW(dc, t.as_ptr(), -1, &mut r, 0x1 | 0x4 | 0x20);
+        let name = &st.name;
+        let t = wide(&if st.gone {
+            format!("Lost touch with {name}. It carries on by itself once that PC is back.")
+        } else {
+            format!("Waiting for the picture from {name}...")
+        });
+        let face = wide("Segoe UI");
+        let size = -(16 * dpi(hwnd) as i32 / 96);
+        let font = CreateFontW(size, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+        let was = SelectObject(dc, font);
+        // In the middle, a name's "&" as it is.
+        DrawTextW(dc, t.as_ptr(), -1, &mut r, 0x1 | 0x4 | 0x20 | 0x800);
+        SelectObject(dc, was);
+        DeleteObject(font);
         ReleaseDC(hwnd, dc);
     }
 }
@@ -457,28 +579,24 @@ unsafe fn flip(st: &mut State) {
     // SAFETY: our own window.
     unsafe {
         match st.before.take() {
-            Some(r) => {
+            Some(was) => {
                 SetWindowLongPtrW(st.hwnd, GWL_STYLE, (STYLE | VISIBLE) as isize);
-                SetWindowPos(
-                    st.hwnd,
-                    -2isize as H,
-                    r.left,
-                    r.top,
-                    r.right - r.left,
-                    r.bottom - r.top,
-                    0x20,
-                );
+                SetWindowPlacement(st.hwnd, &was);
+                SetWindowPos(st.hwnd, null_mut(), 0, 0, 0, 0, 0x1 | 0x2 | 0x4 | 0x20);
             }
             None => {
-                let mut r = Rect::default();
+                let mut was = Placement {
+                    length: std::mem::size_of::<Placement>() as u32,
+                    ..Placement::default()
+                };
                 let mut i: MonitorInfo = std::mem::zeroed();
                 i.size = std::mem::size_of::<MonitorInfo>() as u32;
-                if GetWindowRect(st.hwnd, &mut r) == 0
+                if GetWindowPlacement(st.hwnd, &mut was) == 0
                     || GetMonitorInfoW(MonitorFromWindow(st.hwnd, 2), &mut i) == 0
                 {
                     return;
                 }
-                st.before = Some(r);
+                st.before = Some(was);
                 SetWindowLongPtrW(st.hwnd, GWL_STYLE, (FULL | VISIBLE) as isize);
                 let m = i.monitor;
                 SetWindowPos(

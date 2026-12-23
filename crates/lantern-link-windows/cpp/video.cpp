@@ -150,6 +150,7 @@ struct Capture {
     Session *session = nullptr;
     ID3D11Texture2D *copy = nullptr;  // where the processor can read it
     Size2 size{0, 0}, copy_size{0, 0};
+    bool held = false;                // `copy` has a picture not given yet
 };
 
 void free_capture(Capture *c) {
@@ -184,6 +185,26 @@ bool open_device(Capture *c) {
     hr = plain->QueryInterface(kD3dDevice, reinterpret_cast<void **>(&c->shared));
     plain->Release();
     return SUCCEEDED(hr) && c->shared;
+}
+
+// Copy the picture that's held out. It stays held when `room` is too small:
+// a still window gives only one, and that one must not be lost.
+int give(Capture *c, std::uint8_t *out, std::size_t room, std::uint32_t *w, std::uint32_t *h) {
+    if (!c->held) return 0;
+    const Size2 s = c->copy_size;
+    const std::size_t row = static_cast<std::size_t>(s.w) * 4, need = row * static_cast<std::size_t>(s.h);
+    *w = static_cast<std::uint32_t>(s.w);
+    *h = static_cast<std::uint32_t>(s.h);
+    if (need > room) return 2;
+    c->held = false;
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (FAILED(c->context->Map(c->copy, 0, D3D11_MAP_READ, 0, &m))) return 0;
+    const bool ok = m.pData && m.RowPitch >= row;
+    if (ok) {
+        for (INT32 y = 0; y < s.h; y++) std::memcpy(out + row * static_cast<std::size_t>(y), static_cast<const std::uint8_t *>(m.pData) + static_cast<std::size_t>(m.RowPitch) * static_cast<std::size_t>(y), row);
+    }
+    c->context->Unmap(c->copy, 0);
+    return ok ? 1 : 0;
 }
 
 bool good_size(Size2 s) { return s.w > 0 && s.h > 0 && s.w <= kMaxSide && s.h <= kMaxSide; }
@@ -258,8 +279,7 @@ int ll_wgc_take(void *handle, std::uint8_t *out, std::size_t room, std::uint32_t
         }
         f = next;
     }
-    if (!f) return FAILED(c->device->GetDeviceRemovedReason()) ? -1 : 0;
-    int got = 0;
+    if (!f) return FAILED(c->device->GetDeviceRemovedReason()) ? -1 : give(c, out, room, w, h);
     Size2 now{0, 0};
     IInspectable *surface = nullptr;
     DxgiAccess *access = nullptr;
@@ -272,9 +292,6 @@ int ll_wgc_take(void *handle, std::uint8_t *out, std::size_t room, std::uint32_t
         // A window that just grew: this picture still has the old size, and
         // only what's really in it may be read.
         Size2 s{now.w < static_cast<INT32>(d.Width) ? now.w : static_cast<INT32>(d.Width), now.h < static_cast<INT32>(d.Height) ? now.h : static_cast<INT32>(d.Height)};
-        const std::size_t row = static_cast<std::size_t>(s.w) * 4, need = row * static_cast<std::size_t>(s.h);
-        *w = static_cast<std::uint32_t>(s.w);
-        *h = static_cast<std::uint32_t>(s.h);
         if (!c->copy || c->copy_size.w != s.w || c->copy_size.h != s.h) {
             drop(c->copy);
             D3D11_TEXTURE2D_DESC t{};
@@ -288,17 +305,10 @@ int ll_wgc_take(void *handle, std::uint8_t *out, std::size_t room, std::uint32_t
             if (FAILED(c->device->CreateTexture2D(&t, nullptr, &c->copy))) c->copy = nullptr;
             c->copy_size = s;
         }
-        if (need > room) {
-            got = 2;
-        } else if (c->copy) {
+        c->held = c->copy != nullptr;
+        if (c->copy) {
             const D3D11_BOX box{0, 0, 0, static_cast<UINT>(s.w), static_cast<UINT>(s.h), 1};
             c->context->CopySubresourceRegion(c->copy, 0, 0, 0, 0, picture, 0, &box);
-            D3D11_MAPPED_SUBRESOURCE m{};
-            if (SUCCEEDED(c->context->Map(c->copy, 0, D3D11_MAP_READ, 0, &m)) && m.pData && m.RowPitch >= row) {
-                for (INT32 y = 0; y < s.h; y++) std::memcpy(out + row * static_cast<std::size_t>(y), static_cast<const std::uint8_t *>(m.pData) + static_cast<std::size_t>(m.RowPitch) * static_cast<std::size_t>(y), row);
-                c->context->Unmap(c->copy, 0);
-                got = 1;
-            }
         }
     }
     drop(picture);
@@ -311,8 +321,8 @@ int ll_wgc_take(void *handle, std::uint8_t *out, std::size_t room, std::uint32_t
         c->size = now;
         if (FAILED(c->pool->Recreate(c->shared, kBgra, 2, now))) return -1;
     }
-    if (got == 0 && FAILED(c->device->GetDeviceRemovedReason())) return -1;
-    return got;
+    if (FAILED(c->device->GetDeviceRemovedReason())) return -1;
+    return give(c, out, room, w, h);
 }
 
 void ll_wgc_free(void *handle) { free_capture(static_cast<Capture *>(handle)); }
@@ -474,8 +484,9 @@ void *ll_cam_open(const wchar_t *id, int *why) {
         if (SUCCEEDED(hr) && (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) && !read_shape(c)) hr = E_FAIL;
     }
     if (FAILED(hr)) {
-        // 0xC00D3704 is MF_E_HW_MFT_FAILED_START_STREAMING.
-        *why = hr == E_ACCESSDENIED ? 1 : (hr == static_cast<HRESULT>(0xC00D3704L) || hr == HRESULT_FROM_WIN32(ERROR_BUSY) || hr == HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION)) ? 2 : 3;
+        // 0xC00D3704 is MF_E_HW_MFT_FAILED_START_STREAMING, 0xC00D3EA3
+        // MF_E_VIDEO_RECORDING_DEVICE_PREEMPTED.
+        *why = hr == E_ACCESSDENIED ? 1 : (hr == static_cast<HRESULT>(0xC00D3704L) || hr == static_cast<HRESULT>(0xC00D3EA3L) || hr == HRESULT_FROM_WIN32(ERROR_BUSY) || hr == HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION)) ? 2 : 3;
         free_camera(c);
         return nullptr;
     }

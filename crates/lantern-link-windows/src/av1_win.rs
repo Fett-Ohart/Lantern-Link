@@ -33,12 +33,19 @@ unsafe extern "C" {
     fn ll_av1_head(p: *mut c_void, out: *mut *const u8) -> usize;
     fn ll_av1_speed(p: *mut c_void, bps: u32) -> c_int;
     fn ll_av1_free(p: *mut c_void);
+    fn ll_av1_there() -> c_int;
 }
 
 /// Whatever graphics card this PC has.
 pub struct WindowsCard;
 
 impl Card for WindowsCard {
+    fn there(&self) -> bool {
+        ready();
+        // SAFETY: no arguments; this thread is ready for COM.
+        unsafe { ll_av1_there() != 0 }
+    }
+
     fn packer(
         &self,
         w: usize,

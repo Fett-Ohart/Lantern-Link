@@ -495,6 +495,19 @@ Packer *try_one(const System &sys, IMFActivate *made_by, IMFTransform *mft, bool
 
 extern "C" {
 
+// Whether Windows knows of a graphics card encoder for AV1. Starts nothing.
+int ll_av1_there() {
+    const System sys = look_up();
+    if (!sys.list) return 0;
+    const MFT_REGISTER_TYPE_INFO in = {MFMediaType_Video, MFVideoFormat_NV12}, out = {MFMediaType_Video, MFVideoFormat_AV1};
+    IMFActivate **found = nullptr;
+    UINT32 n = 0;
+    if (FAILED(sys.list(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER, &in, &out, &found, &n))) return 0;
+    for (UINT32 i = 0; i < n; i++) found[i]->Release();
+    CoTaskMemFree(found);
+    return n > 0;
+}
+
 // An AV1 encoder of this PC's graphics card, or null; `why` then says so in
 // a few plain words. w and h suit every card (multiples of 64 and 16).
 void *ll_av1_new(UINT32 w, UINT32 h, UINT32 fps, UINT32 bps, int text, char *why, size_t why_room) {
@@ -504,21 +517,27 @@ void *ll_av1_new(UINT32 w, UINT32 h, UINT32 fps, UINT32 bps, int text, char *why
         return nullptr;
     }
     const MFT_REGISTER_TYPE_INFO in = {MFMediaType_Video, MFVideoFormat_NV12}, out = {MFMediaType_Video, MFVideoFormat_AV1};
-    IMFActivate **found = nullptr;
-    UINT32 n = 0;
-    const HRESULT hr = sys.list(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER, &in, &out, &found, &n);
-    if (FAILED(hr) || !n) {
-        std::snprintf(why, why_room, "no graphics card here packs AV1");
-        CoTaskMemFree(found);
-        return nullptr;
-    }
     Packer *p = nullptr;
-    HRESULT bad = E_FAIL;
-    for (UINT32 i = 0; i < n; i++) {
-        for (int device = 1; !p && device >= 0; device--) p = try_one(sys, found[i], nullptr, device != 0, w, h, fps, bps, text != 0, &bad);
-        found[i]->Release();
+    HRESULT bad = S_OK;
+    // First sharing a graphics device with the encoder, then without. Listed
+    // anew each time: an encoder that was shut down may not start again.
+    for (int device = 1; !p && device >= 0; device--) {
+        IMFActivate **found = nullptr;
+        UINT32 n = 0;
+        const HRESULT hr = sys.list(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER, &in, &out, &found, &n);
+        if (FAILED(hr) || !n) {
+            std::snprintf(why, why_room, "no graphics card here packs AV1");
+            CoTaskMemFree(found);
+            return nullptr;
+        }
+        for (UINT32 i = 0; i < n; i++) {
+            HRESULT this_one = E_FAIL;
+            if (!p) p = try_one(sys, found[i], nullptr, device != 0, w, h, fps, bps, text != 0, &this_one);
+            if (!p && SUCCEEDED(bad)) bad = this_one;
+            found[i]->Release();
+        }
+        CoTaskMemFree(found);
     }
-    CoTaskMemFree(found);
     if (!p) std::snprintf(why, why_room, "the graphics card's encoder didn't start (%08lx)", static_cast<unsigned long>(bad));
     return p;
 }

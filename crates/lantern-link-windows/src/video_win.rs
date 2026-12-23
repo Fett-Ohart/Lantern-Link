@@ -227,6 +227,8 @@ fn windows() -> Vec<Thing> {
             DwmGetWindowAttribute(h, CLOAKED, (&mut cloaked as *mut u32).cast(), 4);
             let pid = pid_of(h);
             if IsWindowVisible(h) == 0
+                // A minimized window has no picture to show.
+                || IsIconic(h) != 0
                 || cloaked != 0
                 || (ex & APP == 0 && (ex & TOOL != 0 || !GetWindow(h, OWNER).is_null()))
                 || pid == std::process::id()
@@ -348,8 +350,12 @@ struct Watch {
 }
 
 impl Watch {
+    fn due(&self) -> bool {
+        self.at.elapsed() >= Duration::from_millis(250)
+    }
+
     fn gone(&mut self) -> bool {
-        if self.at.elapsed() < Duration::from_millis(250) {
+        if !self.due() {
             return false;
         }
         self.at = Instant::now();
@@ -359,7 +365,10 @@ impl Watch {
 
 /// Windows.Graphics.Capture.
 struct Modern {
+    /// Null while nobody watches: then Windows isn't reading anything.
     h: H,
+    /// The screen it reads: Windows makes a new one when screens change.
+    monitor: H,
     watch: Watch,
 }
 
@@ -369,27 +378,42 @@ unsafe impl Send for Modern {}
 
 impl Drop for Modern {
     fn drop(&mut self) {
-        // SAFETY: a live handle, freed once.
-        unsafe { ll_wgc_free(self.h) }
+        self.close();
     }
 }
 
+/// Windows' own number for a screen, now.
+fn monitor_of(t: &Target) -> H {
+    let Target::Screen(name) = t else {
+        return null_mut();
+    };
+    monitors()
+        .into_iter()
+        .find(|(_, i)| text(&i.device) == *name)
+        .map_or(null_mut(), |(m, _)| m as H)
+}
+
 impl Modern {
+    fn close(&mut self) {
+        let h = std::mem::replace(&mut self.h, null_mut());
+        if !h.is_null() {
+            // SAFETY: a live handle, freed once.
+            unsafe { ll_wgc_free(h) }
+        }
+    }
+
     fn open(t: &Target) -> Option<Modern> {
-        let (window, monitor) = match t {
-            Target::Window { h, .. } => (*h as H, null_mut()),
-            Target::Screen(name) => (
-                null_mut(),
-                monitors()
-                    .into_iter()
-                    .find(|(_, i)| text(&i.device) == *name)?
-                    .0 as H,
-            ),
+        let monitor = monitor_of(t);
+        let window = match t {
+            Target::Window { h, .. } => *h as H,
+            Target::Screen(_) if monitor.is_null() => return None,
+            Target::Screen(_) => null_mut(),
         };
         // SAFETY: a window or a screen of Windows' own; a bad one is refused.
         let h = unsafe { ll_wgc_new(window, monitor) };
         (!h.is_null()).then(|| Modern {
             h,
+            monitor,
             watch: Watch {
                 t: t.clone(),
                 at: Instant::now(),
@@ -416,8 +440,24 @@ fn take(out: &mut Taken, f: &dyn Fn(*mut u8, usize, &mut u32, &mut u32) -> i32) 
 }
 
 impl Eye for Modern {
+    fn rest(&mut self, wait: Duration) -> bool {
+        self.close();
+        std::thread::sleep(wait);
+        !self.watch.gone()
+    }
+
     fn look(&mut self, out: &mut Taken, wait: Duration) -> Look {
         let until = Instant::now() + wait;
+        if self.h.is_null() {
+            // Starts with a whole picture, also of something that's still.
+            match Modern::open(&self.watch.t) {
+                Some(mut new) => {
+                    self.h = std::mem::replace(&mut new.h, null_mut());
+                    self.monitor = new.monitor;
+                }
+                None => return Look::Gone,
+            }
+        }
         loop {
             // SAFETY: a live handle, and room for what's asked.
             match take(out, &|p, n, w, h| unsafe {
@@ -427,8 +467,15 @@ impl Eye for Modern {
                 -1 => return Look::Gone,
                 _ => {}
             }
-            if self.watch.gone() {
-                return Look::Gone;
+            if self.watch.due() {
+                if self.watch.gone() {
+                    return Look::Gone;
+                }
+                if monitor_of(&self.watch.t) != self.monitor {
+                    // Screens were changed around: read the new one.
+                    self.close();
+                    return Look::Same;
+                }
             }
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -543,6 +590,11 @@ impl Older {
 }
 
 impl Eye for Older {
+    fn rest(&mut self, wait: Duration) -> bool {
+        std::thread::sleep(wait);
+        self.t.place().is_some()
+    }
+
     fn look(&mut self, out: &mut Taken, wait: Duration) -> Look {
         std::thread::sleep(wait);
         let Some(r) = self.t.place() else {
@@ -605,20 +657,44 @@ impl Eye for Older {
     }
 }
 
-struct Camera(H);
+/// The camera, and its id to open it again: null while nobody watches, so
+/// its light is off.
+struct Camera(H, Vec<u16>);
 
 // SAFETY: as Modern's.
 unsafe impl Send for Camera {}
 
 impl Drop for Camera {
     fn drop(&mut self) {
-        // SAFETY: a live handle, freed once.
-        unsafe { ll_cam_free(self.0) }
+        self.close();
+    }
+}
+
+impl Camera {
+    fn close(&mut self) {
+        let h = std::mem::replace(&mut self.0, null_mut());
+        if !h.is_null() {
+            // SAFETY: a live handle, freed once.
+            unsafe { ll_cam_free(h) }
+        }
     }
 }
 
 impl Eye for Camera {
+    fn rest(&mut self, wait: Duration) -> bool {
+        self.close();
+        std::thread::sleep(wait);
+        true
+    }
+
     fn look(&mut self, out: &mut Taken, _: Duration) -> Look {
+        if self.0.is_null() {
+            // SAFETY: a text ended by a zero.
+            self.0 = unsafe { ll_cam_open(self.1.as_ptr(), &mut 0) };
+            if self.0.is_null() {
+                return Look::Gone;
+            }
+        }
         // SAFETY: a live handle, and room for what's asked.
         match take(out, &|p, n, w, h| unsafe {
             ll_cam_take(self.0, p, n, w, h)
@@ -641,7 +717,7 @@ fn open_camera(id: &str) -> Result<Box<dyn Eye>, Trouble> {
     // SAFETY: a text ended by a zero.
     let h = unsafe { ll_cam_open(id.as_ptr(), &mut why) };
     if !h.is_null() {
-        return Ok(Box::new(Camera(h)));
+        return Ok(Box::new(Camera(h, id)));
     }
     Err(Trouble::Why(match why {
         1 => "Windows doesn't let apps use the camera right now. Turn it on in Windows' Settings, Privacy, Camera (also for desktop apps), then try again.",

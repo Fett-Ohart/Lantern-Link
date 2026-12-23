@@ -1078,9 +1078,25 @@ struct Setup {
     thing: String,
     things: Value,
     problem: String,
+    /// What was picked has gone. Nothing takes its place by itself: the
+    /// wrong thing would be shown.
+    lost: bool,
 }
 
 impl Setup {
+    /// A new list came: keep what's picked, or start with the first.
+    fn keep(&mut self) {
+        let l = self.list();
+        if l.iter().any(|(id, _)| *id == self.thing) {
+            return;
+        }
+        self.lost |= !self.thing.is_empty();
+        self.thing = match l.first() {
+            Some((id, _)) if !self.lost => id.clone(),
+            _ => String::new(),
+        };
+    }
+
     /// The list for the kind being picked.
     fn list(&self) -> Vec<(String, String)> {
         let k = match self.kind.as_str() {
@@ -1097,13 +1113,9 @@ impl Setup {
             .collect()
     }
 
-    /// The entry picked, or the first one once that has gone.
+    /// The entry picked, if it's still there.
     fn picked(&self) -> Option<(String, String)> {
-        let l = self.list();
-        l.iter()
-            .find(|(id, _)| *id == self.thing)
-            .or(l.first())
-            .cloned()
+        self.list().into_iter().find(|(id, _)| *id == self.thing)
     }
 }
 
@@ -1230,11 +1242,17 @@ fn video_part(c: &mut Ctx, v: &View, p: &Value, name: &str, x: f32, y: f32, w: f
             return cy + 4.0 - y;
         };
         let picked = s.picked();
-        if let Some((_, l)) = &picked {
+        let some = !s.list().is_empty();
+        if some {
+            let l = picked.as_ref().map_or("Pick again", |(_, l)| l.as_str());
             c.pick(l, lx, cy, lw.min(420.0), Act::ShowThing(id.clone()));
             cy += 34.0 + 10.0;
         }
-        let about = match (b(&s.things, "ready"), picked.is_some(), s.kind.as_str()) {
+        if some && picked.is_none() && s.lost {
+            let t = "The one you picked isn't there any more. Pick again.";
+            cy += c.note(t, "warn", Tone::Warn, lx, cy, lw.min(600.0), 13.0) + 10.0;
+        }
+        let about = match (b(&s.things, "ready"), some, s.kind.as_str()) {
             (false, ..) => "Looking for what can be shown...",
             (_, false, "camera") => "No camera was found. Plug one in and it shows up here.",
             (_, false, "window") => "No open window was found. Open one and it shows up here.",
@@ -2147,6 +2165,13 @@ impl App {
     /// Hide the window; Lantern Link keeps running in the tray. The first
     /// time, Windows shows a short notice saying so.
     fn hide_to_tray(&mut self) {
+        if !self.showing.is_empty() {
+            // Windows tucks tray icons away, so while video is shown the
+            // window stays in the taskbar, with what it shows as its name.
+            // SAFETY: our own window.
+            unsafe { ShowWindow(self.hwnd, 6) };
+            return;
+        }
         // SAFETY: our own window and icon.
         unsafe {
             if GetFocus() != self.hwnd {
@@ -2487,6 +2512,7 @@ impl App {
                     && let Some(i) = self.menu(r, &items)
                 {
                     self.setup.thing = list[i].0.clone();
+                    self.setup.lost = false;
                 }
             }
             Act::ShowStart(id) => {
@@ -2522,6 +2548,7 @@ impl App {
     fn look_for_things(&mut self) {
         if !self.setup.kind.is_empty() {
             self.setup.things = self.call("videoThings", json!([]));
+            self.setup.keep();
         }
     }
 
@@ -2571,12 +2598,16 @@ impl App {
                 let w = VideoWindow::open(
                     self.engine.watched(),
                     id.clone(),
-                    format!("{name}: {what}"),
+                    name.to_string(),
+                    what,
                     self.hwnd as usize,
                     WM_APP_UNWATCH,
                     self.numbers,
                 );
                 self.watching.insert(id.clone(), (self.numbers, w));
+            }
+            if let Some((_, w)) = self.watching.get(&id) {
+                w.away(!b(p, "online"));
             }
             if !offered.is_empty() && offered != was.0 && !b(vid, "watching") {
                 self.tell(
@@ -2604,6 +2635,13 @@ impl App {
         if showing != self.showing {
             self.showing = showing;
             self.tray_sign();
+            let name = if self.showing.is_empty() {
+                "Lantern Link".to_string()
+            } else {
+                format!("{} - Lantern Link", self.showing)
+            };
+            // SAFETY: our own window, and a text ended by a zero.
+            unsafe { SetWindowTextW(self.hwnd, crate::video_win::wide(&name).as_ptr()) };
         }
     }
 
