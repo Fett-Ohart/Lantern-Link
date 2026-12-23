@@ -950,6 +950,8 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
     let id = s_of(p, "id");
     let name = pc_name(&p["name"]);
     let online = b(p, "online");
+    // It was there a moment ago and doesn't answer right now.
+    let quiet = b(p, "quiet");
     let paused = b(p, "paused");
     let mode = match s_of(p, "mode") {
         "" => "off".to_string(),
@@ -986,12 +988,14 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
             }
         } else if paused {
             "Paused"
+        } else if quiet {
+            "Trying to reach it..."
         } else {
             "● Connected"
         };
         let sw = c.width(state, 13.0, Weight::Regular);
-        c.line(state, x + 38.0, cy, (w - 38.0).min(sw + 4.0), 20.0, 13.0, Weight::Regular, if online && !paused { OK } else { DIM }, Align::Left);
-        if online && !paused {
+        c.line(state, x + 38.0, cy, (w - 38.0).min(sw + 4.0), 20.0, 13.0, Weight::Regular, if online && !paused && !quiet { OK } else { DIM }, Align::Left);
+        if online && !paused && !quiet {
             let locked = p["locked"].as_bool().unwrap_or(b(s, "lockOn") || away);
             let lock = format!(
                 "  {}{} · delay {} ms",
@@ -1207,7 +1211,7 @@ fn video_part(c: &mut Ctx, v: &View, p: &Value, name: &str, x: f32, y: f32, w: f
     }
     let out = s_of(vid, "out");
     let setup = (v.setup.pc == id && out.is_empty()).then_some(v.setup);
-    if !b(vid, "can") {
+    if !b(vid, "can") && out.is_empty() {
         if labelled || !b(vid, "old") {
             return cy + 4.0 - y;
         }
@@ -1292,10 +1296,14 @@ fn video_part(c: &mut Ctx, v: &View, p: &Value, name: &str, x: f32, y: f32, w: f
         );
         cy += 36.0 + 12.0;
     } else {
-        let what = thing_words(s_of(vid, "what"), true);
+        let what = match s_of(vid, "words") {
+            "" => thing_words(s_of(vid, "what"), true),
+            w => w,
+        };
         let n = |k: &str| vid[k].as_u64().unwrap_or(0);
         let t = match out {
             "opening" => format!("Starting to show {what}"),
+            _ if b(p, "quiet") => format!("Showing {what} · trying to reach {name}"),
             "waiting" => format!("Showing {what} · nobody has pressed Watch there yet"),
             _ if n("w") > 0 => format!(
                 "Showing {what} · {} x {}, {} a second{}",
@@ -1341,6 +1349,12 @@ fn video_part(c: &mut Ctx, v: &View, p: &Value, name: &str, x: f32, y: f32, w: f
             Act::ShowStop(id.clone()),
         );
         cy = by + 36.0 + 10.0;
+        if b(vid, "hidden") && s_of(vid, "out") == "on" {
+            let t = format!(
+                "That window is minimized, so {name} sees nothing new. Open it again to go on."
+            );
+            cy += c.note(&t, "warn", Tone::Warn, lx, cy, lw.min(600.0), 13.0) + 10.0;
+        }
         if b(vid, "less") {
             cy += c.note(
                 "Made smaller or slower for now, so it keeps up with the network and this PC.",
@@ -1419,7 +1433,7 @@ fn video_part(c: &mut Ctx, v: &View, p: &Value, name: &str, x: f32, y: f32, w: f
 }
 
 /// What this PC shows right now, in one line; "" when nothing.
-fn showing_text(s: &Value) -> String {
+fn showing_text(s: &Value, named: bool) -> String {
     let list: Vec<&Value> = s["peers"]
         .as_array()
         .into_iter()
@@ -1434,11 +1448,11 @@ fn showing_text(s: &Value) -> String {
             } else {
                 "Showing"
             };
-            format!(
-                "{start} {} to {}",
-                thing_words(sv(&p["video"], "what"), true),
-                pc_name(&p["name"])
-            )
+            let what = match sv(&p["video"], "words") {
+                w if named && !w.is_empty() => w,
+                _ => thing_words(sv(&p["video"], "what"), true),
+            };
+            format!("{start} {what} to {}", pc_name(&p["name"]))
         }
         more => format!("Showing video to {} PCs", more.len()),
     }
@@ -2655,7 +2669,7 @@ impl App {
                 self.watching.insert(id.clone(), (self.numbers, w));
             }
             if let Some((_, w)) = self.watching.get(&id) {
-                w.away(!b(p, "online"));
+                w.away(!b(p, "online") || b(p, "quiet"));
             }
             if !offered.is_empty() && offered != was.0 && !b(vid, "watching") {
                 self.tell_once(
@@ -2672,7 +2686,11 @@ impl App {
                 );
             }
             // While a PC is out of touch its offer is unknown, not gone.
-            let offered = if b(p, "online") { offered } else { was.0 };
+            let offered = if b(p, "online") && !b(p, "quiet") {
+                offered
+            } else {
+                was.0
+            };
             said.insert(id, (offered, out));
         }
         self.said = said;
@@ -2681,7 +2699,8 @@ impl App {
                 .iter()
                 .any(|p| sv(p, "id") == id && b(&p["video"], "watching"))
         });
-        let showing = showing_text(&self.snap);
+        // Without its name, for the window's title and the tray.
+        let showing = showing_text(&self.snap, false);
         if showing != self.showing {
             self.showing = showing;
             self.tray_sign();
@@ -2802,7 +2821,7 @@ impl App {
                     let stop = "Stop showing";
                     let bw = ctx.width(stop, 13.0, Weight::SemiBold) + 32.0;
                     ctx.line(
-                        &self.showing,
+                        &showing_text(&self.snap, true),
                         left + 46.0,
                         0.0,
                         w - left - 46.0 - bw - 30.0,

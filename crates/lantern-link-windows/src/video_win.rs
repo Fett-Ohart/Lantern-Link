@@ -194,23 +194,17 @@ fn monitors() -> Vec<(usize, MonitorInfo)> {
 
 fn screens() -> Vec<Thing> {
     let all = monitors();
-    let one = all.len() == 1;
+    let at = |i: &MonitorInfo| {
+        let m = &i.monitor;
+        [m.left, m.top, m.right - m.left, m.bottom - m.top]
+    };
+    let list: Vec<_> = all.iter().map(|(_, i)| (at(i), i.flags & 1 != 0)).collect();
+    let names = lantern_video::live::screen_names(&list);
     all.iter()
-        .enumerate()
-        .map(|(n, (_, i))| {
-            let (w, h) = (
-                i.monitor.right - i.monitor.left,
-                i.monitor.bottom - i.monitor.top,
-            );
-            let name = match (one, i.flags & 1 != 0) {
-                (true, _) => "Your screen".to_string(),
-                (_, true) => format!("Screen {} (main)", n + 1),
-                _ => format!("Screen {}", n + 1),
-            };
-            Thing {
-                id: format!("m:{}", text(&i.device)),
-                label: format!("{name}, {w} x {h}"),
-            }
+        .zip(names)
+        .map(|((_, i), label)| Thing {
+            id: format!("m:{}", text(&i.device)),
+            label,
         })
         .collect()
 }
@@ -520,7 +514,16 @@ fn take(out: &mut Taken, f: &dyn Fn(*mut u8, usize, &mut u32, &mut u32) -> i32) 
     got
 }
 
+fn minimized(t: &Target) -> bool {
+    // SAFETY: plain question.
+    matches!(t, Target::Window { h, .. } if unsafe { IsIconic(*h as H) } != 0)
+}
+
 impl Eye for Modern {
+    fn hidden(&self) -> bool {
+        minimized(&self.watch.t)
+    }
+
     fn rest(&mut self, wait: Duration) -> bool {
         self.close();
         std::thread::sleep(wait);
@@ -693,6 +696,10 @@ impl Older {
 }
 
 impl Eye for Older {
+    fn hidden(&self) -> bool {
+        minimized(&self.watch.t)
+    }
+
     fn rest(&mut self, wait: Duration) -> bool {
         std::thread::sleep(wait);
         self.watch.place().is_some()
