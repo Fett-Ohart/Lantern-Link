@@ -6,7 +6,7 @@
 #
 # The folder gets Lantern Link's own license (GPL-3.0-or-later), the
 # notices, and the license texts of everything copied into the program:
-# CXX-Qt, CXX, snow, spake2, the Manrope font, the Solar icons, and every
+# CXX-Qt, CXX, snow, spake2, libvpx, the Manrope font, the Solar icons, and every
 # Rust library (rust-crates.txt, made by gather.py). Nothing is downloaded,
 # so it works in offline package builds.
 set -eu
@@ -26,6 +26,8 @@ put crates/cxx/cxx/LICENSE-MIT licenses/cxx/LICENSE-MIT
 put crates/cxx/cxx/LICENSE-APACHE licenses/cxx/LICENSE-APACHE
 put crates/snow/LICENSE-MIT licenses/snow/LICENSE-MIT
 put crates/snow/LICENSE-APACHE licenses/snow/LICENSE-APACHE
+put crates/libvpx/LICENSE licenses/libvpx/LICENSE
+put crates/libvpx/PATENTS licenses/libvpx/PATENTS
 put crates/spake2/LICENSE-MIT licenses/spake2/LICENSE-MIT
 put crates/spake2/LICENSE-APACHE licenses/spake2/LICENSE-APACHE
 put app/qml/LanternLink/fonts/OFL.txt licenses/manrope-font/OFL.txt

@@ -4,7 +4,7 @@
 
 # Lantern Link
 
-Lantern Link sends live sound from one of your PCs to another, with very
+Lantern Link sends live sound, and video if you like, from one of your PCs to another, with very
 little delay: across your home network, or over the internet to a PC in
 another home. Pair two PCs once with a six-digit code and they remember
 each other. The sound between them is locked (encrypted) by
@@ -48,6 +48,11 @@ can use it to:
 - **At home or in another home:** at home there is nothing to set up. For a
   PC somewhere else, see
   [Linking with a PC in another home](#linking-with-a-pc-in-another-home).
+- **Video too:** show a screen, one window or a camera to a paired PC. Nothing
+  is sent until you press Start showing and someone there presses Watch, a red
+  bar shows the whole time it's on, and video is always locked (see
+  [docs/VIDEO.md](docs/VIDEO.md)). New, and not yet tried between two real
+  PCs.
 - **Locked by default:** the sound is encrypted between your PCs, and
   always over the internet.
 - **Stays out of the way:** it can start when you log in and wait in the
@@ -87,7 +92,8 @@ The other looks:
 | --- | --- | --- |
 | <img src="assets/app/your-pcs-ember.png" alt="Your PCs in the Ember look"> | <img src="assets/app/your-pcs-daylight.png" alt="Your PCs in the Daylight look"> | <img src="assets/app/your-pcs-console.png" alt="Your PCs in the Console look"> |
 
-To build the app (needs Rust, Qt 6 and PipeWire's development files):
+To build the app (needs Rust, Qt 6 and PipeWire's development files, a C
+compiler, make, perl and nasm):
 
 ```
 cargo build --release -p lantern-link-app
@@ -241,6 +247,8 @@ Lantern Link is free and open, and help of any size is welcome.
   and privacy-safe reports. Plain Rust with no outside libraries.
 - `crates/lantern-lock`: the lock: SPAKE2 for the code, Noise for keys and
   sealing, and the key file.
+- `crates/lantern-video`: packs and unpacks video, with `crates/libvpx`, our
+  copy of Google's VP9 library.
 - `crates/snow`, `crates/spake2`: the copied security libraries, with their
   licenses and `UPSTREAM.md` notes.
 - `crates/cxx`, `crates/cxx-qt`: the copied libraries that join the app's

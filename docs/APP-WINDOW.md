@@ -44,11 +44,13 @@ they fail if the window prints any QML or JavaScript warning.
 | Rail | Page | File |
 | --- | --- | --- |
 | (first start) | Welcome | `WelcomePage.qml` |
-| Your PCs | paired PCs, what each sends or receives, Lock the sound | `PcsPage.qml`, `PeerCard.qml` |
+| Your PCs | paired PCs, what each sends or receives, video, Lock the sound | `PcsPage.qml`, `PeerCard.qml`, `VideoPart.qml` |
+| (every page) | a red bar while video is shown | `ShowingBar.qml` |
+| own window | the video of a PC being watched | `VideoWindow.qml`, `VideoPicture.qml` |
 | Add a PC | PCs found at home, or an address; this PC then shows a six-digit code to type on the other one. When another PC starts pairing, this page asks for the code it shows. | `AddPage.qml`, `CodeBoxes.qml` |
 | A PC in another home | linking over the internet, router state, this home's address (hidden until Show), connecting to theirs | `AwayPage.qml` |
 | Settings | look, this PC's Link name, window and tray, Report a problem, credits | `SettingsPage.qml` |
-| tray | status, Hide/Show, Pause all sound, Settings, Quit | `Tray.qml` |
+| tray | status, Stop showing video (while it is shown), Hide/Show, Pause all PCs, Settings, Quit | `Tray.qml` |
 
 `plat` is `"linux"` or `"windows"`; on Windows the wording changes where the
 two systems differ. Windows has no Lantern Link sound device yet (it would
@@ -74,6 +76,8 @@ shows up through the properties. `revision` goes up whenever `peers` or
 | `metering` | bool | set by the window: true only while Your PCs is on screen and a paired PC is online, not paused and not set to Off. False while hidden, minimized or on another page, so meters stop. |
 | `revision`, `levelTick` | int | change counters for redraws |
 | `peers` | list | paired PCs: `{id, name, online, paused, mode, source, mic, mix, output, delayMs, away, locked, flowing, theyPlay}`; `away` is true for a PC in another home (its sound is always locked); `locked` (optional) is whether its sound is locked right now, which needs both PCs to turn the lock off before it's false. Without it the card goes by `lockOn`. `flowing` (optional) is false when no sound moves between the two PCs right now: the card then shows no delay, since the figure would be an old one. `theyPlay` (optional) is false when the other PC isn't set to play this PC's sound (or has paused it): a PC set to Sends to it or Both then shows a short note saying where to change that. |
+| `peers[].video` | object | video with that PC (docs/VIDEO.md): `can` (it can show it), `out` (`""` not shown, `opening`, `waiting` for Watch there, `on`), `what` (`screen`, `window`, `camera`), `w`, `h`, `fps` (what's sent now), `less` (made smaller to keep up), `note` (why it stopped by itself), `rows`, `rate`, `sharp` (the chosen quality), `offered` (what that PC shows, or `""`), `watching`, `camera` (its picture is also a camera for other apps) |
+| `videoSource` | url | the QML file that draws the pictures (`VideoPicture.qml`); empty in the pretend backend |
 | `found` | list | unpaired PCs at home running Lantern Link: `{id, name}` |
 | `mics`, `outputs` | list of strings | microphones to send, outputs to play on |
 | `pairState` | string | `idle`, `showing` (this PC started pairing with Pair or Connect: show `shownCode` for the other PC to type), `code` (another PC asked to pair: type the code it shows; the window opens Add a PC and comes up from the tray, a minimized state or behind other windows), `done`, `failed`. This is the way round the Link core pairs: the PC that starts shows the code. Only one pairing runs at a time: a second request is refused while one is `showing` or `code`, and none is taken while the welcome page is up. |
@@ -100,6 +104,10 @@ Lantern Audio mix) is `stream`, `personal` or `chat`.
 | --- | --- | --- |
 | `peer(id)` | object or null | one paired PC |
 | `setMode(id, mode)`, `setSource(id, source)`, `setMix(id, mix)` | bool | false for an unknown PC or value; `lantern` is refused when Lantern Audio isn't running. If Lantern Audio stops while a PC sends one of its mixes, the backend should send everything you hear instead; the window already shows it that way. |
+| `videoThings()` | object | what can be shown here, read in the background: `{ready, asksScreen, asksWindow, screens, windows, cameras}`; the lists hold `{id, label}`. `asksScreen` and `asksWindow`: the desktop's own dialog picks, so there's no list. Asked once a second while something is being picked. |
+| `videoStart(id, what, thing)` | string | "" when it started, or a plain reason. `thing` is an id from the list, or "" where the desktop asks. |
+| `videoStop(id)`, `videoWatch(id, on)` | bool | stop showing; watch or stop watching (false when nothing is offered) |
+| `videoQuality(id, rows, rate, sharp)` | bool | rows 720, 1080, 1440 or 2160; rate 30 or 60. Works while it's shown too, and is kept. |
 | `setMic(id, index)`, `setOutput(id, index)` | bool | index into `mics` / `outputs` |
 | `setPaused(id, on)` | bool | pause one PC's sound |
 | `remove(id)` | bool | forget a paired PC and its keys (the window asks first) |
@@ -120,7 +128,7 @@ Lantern Audio mix) is `stream`, `personal` or `chat`.
   another home" is turned off and on.
 - Report a problem holds no names, addresses, codes or keys.
 - Leaving a page closes its (?) bubbles and any "Remove?" question, clears old error text, and moves keyboard focus off the page, so typing never changes something you can't see.
-- Pause all sound (tray) pauses every paired PC, so it can always be undone.
+- Pause all PCs (tray) pauses every paired PC, so it can always be undone.
 - The pretend backend uses made-up names (Desk PC, Stream PC, Laptop,
   Living room PC, Media PC) and a documentation-only address (203.0.113.24; the tests also type
   198.51.100.7), so the pictures show nothing real. `simIncoming()` (another PC asks to

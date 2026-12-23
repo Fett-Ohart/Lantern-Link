@@ -66,14 +66,15 @@ Architecture: $arch
 Maintainer: Joshua C <107557387+Fett-Ohart@users.noreply.github.com>
 Installed-Size: $size
 Depends: $shlibs, $qml
-Recommends: pipewire, wireplumber, qt6-wayland
+Recommends: pipewire, wireplumber, qt6-wayland, xdg-desktop-portal
 Section: sound
 Priority: optional
 Homepage: https://github.com/Fett-Ohart/Lantern-Link
 Description: Send sound between your own PCs
  Lantern Link sends sound between your own PCs, at home or in another
  home. Pair two PCs once with a short code, then pick for each one whether
- it sends, receives or both. Made for Lantern Audio, and works on its own
+ it sends, receives or both. It can also show a screen, a window or a
+ camera on the other PC. Made for Lantern Audio, and works on its own
  too. It is not made by or affiliated with Beacn.
 CTRL
 
