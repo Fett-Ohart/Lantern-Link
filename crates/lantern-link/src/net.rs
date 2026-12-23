@@ -546,6 +546,43 @@ pub fn interfaces() -> Vec<Interface> {
     Vec::new()
 }
 
+/// Ask the system to hold more packets for this socket than it does by
+/// default (up to 4 MB, less where it allows less), so a burst of video that
+/// comes while this PC is busy for a moment isn't thrown away. Not getting it
+/// is no problem: lost pieces are sent again.
+pub fn more_room(sock: &std::net::UdpSocket) {
+    const WANT: i32 = 4 << 20;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        unsafe extern "C" {
+            fn setsockopt(fd: i32, level: i32, name: i32, value: *const i32, len: u32) -> i32;
+        }
+        const SOL_SOCKET: i32 = 1;
+        // SO_SNDBUF and SO_RCVBUF.
+        for name in [7, 8] {
+            // SAFETY: a live socket, and a number that outlives the call.
+            unsafe { setsockopt(sock.as_raw_fd(), SOL_SOCKET, name, &WANT, 4) };
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        #[link(name = "ws2_32")]
+        unsafe extern "system" {
+            fn setsockopt(s: usize, level: i32, name: i32, value: *const i32, len: i32) -> i32;
+        }
+        const SOL_SOCKET: i32 = 0xffff;
+        // SO_SNDBUF and SO_RCVBUF.
+        for name in [0x1001, 0x1002] {
+            // SAFETY: a live socket, and a number that outlives the call.
+            unsafe { setsockopt(sock.as_raw_socket() as usize, SOL_SOCKET, name, &WANT, 4) };
+        }
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let _ = (sock, WANT);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

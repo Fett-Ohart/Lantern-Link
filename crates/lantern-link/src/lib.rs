@@ -12,3 +12,4 @@ pub mod net;
 pub mod report;
 pub mod test_sound;
 pub mod upnp;
+pub mod video;
