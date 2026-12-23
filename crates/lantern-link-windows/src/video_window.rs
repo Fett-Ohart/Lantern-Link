@@ -566,8 +566,19 @@ unsafe fn wait_text(st: &State) {
         let size = -(16 * dpi(hwnd) as i32 / 96);
         let font = CreateFontW(size, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
         let was = SelectObject(dc, font);
-        // In the middle, a name's "&" as it is.
-        DrawTextW(dc, t.as_ptr(), -1, &mut r, 0x1 | 0x4 | 0x20 | 0x800);
+        // In the middle, on as many lines as it takes, a name's "&" as it is.
+        const HOW: u32 = 0x1 | 0x10 | 0x800;
+        let (w, h) = (r.right, r.bottom);
+        r.right = (w - 40).max(40);
+        DrawTextW(dc, t.as_ptr(), -1, &mut r, HOW | 0x400);
+        let (tw, th) = (r.right, r.bottom);
+        r = Rect {
+            left: (w - tw) / 2,
+            top: (h - th) / 2,
+            right: (w + tw) / 2 + 1,
+            bottom: (h + th) / 2 + 1,
+        };
+        DrawTextW(dc, t.as_ptr(), -1, &mut r, HOW);
         SelectObject(dc, was);
         DeleteObject(font);
         ReleaseDC(hwnd, dc);
