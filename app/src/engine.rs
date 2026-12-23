@@ -2328,6 +2328,9 @@ impl Engine {
                         if !on && s.pair.busy() && !s.pair.away {
                             s.fail_pairing("Pairing stopped because \"Link with my PCs at home\" was turned off.");
                         }
+                        if !on {
+                            s.video_goodbye(false);
+                        }
                         if let Some(l) = s.link.as_mut() {
                             l.set_allow_home(on);
                         }
@@ -2360,6 +2363,7 @@ impl Engine {
                                 }
                             }
                         } else {
+                            s.video_goodbye(false);
                             s.restart_without_switched_off();
                         }
                         // The old run stops: turned off, its opening closes
@@ -2463,6 +2467,7 @@ impl Drop for Engine {
         // Close the router's opening (if any), waiting for it since the app
         // is about to end, and Link's port.
         let (router, closing) = self.with(|s| {
+            s.video_goodbye(true);
             s.video.finish();
             s.link = None;
             (s.router.take(), std::mem::take(&mut s.closing))

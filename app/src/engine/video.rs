@@ -387,6 +387,19 @@ impl State {
         }
     }
 
+    /// The app closes (`all`), or linking with some PCs was just switched
+    /// off: while they can still be reached, the ones that watch hear that
+    /// nothing more comes, so they don't wait for it.
+    pub(super) fn video_goodbye(&mut self, all: bool) {
+        let gone = |p: &&SavedPc| all || !self.video_allowed(p);
+        let ids: Vec<_> = self.saved.iter().filter(gone).map(|p| p.id()).collect();
+        if let Some(l) = self.link.as_mut() {
+            for id in ids {
+                l.withdraw_video(id);
+            }
+        }
+    }
+
     /// Watch what a paired PC shows, or stop.
     pub(super) fn video_watch(&mut self, id: LinkId, on: bool) -> bool {
         if !on {
