@@ -194,8 +194,7 @@ ApplicationWindow {
     function tellOnce(key, title, text) {
         var now = Date.now()
         if (toldAt[key] !== undefined && now - toldAt[key] < 20000) return
-        toldAt[key] = now
-        tell(title, text)
+        if (tell(title, text)) toldAt[key] = now
     }
     function followVideo() {
         var said = {}
@@ -208,15 +207,20 @@ ApplicationWindow {
             var was = saidOf[p.id] || ({ offered: "", out: "" })
             // While a PC is out of touch its offer is unknown, not gone.
             said[p.id] = { offered: p.online ? (v.offered || "") : was.offered, out: v.out || "" }
-            if (v.offered && v.offered !== was.offered && v.watching !== true) tellOnce(p.id + ":offer", videoWords(p, v.offered, "wants to show you its", "wants to show you a"), "Open Lantern Link and press Watch to see it.")
-            if (v.out === "on" && was.out !== "on") tellOnce(p.id + ":watch", (p.name || "The other PC") + " is watching " + (v.what === "window" ? "a window of yours" : "your " + (v.what || "screen")), "Press Stop showing in Lantern Link to end it.")
+            if (v.offered && v.offered !== was.offered && v.watching !== true) tellOnce(p.id + ":offer:" + v.offered, videoWords(p, v.offered, "wants to show you its", "wants to show you a"), "Open Lantern Link and press Watch to see it.")
+            if (v.out === "on" && was.out !== "on") tellOnce(p.id + ":watch:" + v.what, (p.name || "The other PC") + " is watching " + (v.what === "window" ? "a window of yours" : "your " + (v.what || "screen")), "Press Stop showing in Lantern Link to end it.")
         }
         for (var j = watching.count - 1; j >= 0; j--) if (!link || !link.peer(watching.get(j).wid)) watching.remove(j)
         saidOf = said
     }
     function videoWords(p, what, its, a) { return (p.name || "The other PC") + " " + (what === "window" ? a : its) + " " + (what === "window" ? "window" : what) }
-    // A small desktop message, only while the window isn't in front.
-    function tell(title, text) { if (!inFront && trayLoader.item && trayLoader.item.available) trayLoader.item.showMessage(title, text) }
+    // A small desktop message, only while the window isn't in front. Whether
+    // it was shown.
+    function tell(title, text) {
+        if (inFront || !trayLoader.item || !trayLoader.item.available) return false
+        trayLoader.item.showMessage(title, text)
+        return true
+    }
     Connections { target: window.link; function onRevisionChanged() { window.followVideo() } }
     // Meters only move while they can be seen: Your PCs on screen, with a
     // PC online that sound can move with (not paused or set to Off).

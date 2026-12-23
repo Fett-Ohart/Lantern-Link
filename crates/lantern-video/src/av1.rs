@@ -79,7 +79,10 @@ fn parts(data: &[u8]) -> impl Iterator<Item = u8> + '_ {
 /// Whether it holds one picture at most. A paired PC that means harm could
 /// put thousands in one packet, most never shown, to keep this one busy.
 fn one_picture(data: &[u8]) -> bool {
-    parts(data).filter(|k| matches!(k, 3 | 6)).nth(1).is_none()
+    parts(data)
+        .filter(|k| matches!(k, 3 | 6 | 7))
+        .nth(1)
+        .is_none()
 }
 
 /// Whether a packed picture brings the sequence header, which tells a reader

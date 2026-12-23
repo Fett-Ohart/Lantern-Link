@@ -81,10 +81,17 @@ pub fn most_bps(w: Wish) -> u32 {
         .clamp(3e6, 80e6) as u32
 }
 
-/// A size that was too much is tried again after this long, then twice as
-/// long, up to a quarter of an hour.
+/// There has to be room for this long before it goes up, at most this long
+/// after it didn't last, which is when it went down again this soon.
+const WAIT_US: u64 = 3_000_000;
+const WAIT_MOST_US: u64 = 90_000_000;
+const LASTED_US: u64 = 15_000_000;
+
+/// A size that was too much is tried again after this long. When that goes
+/// wrong too, twice as long, up to a quarter of an hour.
 const BUSY_US: u64 = 60_000_000;
 const BUSY_MOST_US: u64 = 960_000_000;
+const AGAIN_US: u64 = 120_000_000;
 
 /// Picks the plan, and only changes it when it's clearly worth it: every
 /// change of size starts with a key frame.
@@ -99,6 +106,10 @@ pub struct Planner {
     busy_for: u64,
     slow: u32,
     good_since: u64,
+    /// When it last went up, and how long there has to be room first: longer
+    /// each time that didn't last.
+    went_up: u64,
+    wait: u64,
     /// When the other PC may be listened to again.
     told: u64,
 }
@@ -119,6 +130,8 @@ impl Planner {
             busy_for: BUSY_US,
             slow: 0,
             good_since: 0,
+            went_up: 0,
+            wait: WAIT_US,
             told: 0,
         }
     }
@@ -139,8 +152,17 @@ impl Planner {
         }
         self.at += 1;
         self.busy = self.at;
+        if now >= self.busy_until {
+            // Not still the same bad spell. Soon after the last one, trying
+            // again was what went wrong.
+            let again = self.busy_until != 0 && now - self.busy_until < AGAIN_US;
+            self.busy_for = if again {
+                (self.busy_for * 2).min(BUSY_MOST_US)
+            } else {
+                BUSY_US
+            };
+        }
         self.busy_until = now + self.busy_for;
-        self.busy_for = (self.busy_for * 2).min(BUSY_MOST_US);
         self.good_since = 0;
         true
     }
@@ -179,14 +201,23 @@ impl Planner {
                 self.at += 1;
             }
             self.good_since = 0;
+            if self.went_up != 0 {
+                self.wait = if now - self.went_up < LASTED_US {
+                    (self.wait * 3).min(WAIT_MOST_US)
+                } else {
+                    WAIT_US
+                };
+                self.went_up = 0;
+            }
             return true;
         }
-        // Up again once there has been room for three seconds.
+        // Up again once there has been room for a while.
         if self.at > self.busy && bps as f64 > need(self.at - 1) * 1.1 {
             if self.good_since == 0 {
                 self.good_since = now.max(1);
-            } else if now - self.good_since > 3_000_000 {
+            } else if now - self.good_since > self.wait {
                 self.at -= 1;
+                self.went_up = now;
                 self.good_since = 0;
                 return true;
             }
