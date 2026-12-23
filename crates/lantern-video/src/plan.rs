@@ -81,11 +81,12 @@ pub fn most_bps(w: Wish) -> u32 {
         .clamp(3e6, 80e6) as u32
 }
 
-/// There has to be room for this long before it goes up, at most this long
-/// after it didn't last, which is when it went down again this soon.
+/// There has to be room for this long before it goes up. After a size that
+/// didn't last, which is when it went down again this soon, it takes longer,
+/// at most this long, until one lasts.
 const WAIT_US: u64 = 3_000_000;
-const WAIT_MOST_US: u64 = 90_000_000;
-const LASTED_US: u64 = 15_000_000;
+const WAIT_MOST_US: u64 = 12_000_000;
+const LASTED_US: u64 = 8_000_000;
 
 /// A size that was too much is tried again after this long. When that goes
 /// wrong too, twice as long, up to a quarter of an hour.
@@ -211,6 +212,10 @@ impl Planner {
             }
             return true;
         }
+        // The size it went up to lasted: no reason to wait longer next time.
+        if self.went_up != 0 && now - self.went_up > LASTED_US {
+            (self.went_up, self.wait) = (0, WAIT_US);
+        }
         // Up again once there has been room for a while.
         if self.at > self.busy && bps as f64 > need(self.at - 1) * 1.1 {
             if self.good_since == 0 {
@@ -306,6 +311,25 @@ mod tests {
         }
         assert_eq!(p.plan().max.1, 1080);
         assert_eq!(p.plan().fps, 60);
+    }
+
+    #[test]
+    fn many_bad_moments_dont_keep_it_small() {
+        let mut p = Planner::new(HD, 20_000_000);
+        let mut now = 1;
+        let mut look = |p: &mut Planner, ms: u64, bps| {
+            for _ in 0..ms / 16 {
+                now += 16_000;
+                p.look(now, bps, 5000);
+            }
+        };
+        for _ in 0..10 {
+            look(&mut p, 2000, 900_000);
+            look(&mut p, 5000, 20_000_000);
+        }
+        // The first step up takes longer by now, the others don't.
+        look(&mut p, 45_000, 20_000_000);
+        assert_eq!((p.plan().max.1, p.plan().fps), (1080, 60));
     }
 
     #[test]
