@@ -31,6 +31,16 @@ pub(crate) struct Rect {
 }
 
 #[repr(C)]
+struct DisplayDevice {
+    size: u32,
+    name: [u16; 32],
+    words: [u16; 128],
+    state: u32,
+    id: [u16; 128],
+    key: [u16; 128],
+}
+
+#[repr(C)]
 pub(crate) struct MonitorInfo {
     pub size: u32,
     pub monitor: Rect,
@@ -82,6 +92,7 @@ unsafe extern "system" {
         f: unsafe extern "system" fn(H, H, *mut Rect, isize) -> i32,
         l: isize,
     ) -> i32;
+    fn EnumDisplayDevicesW(name: *const u16, n: u32, d: *mut DisplayDevice, flags: u32) -> i32;
     fn GetMonitorInfoW(m: H, i: *mut MonitorInfo) -> i32;
     fn EnumWindows(f: unsafe extern "system" fn(H, isize) -> i32, l: isize) -> i32;
     fn IsWindowVisible(h: H) -> i32;
@@ -343,19 +354,41 @@ impl Target {
     }
 }
 
-/// The screens there are, by name, and where.
-fn layout() -> Vec<(String, Rect)> {
-    monitors()
+/// The screens there are: Windows' name for each, and which monitor it is.
+fn layout() -> Vec<(String, String)> {
+    let mut all: Vec<_> = monitors()
         .into_iter()
-        .map(|(_, i)| (text(&i.device), i.monitor))
-        .collect()
+        .map(|(_, i)| {
+            let mut d = DisplayDevice {
+                size: size_of::<DisplayDevice>() as u32,
+                name: [0; 32],
+                words: [0; 128],
+                state: 0,
+                id: [0; 128],
+                key: [0; 128],
+            };
+            // SAFETY: a name ended by a zero, and room for the answer.
+            // 1: the monitor's own path, which stays the same.
+            let ok = unsafe { EnumDisplayDevicesW(i.device.as_ptr(), 0, &mut d, 1) } != 0;
+            let id = if ok { text(&d.id) } else { String::new() };
+            // Without one, its place has to do.
+            let id = if id.is_empty() {
+                format!("{:?}", i.monitor)
+            } else {
+                id
+            };
+            (text(&i.device), id)
+        })
+        .collect();
+    all.sort();
+    all
 }
 
 /// Whether a screen picked under one layout may still be read under
-/// another. With several screens Windows may give them other names and
-/// places when one comes or goes, so then nothing is guessed. One screen
-/// alone may change its size, as games do.
-fn same_screen(before: &[(String, Rect)], now: &[(String, Rect)]) -> bool {
+/// another. With several screens Windows may give them other names when one
+/// comes or goes, so then nothing is guessed. Another size, as games ask
+/// for, changes nothing here.
+fn same_screen(before: &[(String, String)], now: &[(String, String)]) -> bool {
     before == now || matches!((before, now), ([a], [b]) if a.0 == b.0)
 }
 
@@ -364,7 +397,7 @@ struct Watch {
     t: Target,
     at: Instant,
     /// The screens when it was picked, and whether they changed since.
-    layout: Vec<(String, Rect)>,
+    layout: Vec<(String, String)>,
     changed: bool,
 }
 
@@ -497,6 +530,10 @@ impl Eye for Modern {
     fn look(&mut self, out: &mut Taken, wait: Duration) -> Look {
         let until = Instant::now() + wait;
         if self.h.is_null() {
+            // Not a screen that got its name meanwhile.
+            if self.watch.place().is_none() {
+                return Look::Gone;
+            }
             // Starts with a whole picture, also of something that's still.
             match Modern::open(&self.watch.t) {
                 Some(mut new) => {
@@ -1058,29 +1095,26 @@ mod tests {
 
     #[test]
     fn a_changed_desktop_never_shows_another_screen() {
-        let r = |x, w| Rect {
-            left: x,
-            top: 0,
-            right: x + w,
-            bottom: 1080,
-        };
-        let s = |n: &str, x, w| (n.to_string(), r(x, w));
-        let two = [s("1", 0, 1920), s("2", 1920, 1920)];
+        let s = |n: &str, id: &str| (n.to_string(), id.to_string());
+        let two = [s("1", "left"), s("2", "right")];
         assert!(same_screen(&two, &two.clone()));
-        // One goes and the other takes its place or its name; they swap;
-        // one comes.
+        // One goes, and the other keeps or takes its name; they swap; one
+        // comes.
         for now in [
-            vec![s("1", 0, 1920)],
-            vec![s("2", 0, 1920)],
-            vec![s("1", 1920, 1920), s("2", 0, 1920)],
+            vec![s("1", "left")],
+            vec![s("1", "right")],
+            vec![s("1", "right"), s("2", "left")],
+            vec![s("1", "left"), s("2", "right"), s("3", "tv")],
             vec![],
         ] {
             assert!(!same_screen(&two, &now), "{now:?}");
         }
-        let one = [s("1", 0, 1920)];
+        let one = [s("1", "left")];
         assert!(!same_screen(&one, &two));
-        assert!(!same_screen(&one, &[s("2", 0, 1920)]));
-        // A game changes the size of the only one.
-        assert!(same_screen(&one, &[s("1", 0, 1280)]));
+        assert!(!same_screen(&one, &[s("2", "left")]));
+        // On this PC: every screen is told apart, the same way each time.
+        let here = layout();
+        assert!(!here.is_empty() && here.iter().all(|(n, id)| !n.is_empty() && !id.is_empty()));
+        assert_eq!(here, layout());
     }
 }

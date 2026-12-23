@@ -2601,24 +2601,25 @@ impl App {
     fn tell_once(&mut self, key: String, title: &str, text: &str) {
         let now = Instant::now();
         let again = |t: &Instant| now.duration_since(*t) >= Duration::from_secs(20);
-        if self.told.get(&key).is_none_or(again) {
+        if self.told.get(&key).is_none_or(again) && self.tell(title, text) {
             self.told.insert(key, now);
-            self.tell(title, text);
         }
     }
 
-    fn tell(&self, title: &str, text: &str) {
+    /// A small message by the clock, only while the window isn't in front.
+    /// Whether it was shown.
+    fn tell(&self, title: &str, text: &str) -> bool {
         // SAFETY: plain questions, and our own icon.
         unsafe {
             if !self.tray_on || GetForegroundWindow() == self.hwnd {
-                return;
+                return false;
             }
             let mut d = self.tray_data();
             d.flags = NIF_INFO;
             d.info_flags = NIIF_INFO;
             copy_wide(&mut d.info_title, title);
             copy_wide(&mut d.info, text);
-            Shell_NotifyIconW(NIM_MODIFY, &d);
+            Shell_NotifyIconW(NIM_MODIFY, &d) != 0
         }
     }
 
@@ -2658,14 +2659,14 @@ impl App {
             }
             if !offered.is_empty() && offered != was.0 && !b(vid, "watching") {
                 self.tell_once(
-                    format!("{id}:offer"),
+                    format!("{id}:offer:{offered}"),
                     &format!("{name} is showing {}", thing_words(&offered, false)),
                     "Open Lantern Link and press Watch to see it.",
                 );
             }
             if out == "on" && was.1 != "on" {
                 self.tell_once(
-                    format!("{id}:watch"),
+                    format!("{id}:watch:{}", sv(vid, "what")),
                     &format!("{name} is watching {}", thing_words(sv(vid, "what"), true)),
                     "Press Stop showing in Lantern Link to end it.",
                 );
