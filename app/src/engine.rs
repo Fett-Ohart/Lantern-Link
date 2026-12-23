@@ -39,6 +39,8 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+// By path, so the Windows app, which shares this file, finds it too.
+#[path = "engine/video.rs"]
 mod video;
 pub use video::{Watched, picture};
 

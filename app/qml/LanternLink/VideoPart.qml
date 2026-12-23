@@ -29,8 +29,8 @@ Column {
     spacing: 12
 
     function what(k, mine) {
-        var w = k === "camera" ? "camera" : (k === "window" ? (mine ? "window" : "a window") : "screen")
-        return mine ? "your " + w : (k === "window" ? w : "its " + w)
+        var w = k === "camera" ? "camera" : "screen"
+        return k === "window" ? "a window" : (mine ? "your " : "its ") + w
     }
     function look() {
         if (!link || kind === "") return
