@@ -70,7 +70,16 @@ fn main() {
         .qt_module("Widgets")
         .cpp_file("cpp/widgets_app.cpp")
         // Link sound in and out through PipeWire (cpp/pw_link_sound.cpp).
-        .cpp_file("cpp/pw_link_sound.cpp");
+        .cpp_file("cpp/pw_link_sound.cpp")
+        // Video: the desktop's own dialog for picking a screen or window,
+        // pictures through PipeWire, and showing them.
+        .qt_module("DBus")
+        .qt_module("Quick")
+        .cpp_file("cpp/pw_video.cpp")
+        .cpp_file("cpp/portal.h")
+        .cpp_file("cpp/portal.cpp")
+        .cpp_file("cpp/video_view.h")
+        .cpp_file("cpp/video_view.cpp");
     // SAFETY: only adds include folders and one define for our own file.
     let builder = unsafe {
         builder.cc_builder(|cc| {

@@ -1,0 +1,876 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Lantern Link contributors
+//! Screens and windows on X11 desktops whose own sharing dialog can't do it
+//! (Linux Mint's Cinnamon, say). Written from the X libraries' public
+//! documentation; they're opened while the app runs, so nothing here is
+//! needed on a desktop without X11.
+//!
+//! Pictures are read through shared memory, compared with the last one, and
+//! only handed on when something changed. A window is read from its own
+//! picture (the Composite extension), so windows on top of it never show.
+
+use crate::video::Thing;
+use crate::video_linux::thing;
+use lantern_video::live::{Eye, Look, OpenEye, Taken, Trouble};
+use lantern_video::pixels::Format;
+use std::cell::Cell;
+use std::ffi::{CStr, CString, c_char, c_int, c_long, c_uint, c_ulong, c_void};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+type Display = c_void;
+type Window = c_ulong;
+
+#[repr(C)]
+struct XImage {
+    width: c_int,
+    height: c_int,
+    xoffset: c_int,
+    format: c_int,
+    data: *mut c_char,
+    byte_order: c_int,
+    bitmap_unit: c_int,
+    bitmap_bit_order: c_int,
+    bitmap_pad: c_int,
+    depth: c_int,
+    bytes_per_line: c_int,
+    bits_per_pixel: c_int,
+    red_mask: c_ulong,
+    green_mask: c_ulong,
+    blue_mask: c_ulong,
+    obdata: *mut c_void,
+    create: *const c_void,
+    destroy: Option<unsafe extern "C" fn(*mut XImage) -> c_int>,
+    rest: [*const c_void; 4],
+}
+
+#[repr(C)]
+struct ShmInfo {
+    seg: c_ulong,
+    id: c_int,
+    at: *mut c_char,
+    read_only: c_int,
+}
+
+#[repr(C)]
+struct Attributes {
+    x: c_int,
+    y: c_int,
+    width: c_int,
+    height: c_int,
+    border: c_int,
+    depth: c_int,
+    visual: *mut c_void,
+    root: Window,
+    class: c_int,
+    gravity: [c_int; 2],
+    backing_store: c_int,
+    backing: [c_ulong; 2],
+    save_under: c_int,
+    colormap: c_ulong,
+    map_installed: c_int,
+    map_state: c_int,
+    masks: [c_long; 3],
+    override_redirect: c_int,
+    screen: *mut c_void,
+}
+
+#[repr(C)]
+struct Monitor {
+    name: c_ulong,
+    primary: c_int,
+    automatic: c_int,
+    outputs: c_int,
+    x: c_int,
+    y: c_int,
+    width: c_int,
+    height: c_int,
+    mm: [c_int; 2],
+    list: *mut c_void,
+}
+
+#[repr(C)]
+struct CursorImage {
+    x: i16,
+    y: i16,
+    width: u16,
+    height: u16,
+    xhot: u16,
+    yhot: u16,
+    serial: c_ulong,
+    pixels: *mut c_ulong,
+    atom: c_ulong,
+    name: *const c_char,
+}
+
+type ErrorHandler = Option<unsafe extern "C" fn(*mut Display, *mut c_void) -> c_int>;
+
+macro_rules! library {
+    ($($lib:literal { $($name:ident: fn($($t:ty),*) $(-> $r:ty)?;)* })*) => {
+        #[allow(non_snake_case)]
+        struct Api { $($($name: unsafe extern "C" fn($($t),*) $(-> $r)?,)*)* }
+        impl Api {
+            #[allow(non_snake_case)]
+            fn load() -> Option<Api> {
+                $(
+                    // SAFETY: a system library opened by name; never closed.
+                    let lib = unsafe { dlopen($lib.as_ptr(), 2) };
+                    if lib.is_null() { return None; }
+                    $(
+                        // SAFETY: a live library and a C string.
+                        let $name = unsafe { dlsym(lib, CString::new(stringify!($name)).ok()?.as_ptr()) };
+                        if $name.is_null() { return None; }
+                    )*
+                )*
+                Some(Api { $($(
+                    // SAFETY: the function's own signature, from its documentation.
+                    $name: unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn($($t),*) $(-> $r)?>($name) },
+                )*)* })
+            }
+        }
+    };
+}
+
+unsafe extern "C" {
+    fn dlopen(name: *const c_char, flags: c_int) -> *mut c_void;
+    fn dlsym(lib: *mut c_void, name: *const c_char) -> *mut c_void;
+    fn shmget(key: c_int, size: usize, flags: c_int) -> c_int;
+    fn shmat(id: c_int, at: *const c_void, flags: c_int) -> *mut c_void;
+    fn shmdt(at: *const c_void) -> c_int;
+    fn shmctl(id: c_int, cmd: c_int, buf: *mut c_void) -> c_int;
+}
+
+library! {
+    c"libX11.so.6" {
+        XInitThreads: fn() -> c_int;
+        XOpenDisplay: fn(*const c_char) -> *mut Display;
+        XCloseDisplay: fn(*mut Display) -> c_int;
+        XDefaultRootWindow: fn(*mut Display) -> Window;
+        XSetErrorHandler: fn(ErrorHandler) -> ErrorHandler;
+        XSync: fn(*mut Display, c_int) -> c_int;
+        XFree: fn(*mut c_void) -> c_int;
+        XInternAtom: fn(*mut Display, *const c_char, c_int) -> c_ulong;
+        XGetAtomName: fn(*mut Display, c_ulong) -> *mut c_char;
+        XGetWindowProperty: fn(*mut Display, Window, c_ulong, c_long, c_long, c_int, c_ulong, *mut c_ulong, *mut c_int, *mut c_ulong, *mut c_ulong, *mut *mut u8) -> c_int;
+        XGetWindowAttributes: fn(*mut Display, Window, *mut Attributes) -> c_int;
+        XTranslateCoordinates: fn(*mut Display, Window, Window, c_int, c_int, *mut c_int, *mut c_int, *mut Window) -> c_int;
+        XFreePixmap: fn(*mut Display, c_ulong) -> c_int;
+    }
+    c"libXext.so.6" {
+        XShmQueryExtension: fn(*mut Display) -> c_int;
+        XShmCreateImage: fn(*mut Display, *mut c_void, c_uint, c_int, *mut c_char, *mut ShmInfo, c_uint, c_uint) -> *mut XImage;
+        XShmAttach: fn(*mut Display, *mut ShmInfo) -> c_int;
+        XShmDetach: fn(*mut Display, *mut ShmInfo) -> c_int;
+        XShmGetImage: fn(*mut Display, c_ulong, *mut XImage, c_int, c_int, c_ulong) -> c_int;
+    }
+    c"libXrandr.so.2" {
+        XRRGetMonitors: fn(*mut Display, Window, c_int, *mut c_int) -> *mut Monitor;
+        XRRFreeMonitors: fn(*mut Monitor);
+    }
+    c"libXcomposite.so.1" {
+        XCompositeQueryVersion: fn(*mut Display, *mut c_int, *mut c_int) -> c_int;
+        XCompositeRedirectWindow: fn(*mut Display, Window, c_int);
+        XCompositeUnredirectWindow: fn(*mut Display, Window, c_int);
+        XCompositeNameWindowPixmap: fn(*mut Display, Window) -> c_ulong;
+    }
+    c"libXfixes.so.3" {
+        XFixesQueryVersion: fn(*mut Display, *mut c_int, *mut c_int) -> c_int;
+        XFixesGetCursorImage: fn(*mut Display) -> *mut CursorImage;
+    }
+}
+
+/// The libraries, with our error handler set once.
+fn api() -> Option<&'static Api> {
+    static API: OnceLock<Option<Api>> = OnceLock::new();
+    API.get_or_init(|| {
+        let a = Api::load()?;
+        // SAFETY: plain calls. The handler outlives the program, and passes
+        // on errors that aren't about our own connections.
+        unsafe {
+            let old = (a.XSetErrorHandler)(Some(on_error));
+            *BEFORE.lock().unwrap_or_else(|e| e.into_inner()) = old;
+        }
+        Some(a)
+    })
+    .as_ref()
+}
+
+/// Get Xlib ready for use from several threads. Call at the very start,
+/// before anything else (Qt) uses it.
+pub fn prepare() {
+    if std::env::var_os("DISPLAY").is_some()
+        && let Some(a) = api()
+    {
+        // SAFETY: allowed any time, meant to be the first call.
+        unsafe { (a.XInitThreads)() };
+    }
+}
+
+static BEFORE: Mutex<ErrorHandler> = Mutex::new(None);
+/// Our own connections, by address.
+static OURS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+thread_local! {
+    /// An X error came in on this thread since the last look. Xlib calls the
+    /// handler on the thread that reads its answers: our own.
+    static FAILED: Cell<bool> = const { Cell::new(false) };
+}
+
+unsafe extern "C" fn on_error(d: *mut Display, e: *mut c_void) -> c_int {
+    if OURS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&(d as usize))
+    {
+        FAILED.with(|f| f.set(true));
+        return 0;
+    }
+    let before = *BEFORE.lock().unwrap_or_else(|e| e.into_inner());
+    match before {
+        // SAFETY: the handler that was there before, with its own arguments.
+        Some(h) => unsafe { h(d, e) },
+        None => 0,
+    }
+}
+
+/// A connection of our own to the X server.
+struct Server {
+    a: &'static Api,
+    d: *mut Display,
+    root: Window,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        // SAFETY: our own connection, closed once.
+        unsafe { (self.a.XCloseDisplay)(self.d) };
+        OURS.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|x| *x != self.d as usize);
+    }
+}
+
+impl Server {
+    fn open() -> Option<Server> {
+        std::env::var_os("DISPLAY")?;
+        let a = api()?;
+        // SAFETY: the usual way to connect; the rest only with a connection.
+        unsafe {
+            let d = (a.XOpenDisplay)(std::ptr::null());
+            if d.is_null() {
+                return None;
+            }
+            OURS.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(d as usize);
+            Some(Server {
+                a,
+                d,
+                root: (a.XDefaultRootWindow)(d),
+            })
+        }
+    }
+
+    /// Whether everything asked so far went well.
+    fn fine(&self) -> bool {
+        // SAFETY: our own connection.
+        unsafe { (self.a.XSync)(self.d, 0) };
+        !FAILED.with(|f| f.replace(false))
+    }
+
+    fn atom(&self, name: &CStr) -> c_ulong {
+        // SAFETY: our own connection and a C string.
+        unsafe { (self.a.XInternAtom)(self.d, name.as_ptr(), 0) }
+    }
+
+    /// A window's property as numbers (32-bit ones) or bytes.
+    fn property(&self, w: Window, name: &CStr) -> (Vec<c_ulong>, Vec<u8>) {
+        let (mut kind, mut format, mut n, mut left, mut data) = (0, 0, 0, 0, std::ptr::null_mut());
+        // SAFETY: our own connection; Xlib fills in the rest. A 32-bit
+        // property comes as an array of longs.
+        unsafe {
+            let r = (self.a.XGetWindowProperty)(
+                self.d,
+                w,
+                self.atom(name),
+                0,
+                4096,
+                0,
+                0,
+                &mut kind,
+                &mut format,
+                &mut n,
+                &mut left,
+                &mut data,
+            );
+            if r != 0 || data.is_null() {
+                return Default::default();
+            }
+            let out = match format {
+                32 => (
+                    std::slice::from_raw_parts(data as *const c_ulong, n as usize).to_vec(),
+                    Vec::new(),
+                ),
+                8 => (
+                    Vec::new(),
+                    std::slice::from_raw_parts(data, n as usize).to_vec(),
+                ),
+                _ => Default::default(),
+            };
+            (self.a.XFree)(data as *mut c_void);
+            out
+        }
+    }
+
+    fn attributes(&self, w: Window) -> Option<Attributes> {
+        // SAFETY: plain numbers and pointers; filled in below.
+        let mut at: Attributes = unsafe { std::mem::zeroed() };
+        // SAFETY: our own connection and struct.
+        let r = unsafe { (self.a.XGetWindowAttributes)(self.d, w, &mut at) };
+        (r != 0).then_some(at)
+    }
+
+    /// Each monitor: its name, and where it is.
+    fn monitors(&self) -> Vec<(String, [c_int; 4])> {
+        let mut n = 0;
+        let mut out = Vec::new();
+        // SAFETY: our own connection; the list is freed after use.
+        unsafe {
+            let m = (self.a.XRRGetMonitors)(self.d, self.root, 1, &mut n);
+            if m.is_null() {
+                return out;
+            }
+            for m in std::slice::from_raw_parts(m, n.max(0) as usize) {
+                let name = (self.a.XGetAtomName)(self.d, m.name);
+                if name.is_null() {
+                    continue;
+                }
+                out.push((
+                    CStr::from_ptr(name).to_string_lossy().into_owned(),
+                    [m.x, m.y, m.width, m.height],
+                ));
+                (self.a.XFree)(name as *mut c_void);
+            }
+            (self.a.XRRFreeMonitors)(m);
+        }
+        out
+    }
+
+    fn windows(&self) -> Vec<Thing> {
+        let me = std::process::id() as c_ulong;
+        let skip = self.atom(c"_NET_WM_STATE_SKIP_TASKBAR");
+        let (list, _) = self.property(self.root, c"_NET_CLIENT_LIST");
+        let mut out = Vec::new();
+        for w in list.into_iter().take(200) {
+            if self.property(w, c"_NET_WM_PID").0.first() == Some(&me)
+                || self.property(w, c"_NET_WM_STATE").0.contains(&skip)
+            {
+                continue;
+            }
+            let mut name = self.property(w, c"_NET_WM_NAME").1;
+            if name.is_empty() {
+                name = self.property(w, c"WM_NAME").1;
+            }
+            // Minimized windows have no picture to show.
+            if self.attributes(w).is_none_or(|a| a.map_state != 2) {
+                continue;
+            }
+            out.push(thing(
+                format!("x11w:{w}"),
+                &String::from_utf8_lossy(&name),
+                "A window with no name",
+            ));
+        }
+        self.fine();
+        out
+    }
+}
+
+/// The screens and windows there now.
+pub fn list() -> (Vec<Thing>, Vec<Thing>) {
+    let Some(s) = Server::open() else {
+        return Default::default();
+    };
+    let m = s.monitors();
+    let screens = m
+        .iter()
+        .enumerate()
+        .map(|(i, (name, [_, _, w, h]))| {
+            let label = if m.len() == 1 {
+                format!("Your screen ({w} x {h})")
+            } else {
+                format!("Screen {} ({w} x {h})", i + 1)
+            };
+            thing(format!("x11s:{name}"), &label, "Screen")
+        })
+        .collect();
+    (screens, s.windows())
+}
+
+/// Shared memory the X server draws pictures into.
+struct Room {
+    a: &'static Api,
+    d: *mut Display,
+    image: *mut XImage,
+    shm: Box<ShmInfo>,
+}
+
+impl Drop for Room {
+    fn drop(&mut self) {
+        // SAFETY: made by `Room::new`, given back once. The image's data is
+        // the shared memory, so it's taken out before the image is freed.
+        unsafe {
+            (self.a.XShmDetach)(self.d, &mut *self.shm);
+            (self.a.XSync)(self.d, 0);
+            (*self.image).data = std::ptr::null_mut();
+            if let Some(free) = (*self.image).destroy {
+                free(self.image);
+            }
+            shmdt(self.shm.at as *const c_void);
+        }
+    }
+}
+
+impl Room {
+    fn new(s: &Server, at: &Attributes, w: usize, h: usize) -> Option<Room> {
+        let mut shm = Box::new(ShmInfo {
+            seg: 0,
+            id: -1,
+            at: std::ptr::null_mut(),
+            read_only: 0,
+        });
+        // SAFETY: the documented steps for a shared picture, each checked.
+        unsafe {
+            let image = (s.a.XShmCreateImage)(
+                s.d,
+                at.visual,
+                at.depth as c_uint,
+                2,
+                std::ptr::null_mut(),
+                &mut *shm,
+                w as c_uint,
+                h as c_uint,
+            );
+            if image.is_null() {
+                return None;
+            }
+            let free = |image: *mut XImage| {
+                if let Some(f) = (*image).destroy {
+                    f(image);
+                }
+            };
+            let size = (*image).bytes_per_line as usize * h;
+            // Only this account can open it.
+            shm.id = shmget(0, size, 0o1000 | 0o600);
+            if shm.id < 0 {
+                free(image);
+                return None;
+            }
+            let p = shmat(shm.id, std::ptr::null(), 0);
+            if p as isize == -1 {
+                shmctl(shm.id, 0, std::ptr::null_mut());
+                free(image);
+                return None;
+            }
+            shm.at = p as *mut c_char;
+            (*image).data = shm.at;
+            (s.a.XShmAttach)(s.d, &mut *shm);
+            let ok = s.fine();
+            // Gone by itself once both sides let go, even after a crash.
+            shmctl(shm.id, 0, std::ptr::null_mut());
+            if !ok {
+                (*image).data = std::ptr::null_mut();
+                free(image);
+                shmdt(p);
+                return None;
+            }
+            Some(Room {
+                a: s.a,
+                d: s.d,
+                image,
+                shm,
+            })
+        }
+    }
+}
+
+enum Target {
+    Monitor { name: String, place: [c_int; 4] },
+    Window { id: Window, pixmap: c_ulong },
+}
+
+struct Screen {
+    // Before the server, so it's given back while still connected.
+    room: Option<Room>,
+    s: Server,
+    target: Target,
+    size: (usize, usize),
+    looked: Instant,
+    last: Vec<u8>,
+}
+
+// SAFETY: the connection is only used by the one thread that holds this.
+unsafe impl Send for Screen {}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        self.room = None;
+        if let Target::Window { id, pixmap } = self.target {
+            // SAFETY: our own connection and pixmap.
+            unsafe {
+                if pixmap != 0 {
+                    (self.s.a.XFreePixmap)(self.s.d, pixmap);
+                }
+                (self.s.a.XCompositeUnredirectWindow)(self.s.d, id, 0);
+            }
+            self.s.fine();
+        }
+    }
+}
+
+impl Screen {
+    fn open(id: &str) -> Option<Screen> {
+        let s = Server::open()?;
+        FAILED.with(|f| f.set(false));
+        let (mut major, mut minor) = (0, 4);
+        // SAFETY: our own connection.
+        unsafe {
+            if (s.a.XShmQueryExtension)(s.d) == 0 {
+                return None;
+            }
+            (s.a.XFixesQueryVersion)(s.d, &mut major, &mut minor);
+        }
+        let target = if let Some(name) = id.strip_prefix("x11s:") {
+            let place = s.monitors().into_iter().find(|(n, _)| n == name)?.1;
+            Target::Monitor {
+                name: name.into(),
+                place,
+            }
+        } else {
+            let id: Window = id.strip_prefix("x11w:")?.parse().ok()?;
+            s.attributes(id)?;
+            // SAFETY: our own connection.
+            unsafe {
+                if (s.a.XCompositeQueryVersion)(s.d, &mut major, &mut minor) == 0 {
+                    return None;
+                }
+                (s.a.XCompositeRedirectWindow)(s.d, id, 0);
+            }
+            Target::Window { id, pixmap: 0 }
+        };
+        let mut out = Screen {
+            room: None,
+            s,
+            target,
+            size: (0, 0),
+            looked: Instant::now(),
+            last: Vec::new(),
+        };
+        out.s.fine();
+        // Once, so what can't be read at all is known now.
+        out.ready().then_some(out)
+    }
+
+    /// Make room for the picture at the size it has now. False when what's
+    /// shown has gone.
+    fn ready(&mut self) -> bool {
+        match &mut self.target {
+            Target::Monitor { name, place } => {
+                if self.room.is_some() && self.looked.elapsed() < Duration::from_secs(1) {
+                    return true;
+                }
+                self.looked = Instant::now();
+                let Some((_, now)) = self.s.monitors().into_iter().find(|(n, _)| n == name) else {
+                    return false;
+                };
+                if self.room.is_none() || now != *place {
+                    *place = now;
+                    self.room = None;
+                    self.size = (now[2].max(0) as usize, now[3].max(0) as usize);
+                    let Some(at) = self.s.attributes(self.s.root) else {
+                        return false;
+                    };
+                    self.room = Room::new(&self.s, &at, self.size.0, self.size.1);
+                }
+                self.room.is_some()
+            }
+            Target::Window { id, pixmap } => {
+                let Some(at) = self.s.attributes(*id) else {
+                    self.s.fine();
+                    return false;
+                };
+                // Minimized: keep showing the last picture.
+                if at.map_state != 2 {
+                    self.room = None;
+                    return true;
+                }
+                let size = (at.width.max(0) as usize, at.height.max(0) as usize);
+                if self.room.is_none() || size != self.size {
+                    self.room = None;
+                    self.size = size;
+                    // SAFETY: our own connection and pixmap.
+                    unsafe {
+                        if *pixmap != 0 {
+                            (self.s.a.XFreePixmap)(self.s.d, *pixmap);
+                        }
+                        *pixmap = (self.s.a.XCompositeNameWindowPixmap)(self.s.d, *id);
+                    }
+                    if !self.s.fine() {
+                        // Between two sizes: next time.
+                        *pixmap = 0;
+                        return true;
+                    }
+                    self.room = Room::new(&self.s, &at, size.0, size.1);
+                }
+                true
+            }
+        }
+    }
+
+    /// Where the picture's corner is on the whole desktop.
+    fn corner(&self) -> (c_int, c_int) {
+        match &self.target {
+            Target::Monitor { place, .. } => (place[0], place[1]),
+            Target::Window { id, .. } => {
+                let (mut x, mut y, mut child) = (0, 0, 0);
+                // SAFETY: our own connection.
+                unsafe {
+                    (self.s.a.XTranslateCoordinates)(
+                        self.s.d,
+                        *id,
+                        self.s.root,
+                        0,
+                        0,
+                        &mut x,
+                        &mut y,
+                        &mut child,
+                    )
+                };
+                (x, y)
+            }
+        }
+    }
+
+    /// Draw the mouse pointer into the picture, as the desktop does.
+    fn pointer(&self, out: &mut [u8], w: usize, h: usize) {
+        // SAFETY: our own connection; freed below.
+        let c = unsafe { (self.s.a.XFixesGetCursorImage)(self.s.d) };
+        if c.is_null() {
+            return;
+        }
+        let (cx, cy) = self.corner();
+        // SAFETY: Xlib gave width * height pixels, one in each long.
+        unsafe {
+            let i = &*c;
+            let px = std::slice::from_raw_parts(i.pixels, i.width as usize * i.height as usize);
+            let (x0, y0) = (
+                i.x as c_int - i.xhot as c_int - cx,
+                i.y as c_int - i.yhot as c_int - cy,
+            );
+            // Only while it points inside.
+            let (tx, ty) = (i.x as c_int - cx, i.y as c_int - cy);
+            if tx >= 0 && ty >= 0 && (tx as usize) < w && (ty as usize) < h {
+                blend(out, w, h, px, i.width as usize, (x0, y0));
+            }
+            (self.s.a.XFree)(c as *mut c_void);
+        }
+    }
+}
+
+/// Lay a picture with see-through parts (already mixed with black, as X
+/// gives it) over another.
+fn blend(out: &mut [u8], w: usize, h: usize, px: &[c_ulong], cw: usize, at: (c_int, c_int)) {
+    if cw == 0 {
+        return;
+    }
+    for (y, row) in px.chunks_exact(cw).enumerate() {
+        let y = y as c_int + at.1;
+        if y < 0 || y as usize >= h {
+            continue;
+        }
+        for (x, p) in row.iter().enumerate() {
+            let x = x as c_int + at.0;
+            if x < 0 || x as usize >= w {
+                continue;
+            }
+            let alpha = (p >> 24 & 255) as u32;
+            let o = &mut out[(y as usize * w + x as usize) * 4..][..3];
+            for (i, o) in o.iter_mut().enumerate() {
+                let c = (p >> (8 * i) & 255) as u32;
+                *o = (c + *o as u32 * (255 - alpha) / 255).min(255) as u8;
+            }
+        }
+    }
+}
+
+impl Eye for Screen {
+    fn look(&mut self, out: &mut Taken, wait: Duration) -> Look {
+        // X11 has no pictures of its own accord: take one when it's time.
+        std::thread::sleep(wait);
+        if !self.ready() {
+            return Look::Gone;
+        }
+        let Some(room) = &self.room else {
+            return Look::Same;
+        };
+        let (drawable, x, y) = match &self.target {
+            Target::Monitor { place, .. } => (self.s.root, place[0], place[1]),
+            Target::Window { pixmap, .. } => (*pixmap, 0, 0),
+        };
+        // SAFETY: our own connection and picture.
+        let got = unsafe { (self.s.a.XShmGetImage)(self.s.d, drawable, room.image, x, y, !0) };
+        if !self.s.fine() || got == 0 {
+            // Its size changed just now, or it's going: looked at again next
+            // time, when `ready` knows which.
+            self.room = None;
+            return Look::Same;
+        }
+        // SAFETY: a live image.
+        let (stride, bits, red) = unsafe {
+            (
+                (*room.image).bytes_per_line as usize,
+                (*room.image).bits_per_pixel,
+                (*room.image).red_mask,
+            )
+        };
+        let (w, h) = self.size;
+        if bits != 32 || w < 2 || h < 2 {
+            return Look::Gone;
+        }
+        // SAFETY: the shared memory holds `h` rows of `stride` bytes.
+        let src = unsafe { std::slice::from_raw_parts(room.shm.at as *const u8, stride * h) };
+        let mut now = std::mem::take(&mut out.data);
+        // Told apart from the last picture after the pointer is drawn in.
+        self.last.clear();
+        self.last.extend_from_slice(&now);
+        now.clear();
+        for r in src.chunks_exact(stride) {
+            now.extend_from_slice(&r[..w * 4]);
+        }
+        self.pointer(&mut now, w, h);
+        let same = now == self.last && (out.w, out.h) == (w, h);
+        *out = Taken {
+            format: Some(if red == 0xff {
+                Format::Rgbx
+            } else {
+                Format::Bgrx
+            }),
+            w,
+            h,
+            stride: w * 4,
+            data: now,
+            at_us: 0,
+        };
+        if same { Look::Same } else { Look::New }
+    }
+}
+
+pub fn open(id: &str) -> OpenEye {
+    let id = id.to_string();
+    Box::new(move |_| match Screen::open(&id) {
+        Some(s) => Ok(Box::new(s) as Box<dyn Eye>),
+        None => Err(Trouble::Why(
+            if id.starts_with("x11w:") {
+                "That window isn't there any more. Pick it again."
+            } else {
+                "That screen can't be shown. Pick it again."
+            }
+            .into(),
+        )),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pointer_is_laid_over_the_picture_and_never_outside() {
+        let mut out = vec![100u8; 4 * 4 * 4];
+        // Two by two: solid red, see-through, half white (mixed with
+        // black), solid blue.
+        let px = [0xFFFF_0000, 0, 0x8080_8080, 0xFF00_00FF];
+        blend(&mut out, 4, 4, &px, 2, (1, 1));
+        let at = |o: &[u8], x: usize, y: usize| {
+            [
+                o[(y * 4 + x) * 4],
+                o[(y * 4 + x) * 4 + 1],
+                o[(y * 4 + x) * 4 + 2],
+            ]
+        };
+        assert_eq!(at(&out, 1, 1), [0, 0, 255]);
+        assert_eq!(at(&out, 2, 1), [100, 100, 100]);
+        assert_eq!(at(&out, 1, 2), [177, 177, 177]);
+        assert_eq!(at(&out, 2, 2), [255, 0, 0]);
+        for p in [(-1, -1), (3, 3), (-9, 0), (0, 99)] {
+            blend(&mut out, 4, 4, &px, 2, p);
+        }
+        blend(&mut out, 4, 4, &[], 0, (0, 0));
+    }
+
+    #[test]
+    fn made_up_ids_open_nothing() {
+        for id in [
+            "",
+            "x11s:",
+            "x11s:nothing",
+            "x11w:",
+            "x11w:0",
+            "x11w:99999999",
+            "x11w:-1",
+            "/dev/video0",
+        ] {
+            let no = std::sync::atomic::AtomicBool::new(false);
+            assert!(open(id)(&no).is_err(), "{id}");
+        }
+    }
+
+    /// On a pretend screen: `xvfb-run cargo test -p lantern-link-app
+    /// real_screen -- --ignored`. Needs a way to draw on it, so it draws
+    /// with `xsetroot`-like calls of its own.
+    #[test]
+    #[ignore]
+    fn a_real_screen_is_read() {
+        let (screens, _) = list();
+        assert_eq!(screens.len(), 1, "{screens:?}");
+        assert!(screens[0].label.starts_with("Your screen ("));
+        let no = std::sync::atomic::AtomicBool::new(false);
+        let mut eye = open(&screens[0].id)(&no).unwrap();
+        let mut t = Taken::default();
+        assert_eq!(eye.look(&mut t, Duration::ZERO), Look::New);
+        assert!(t.w >= 640 && t.data.len() == t.w * t.h * 4);
+        assert_eq!(eye.look(&mut t, Duration::from_millis(5)), Look::Same);
+    }
+
+    /// Needs `tests/helpers/xwin.c` running on that screen: a blue window
+    /// with a moving yellow square, partly under a green one; halfway it
+    /// grows, then it closes.
+    #[test]
+    #[ignore]
+    fn a_real_window_is_read_without_what_covers_it() {
+        let (_, windows) = list();
+        let w = windows.iter().find(|w| w.label == "Test window").expect("the test window");
+        let no = std::sync::atomic::AtomicBool::new(false);
+        let mut eye = open(&w.id)(&no).unwrap();
+        let mut t = Taken::default();
+        let (mut new, mut sizes) = (0, Vec::new());
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            assert!(Instant::now() < end);
+            match eye.look(&mut t, Duration::from_millis(10)) {
+                Look::Gone => break,
+                Look::Same => continue,
+                Look::New => {}
+            }
+            new += 1;
+            if sizes.last() != Some(&(t.w, t.h)) {
+                sizes.push((t.w, t.h));
+            }
+            // Where the green window lies over it: still blue or yellow.
+            let p = &t.data[(150 * t.w + 100) * 4..][..3];
+            assert_ne!(p, [0, 255, 0], "the window on top shows");
+        }
+        assert!(new > 100, "{new}");
+        assert_eq!(sizes, [(400, 300), (500, 360)]);
+    }
+}

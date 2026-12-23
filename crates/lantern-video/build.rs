@@ -118,7 +118,16 @@ fn link(out: &Path) {
     println!("cargo::rustc-link-lib=static=lantern_vpx_join");
     println!("cargo::rustc-link-lib=static=vpx");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        // mingw's pthreads, inside the program: no extra file to ship.
-        println!("cargo::rustc-link-lib=static=pthread");
+        // mingw's threads, inside the program: no extra file to ship.
+        let at = Command::new("x86_64-w64-mingw32-gcc")
+            .arg("-print-file-name=libwinpthread.a")
+            .output()
+            .expect("mingw's gcc");
+        let at = String::from_utf8_lossy(&at.stdout).trim().to_string();
+        let dir = Path::new(&at)
+            .parent()
+            .expect("libwinpthread.a's folder");
+        println!("cargo::rustc-link-search=native={}", dir.display());
+        println!("cargo::rustc-link-lib=static=winpthread");
     }
 }

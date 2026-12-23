@@ -725,6 +725,7 @@ dependencies = [
  "cxx-qt-lib",
  "lantern-link",
  "lantern-lock",
+ "lantern-video",
  "serde_json",
 ]
 

@@ -4,6 +4,7 @@
 //! of the shared Link core (crates/lantern-link).
 pub mod app_instance;
 pub mod autostart;
+pub mod camera;
 pub mod core;
 pub mod engine;
 #[cfg(test)]
@@ -11,6 +12,9 @@ mod packaging_tests;
 pub mod router;
 pub mod settings;
 pub mod sound;
+pub mod video;
+pub mod video_linux;
+pub mod x11;
 
 /// This copy's socket, taken at start (see app_instance.rs).
 pub(crate) static CLAIMED: std::sync::Mutex<Option<app_instance::Claimed>> =
