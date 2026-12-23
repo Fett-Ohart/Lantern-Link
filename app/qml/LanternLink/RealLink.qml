@@ -53,6 +53,8 @@ QtObject {
     // otherwise "".
     property string trouble: ""
     property string loginTrouble: ""
+    // This PC's key file is damaged, so a new key is offered.
+    property bool keyDamaged: false
     property string version: ""
     // False when PipeWire couldn't be reached, so no sound can move.
     property bool soundWorks: true
@@ -112,6 +114,7 @@ QtObject {
         routerState = s.routerState; publicAddress = s.publicAddress
         trouble = s.trouble; soundWorks = s.soundWorks
         loginTrouble = typeof s.loginTrouble === "string" ? s.loginTrouble : ""
+        keyDamaged = s.keyDamaged === true
         if (typeof s.version === "string") version = s.version
         var changed = false
         var p = JSON.stringify(s.peers), f = JSON.stringify(s.found)
@@ -169,6 +172,7 @@ QtObject {
     function setLock(on) { _call("setLock", [!!on]) }
     function setHome(on) { _call("setHome", [!!on]) }
     function setAway(on) { _call("setAway", [!!on]) }
+    function newKey() { return _call("newKey", []) === true }
     function reportText() { var v = _ask("reportText", []); return typeof v === "string" ? v : "" }
 
     property Timer _pollTimer: Timer {

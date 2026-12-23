@@ -166,6 +166,8 @@ struct State {
     find_at: Vec<SocketAddr>,
     dir: Option<PathBuf>,
     make_lock: MakeLock,
+    /// This PC's key file is damaged, so the window offers a new key.
+    key_damaged: bool,
     sound: SoundSystem,
     router_look: RouterLook,
     router_port: u16,
@@ -367,12 +369,18 @@ impl State {
                 self.stop_link();
             }
             self.trouble.clear();
+            self.key_damaged = false;
             return;
         }
         if self.link.is_some() || self.now() < self.link_retry {
             return;
         }
-        let lock = match (self.make_lock)() {
+        let made = (self.make_lock)();
+        self.key_damaged = made.is_err()
+            && self
+                .key_path()
+                .is_some_and(|p| lantern_lock::key_file::is_damaged(&p));
+        let lock = match made {
             Ok(l) => l,
             Err(why) => {
                 // The backend's own reason when it gave one (a damaged key
@@ -422,6 +430,34 @@ impl State {
                 self.link_retry = self.now() + 5_000_000;
             }
         }
+    }
+
+    fn key_path(&self) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join("link-key"))
+    }
+
+    /// "Make a new key", asked for in the window when the key file is
+    /// damaged. The PCs paired before only know the old key, so they're
+    /// forgotten here and paired again with a code.
+    fn new_key(&mut self) -> bool {
+        let Some(path) = self.key_path().filter(|_| self.key_damaged) else {
+            return false;
+        };
+        if let Err(e) = lantern_lock::key_file::replace_damaged(&path) {
+            if e.kind() != std::io::ErrorKind::AlreadyExists {
+                self.trouble = "Lantern Link couldn't save a new key in its settings folder, so it isn't connecting. Nothing was sent. Check that your disk isn't full, then try again.".into();
+                return false;
+            }
+            // The file was put right meanwhile: use it, and keep the PCs.
+        } else {
+            self.saved.clear();
+            self.save_pcs();
+        }
+        self.key_damaged = false;
+        self.trouble.clear();
+        self.last_problem = "";
+        self.link_retry = 0;
+        true
     }
 
     /// A switch went off: start Link again without those PCs, so they stop
@@ -1445,6 +1481,7 @@ impl State {
             "publicAddress": if self.settings.away_on && router.state == "open" && !router.outside.is_empty() { format!("{}:{}", router.outside, self.router_port) } else { String::new() },
             "trouble": self.shown_trouble(),
             "loginTrouble": self.login_trouble,
+            "keyDamaged": self.key_damaged,
             "version": env!("CARGO_PKG_VERSION"),
             "soundWorks": self.sound.works && self.list_answered,
         })
@@ -1892,6 +1929,7 @@ impl Engine {
             find_at: opts.find_at,
             dir: opts.dir,
             make_lock: opts.make_lock,
+            key_damaged: false,
             sound: opts.sound,
             router_look: opts.router,
             router_port: opts.router_port,
@@ -2171,6 +2209,7 @@ impl Engine {
                     }
                     json!(ok)
                 }
+                "newKey" => json!(s.new_key()),
                 "reportText" => json!(s.report()),
                 _ => json!(false),
             }

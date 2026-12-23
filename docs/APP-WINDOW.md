@@ -88,6 +88,7 @@ shows up through the properties. `revision` goes up whenever `peers` or
 | `version` | string | Lantern Link's version, shown at the bottom of Settings. |
 | `loginTrouble` | string | why "Start when I log in" couldn't be turned on (the login entry couldn't be written), else "". Settings shows it under that switch. |
 | `trouble` | string | a plain sentence when something needs the person to know, else "": Link can't run (its network port is taken, say), changes couldn't be saved, or the start-at-login entry couldn't be written. Your PCs shows it. |
+| `keyDamaged` | bool | true when this PC's key file is damaged. Your PCs then offers "Make a new key", which asks first. |
 | `soundWorks` | bool | false when this PC's sound system couldn't be reached. Your PCs says so; paired PCs stay paired. |
 
 `mode` is `send`, `receive`, `both` or `off`. `source` (what this PC sends)
@@ -111,6 +112,7 @@ Lantern Audio mix) is `stream`, `personal` or `chat`.
 | `submitCode(code)` | bool | while `code`: the six digits the other PC shows; three wrong tries or 5 minutes end it |
 | `cancelPair()` | | Cancel while `showing`, Not now while `code` |
 | `setLock(on)`, `setHome(on)`, `setAway(on)` | | |
+| `newKey()` | bool | only while `keyDamaged`: replaces the damaged key and forgets every paired PC, since they know only the old key |
 | `reportText()` | string | what Report a problem copies: versions and states only, **never** addresses, keys, codes, PC names or ids. Paired PCs are listed by number ("PC 1"), with their direction, what they send, home or another home, paused and connected; the report also says which of Lantern Link's files it isn't allowed to read or save, and the start-at-login and tray choices. While it shows, the window asks for it again every second (not while the window is hidden or minimized), so packet counts stay current. |
 
 ## Privacy rules the window keeps

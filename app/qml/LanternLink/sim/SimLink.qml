@@ -58,6 +58,7 @@ QtObject {
     // ---- Problems --------------------------------------------------------
     // A plain sentence when Link can't run (its network port is taken, say).
     property string trouble: ""
+    property bool keyDamaged: false
     property string version: "0.1.0"
     property string loginTrouble: ""             // why "Start when I log in" turned itself off
     // False when this PC's sound system couldn't be reached.
@@ -256,6 +257,11 @@ QtObject {
     // changes without anything else changing (like the real packet counts).
     property int reportMade: 0
     property int packetsSent: 0
+    function newKey() {
+        if (!keyDamaged) return false
+        keyDamaged = false; trouble = ""; peers = []; revision++
+        return true
+    }
     function reportText() {
         reportMade++
         var online = 0

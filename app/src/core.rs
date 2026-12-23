@@ -104,7 +104,7 @@ pub fn real_options() -> Options {
 fn key_error_text(kind: std::io::ErrorKind) -> String {
     use std::io::ErrorKind as K;
     match kind {
-        K::InvalidData => "This PC's secret key for locking the sound is damaged, so Lantern Link isn't connecting. Nothing was sent. Fixing it means a new key and pairing your PCs again, so Lantern Link won't do that by itself.".to_string(),
+        K::InvalidData => "This PC's secret key for locking the sound is damaged, so Lantern Link isn't connecting. Nothing was sent. A new key fixes it, but you'll need to pair your PCs again.".to_string(),
         K::PermissionDenied | K::ReadOnlyFilesystem => "Lantern Link isn't allowed to read or save this PC's key in its settings folder (lantern-link, inside the .config folder in your home folder), so it isn't connecting. Nothing was sent. This usually happens after an app was run as administrator (with sudo).".to_string(),
         K::StorageFull | K::QuotaExceeded => "Lantern Link couldn't save this PC's key because your home folder is full, so it isn't connecting. Nothing was sent. Free up some space and start Lantern Link again.".to_string(),
         _ => "Lantern Link couldn't read or save this PC's key in your settings folder, so it isn't connecting. Nothing was sent.".to_string(),

@@ -746,6 +746,42 @@ fn bad_commands_are_refused() {
 }
 
 #[test]
+fn a_damaged_key_waits_for_a_yes_then_a_new_one_starts_afresh() {
+    // Two PCs paired, then this one's key file goes bad.
+    let (a, b) = two("new-key");
+    pair(&a, &b);
+    let (dir, heard) = (a.dir.clone(), a.heard.clone());
+    let key = dir.join("link-key");
+    let good = std::fs::read(&key).unwrap();
+    drop(a);
+    std::fs::write(&key, b"half a k").unwrap();
+    let a = engine_in(&dir, heard);
+    wait_for("the damaged key to be noticed", 5, || {
+        a.snapshot()["keyDamaged"] == json!(true)
+    });
+    assert!(!snap_trouble(&a).is_empty());
+    assert_eq!(a.snapshot()["peers"].as_array().unwrap().len(), 1, "nothing is forgotten without a yes");
+    assert_eq!(std::fs::read(&key).unwrap(), b"half a k", "and the file is left alone");
+
+    assert_eq!(a.call("newKey", &[]), json!(true));
+    wait_for("Link to start with the new key", 5, || {
+        a.with(|s| s.link.is_some())
+    });
+    let snap = a.snapshot();
+    assert_eq!(snap["keyDamaged"], json!(false));
+    assert_eq!(snap_trouble(&a), "");
+    assert!(snap["peers"].as_array().unwrap().is_empty());
+    let new = std::fs::read(&key).unwrap();
+    assert!(new.len() == good.len() && new != good);
+    assert_eq!(a.call("newKey", &[]), json!(false), "a key that works is never replaced");
+    assert_eq!(std::fs::read(&key).unwrap(), new);
+    // The other PC doesn't take the new key for the old one.
+    assert_eq!(b.e.snapshot()["peers"].as_array().unwrap().len(), 1);
+    drop(a);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_taken_port_is_explained() {
     let taken = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let router = lantern_link::upnp::fake::start(Default::default());

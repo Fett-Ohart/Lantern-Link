@@ -26,6 +26,33 @@ Page {
 
     // Only when something stops Link working: what, and what to do.
     Note { objectName: "pcs:trouble"; width: pg.contentW; tone: "warn"; icon: "warn"; text: pg.link && pg.link.trouble ? pg.link.trouble : ""; visible: text !== "" }
+    // The key file is damaged: a new key is the way out, and it always asks
+    // first, because every pairing goes with the old one.
+    readonly property bool keyDamaged: pg.link ? pg.link.keyDamaged === true : false
+    onKeyDamagedChanged: if (!keyDamaged) keyAsk.open = false
+    Row {
+        visible: pg.keyDamaged && !keyAsk.open
+        spacing: 10
+        PillButton { objectName: "pcs:newkey"; text: "Make a new key"; onClicked: { keyAsk.open = true; Qt.callLater(keyNo.forceActiveFocus) } }
+        Info { name: "newkey"; anchors.verticalCenter: parent.verticalCenter; text: "Each PC has its own secret key, made the first time Lantern Link starts. Your other PCs know this PC by it, and it locks the sound between you." }
+    }
+    Card {
+        id: keyAsk
+        property bool open: false
+        objectName: "pcs:newkey:ask"
+        visible: pg.keyDamaged && open
+        width: pg.contentW
+        Column {
+            width: parent.width; spacing: 12
+            Txt { text: "Make a new key?"; font.pixelSize: 16; font.weight: Font.Bold }
+            Note { width: parent.width; text: "Your paired PCs won't know this PC any more. This list is cleared, and you pair each one again with a six-digit code. On those PCs, remove the old entry for this PC." }
+            Flow {
+                width: parent.width; spacing: 10
+                PillButton { objectName: "pcs:newkey:yes"; text: "Make a new key"; primary: true; onClicked: { if (pg.link.newKey()) Qt.callLater(pg.focusAfterRemove); keyAsk.open = false } }
+                PillButton { id: keyNo; objectName: "pcs:newkey:no"; text: "Not now"; onClicked: keyAsk.open = false }
+            }
+        }
+    }
     Note {
         objectName: "pcs:nosound"; width: pg.contentW; tone: "warn"; icon: "warn"
         visible: pg.link ? pg.link.soundWorks === false : false
