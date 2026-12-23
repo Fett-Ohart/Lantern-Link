@@ -74,6 +74,10 @@ impl Card for Watchful {
         self.card.packer(w, h, fps, bps, text)
     }
 
+    fn there(&self) -> bool {
+        self.card.there()
+    }
+
     fn trying(&self, begins: bool) {
         self.card.trying(begins);
         if let Some(f) = &self.trying {

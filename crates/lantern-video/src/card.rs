@@ -15,6 +15,7 @@ use crate::pixels::{Format, Picture, Source, Turner};
 use crate::{Packer, Unpacker, threads};
 use lantern_link::link_api::now_us;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// A graphics card that may be able to pack AV1. Each system has its own.
@@ -32,6 +33,12 @@ pub trait Card: Send + Sync {
         bps: u32,
         text: bool,
     ) -> Result<Box<dyn Packer>, String>;
+
+    /// Whether this PC seems to have such a card, found without starting it.
+    /// Asked once, on a thread of its own.
+    fn there(&self) -> bool {
+        true
+    }
 
     /// Told before the first try and once the check is over, so an app can
     /// notice next time that a driver took it down.
@@ -51,6 +58,7 @@ struct Known {
 /// A card, and what's known about it.
 pub struct Helper {
     card: Box<dyn Card>,
+    there: AtomicBool,
     known: Mutex<Known>,
 }
 
@@ -59,10 +67,24 @@ const MOST_FAILURES: u32 = 3;
 
 impl Helper {
     pub fn new(card: Box<dyn Card>) -> Arc<Helper> {
-        Arc::new(Helper {
+        let h = Arc::new(Helper {
             card,
+            there: AtomicBool::new(false),
             known: Mutex::default(),
-        })
+        });
+        let look = h.clone();
+        let _ = std::thread::Builder::new()
+            .name("lantern-video-card".into())
+            .spawn(move || {
+                look.there
+                    .store(crate::av1::readable() && look.card.there(), Relaxed)
+            });
+        h
+    }
+
+    /// This PC has a card that may help, so a switch for it makes sense.
+    pub fn there(&self) -> bool {
+        self.there.load(Relaxed)
     }
 
     fn known(&self) -> MutexGuard<'_, Known> {
@@ -248,7 +270,7 @@ mod tests {
     use crate::live::{Eye, SendState, Sending, Showing};
     use crate::plan::Wish;
     use lantern_link::video::{AV1, VP9};
-    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    use std::sync::atomic::AtomicU32;
     use std::time::Duration;
 
     /// A made-up card: it "packs" the clip whatever it's given, and can be

@@ -1441,7 +1441,7 @@ impl State {
             "minimizeToTray": self.settings.minimize_to_tray,
             "ownTitleBar": self.settings.own_title_bar,
             "videoCard": self.settings.video_card,
-            "videoCardThere": self.video.card.is_some(),
+            "videoCardThere": self.video.card.as_ref().is_some_and(|c| c.there()),
             "videoCardNote": self.video.card_note,
             "lanternAudioRunning": self.devices.lantern && self.plat != "windows",
             "peers": peers,
@@ -1569,7 +1569,7 @@ impl State {
             );
             s += &self.video_report(p);
         }
-        if let Some(c) = &self.video.card {
+        if let Some(c) = self.video.card.as_ref().filter(|c| c.there()) {
             s += &format!(
                 "Graphics card for video: {}, {}\n",
                 if self.settings.video_card {
