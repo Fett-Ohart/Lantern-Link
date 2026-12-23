@@ -646,6 +646,7 @@ impl State {
             .filter(|_| online)
             .map_or("", What::key);
         json!({
+            "old": online && l.is_some_and(|l| l.peer_is_before_video(id)),
             "can": online && l.map_or(0, |l| l.peer_video_codecs(id)) & VP9 != 0,
             "out": out, "what": what, "w": size.0, "h": size.1, "fps": size.2, "less": size.3, "card": card,
             "note": self.video.notes.get(&id).cloned().unwrap_or_default(),

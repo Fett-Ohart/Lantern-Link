@@ -245,6 +245,8 @@ class Window_(unittest.TestCase):
     def test_a_pc_that_cant_show_video_is_explained(self):
         w = self.w
         w.call(w.link, "_video", "p1", {"can": False}); wait(40)
+        self.assertFalse(w.find("video:p1:cant").isVisible(), "not known yet")
+        w.call(w.link, "_video", "p1", {"can": False, "old": True}); wait(40)
         self.assertFalse(w.find("choice:video:p1:screen").isVisible())
         self.assertIn("update Lantern Link there", w.find("video:p1:cant").property("text"))
         self.assertTrue(w.find("video:p1:cant").isVisible())

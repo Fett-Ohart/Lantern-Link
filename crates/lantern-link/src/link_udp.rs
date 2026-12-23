@@ -578,6 +578,8 @@ struct Peer {
     /// shows this PC's video now, and what it offers to show here. All from
     /// its locked pings.
     video_codecs: u8,
+    /// It said so in this session: 0 then means an older version.
+    said_video: bool,
     wants_video: bool,
     offers: Option<What>,
     /// What this PC offers it, and the video going each way.
@@ -631,6 +633,7 @@ impl Peer {
             wants: false,
             buffer: Buffer::default(),
             video_codecs: 0,
+            said_video: false,
             wants_video: false,
             offers: None,
             my_offer: None,
@@ -679,6 +682,7 @@ impl Peer {
         self.wants_video = false;
         self.offers = None;
         self.video_codecs = 0;
+        self.said_video = false;
         self.video_out = None;
         self.video_in = VideoIn::default();
         self.buffer.least = TARGET_DEPTH;
@@ -993,6 +997,14 @@ impl UdpLink {
             .get(&peer)
             .filter(|p| p.ready())
             .map_or(0, |p| p.video_codecs)
+    }
+
+    /// This PC is there and can't do video: an older version. Not known
+    /// right after it connects, or while it's quiet.
+    pub fn peer_is_before_video(&self, peer: LinkId) -> bool {
+        self.peers
+            .get(&peer)
+            .is_some_and(|p| p.ready() && p.said_video && p.video_codecs == 0)
     }
 
     /// Show this PC's video, or stop: it sends nothing while this is off.
@@ -2119,6 +2131,7 @@ impl UdpLink {
                     _ => (0, None),
                 };
                 p.video_codecs = codecs;
+                p.said_video = true;
                 p.offers = offer;
                 let wants = flags & PING_WANTS_VIDEO != 0 && codecs != 0;
                 if p.wants_video && !wants {
@@ -4695,9 +4708,14 @@ mod tests {
         b.set_shows_video(ai, true);
         contract::pump(&mut a, &mut b, 400);
         assert_eq!(a.peer_video_codecs(bi), 0);
+        assert!(a.peer_is_before_video(bi) && !b.peer_is_before_video(ai));
         assert!(!a.peer_shows_video(bi));
         // A ping from before video (it ends after the name) means none too.
         assert!(a.peer_wants_sound(bi), "sound is as before");
+        // Not said about one that's only quiet for now.
+        let p = a.peers.get_mut(&bi).unwrap();
+        p.new_session();
+        assert!(!a.peer_is_before_video(bi));
     }
 
     #[test]
