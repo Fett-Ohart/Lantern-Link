@@ -323,6 +323,26 @@ mod tests {
             return;
         }
         let mut eye = got.unwrap_or_else(|_| panic!("not shared"));
+        if how == "swap" {
+            // A webcam is joined to it: that's never shown, and this ends.
+            let (mut n, mut white) = (0, 0);
+            let mut t = Taken::default();
+            let until = Instant::now() + Duration::from_secs(5);
+            let ended = loop {
+                match eye.look(&mut t, Duration::from_millis(50)) {
+                    Look::New if t.data[..3] == [255; 3] => white += 1,
+                    Look::New => n += 1,
+                    Look::Same => {}
+                    Look::Gone => break true,
+                }
+                if Instant::now() > until {
+                    break false;
+                }
+            };
+            println!("LIVE {n} of the screen, {white} of the webcam, ended {ended}");
+            assert!(n > 20 && white == 0 && ended);
+            return;
+        }
         let t = first(eye.as_mut(), 8).expect("a picture");
         assert_eq!((t.w, t.h, t.stride), (640, 480, 2560));
         assert_eq!(t.format, Some(Format::Bgrx));

@@ -29,6 +29,11 @@ QtObject {
         { id: "p2", name: "Laptop", online: false, paused: false, mode: "receive", source: "all", mic: 0, mix: "stream", output: 0, delayMs: 0, video: _noVideo(false) }
     ]
     // PCs at home running Lantern Link that aren't paired yet.
+    // The working one says what else can be in the way of sending.
+    onLanternAudioRunningChanged: {
+        for (const p of peers) _change(p.id, "sendNote", p.source === "lantern" && !lanternAudioRunning
+                                       ? "Lantern Audio isn't running, so no sound is sent. Start it, or pick something else to send." : "")
+    }
     property var found: [ { id: "f1", name: "Living room PC" } ]
     readonly property var mics: ["USB microphone", "Headset microphone", "Capture card"]
     readonly property var outputs: ["Speakers (default)", "Headphones", "A virtual cable, for OBS"]
@@ -97,6 +102,7 @@ QtObject {
     function setSource(id, source) {
         if (["all", "apps", "mic", "lantern"].indexOf(source) < 0) return false
         if (source === "lantern" && !lanternAudioRunning) return false
+        _change(id, "sendNote", "")
         return _change(id, "source", source)
     }
     function setMix(id, mix) {

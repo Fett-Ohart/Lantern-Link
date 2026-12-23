@@ -973,6 +973,13 @@ pub fn find_app(exe: &str) -> Option<u32> {
         .map(|p| p.0)
 }
 
+/// Whether the program with this number is (still) `exe`.
+pub fn is_app(pid: u32, exe: &str) -> bool {
+    processes()
+        .iter()
+        .any(|p| p.0 == pid && p.2.eq_ignore_ascii_case(exe))
+}
+
 /// The apps with sound open on any output right now, by file name, not
 /// counting Windows' own sounds or Lantern Link.
 pub fn sound_apps() -> Vec<String> {
@@ -1103,5 +1110,30 @@ fn read_format(p: *const u8) -> Option<Format> {
             channels,
             kind,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One app's sound ends when that app does, so its number, which
+    /// Windows may give to another program, is never recorded for it.
+    #[test]
+    fn a_program_is_known_by_its_number_and_file_together() {
+        let me = std::process::id();
+        let exe = process_exe(me).expect("this program's own file");
+        assert!(is_app(me, &exe) && is_app(me, &exe.to_uppercase()));
+        assert!(!is_app(me, "spotify.exe"));
+        let mut other = std::process::Command::new("cmd")
+            .args(["/c", "pause"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("cmd");
+        let pid = other.id();
+        assert!(is_app(pid, "cmd.exe"));
+        let _ = (other.kill(), other.wait());
+        assert!(!is_app(pid, "cmd.exe"));
     }
 }

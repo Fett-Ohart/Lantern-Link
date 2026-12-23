@@ -82,7 +82,8 @@ impl Drop for WinOut {
 /// Record on a thread of its own until told to stop. A device that can't
 /// be opened, or goes away, marks the stream dead; the engine opens it
 /// again a few seconds later.
-fn record(sources: Vec<Source>, shared: Arc<Shared>) {
+/// `app`: the number and the program file of the one app it's for.
+fn record(sources: Vec<Source>, app: Option<(u32, String)>, shared: Arc<Shared>) {
     std::thread::spawn(move || {
         wasapi::com_init();
         let mut cap = None;
@@ -104,6 +105,7 @@ fn record(sources: Vec<Source>, shared: Arc<Shared>) {
         let start = Instant::now();
         let mut got: u64 = 0;
         let mut last_packet = Instant::now();
+        let mut looked = Instant::now();
         while !shared.stop.load(Ordering::Relaxed) {
             let r = cap.read(|bytes, frames, silent| {
                 if silent {
@@ -118,6 +120,17 @@ fn record(sources: Vec<Source>, shared: Arc<Shared>) {
                 eprintln!("Lantern Link: {e}");
                 shared.dead.store(true, Ordering::Relaxed);
                 return;
+            }
+            // The app closed: opened again when it's back, under its new
+            // number. The old one may be another program's by then.
+            if let Some((pid, exe)) = &app
+                && looked.elapsed() > Duration::from_secs(1)
+            {
+                looked = Instant::now();
+                if !wasapi::is_app(*pid, exe) {
+                    shared.dead.store(true, Ordering::Relaxed);
+                    return;
+                }
             }
             // Windows sends nothing while nothing plays: fill the gap with
             // silence so the other PC's sound stays steady.
@@ -219,6 +232,7 @@ impl SoundSystem {
     pub fn windows() -> SoundSystem {
         SoundSystem {
             open_in: Box::new(|kind| {
+                let mut app = None;
                 let sources = match kind {
                     // Everything but Lantern Link itself; older Windows
                     // records the whole default output.
@@ -227,12 +241,16 @@ impl SoundSystem {
                         Source::Output(String::new()),
                     ],
                     InKind::Mic(id) => vec![Source::Mic(id.clone())],
-                    InKind::App(exe) => vec![Source::App(wasapi::find_app(exe)?)],
+                    InKind::App(exe) => {
+                        let pid = wasapi::find_app(exe)?;
+                        app = Some((pid, exe.clone()));
+                        vec![Source::App(pid)]
+                    }
                     // Lantern Audio's mixes and Link's own devices are Linux only.
                     InKind::Mix(_) | InKind::Apps(..) => return None,
                 };
                 let shared = Arc::new(Shared::default());
-                record(sources, shared.clone());
+                record(sources, app, shared.clone());
                 Some(Box::new(WinIn(shared)) as Box<dyn SoundIn>)
             }),
             open_out: Box::new(|output, _label| {

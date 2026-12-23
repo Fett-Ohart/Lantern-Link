@@ -5,7 +5,10 @@
 //
 // - A capture takes pictures of a screen or window the person picked in the
 //   desktop's own dialog (cpp/portal.cpp asks for it and gives the
-//   connection). Only the newest picture is kept.
+//   connection). Only the newest picture is kept, and none is given on
+//   before PipeWire says it comes from what was picked and nothing else:
+//   the session manager joins the two, and could join something else (a
+//   webcam, say) when what was picked has just gone. Then it ends.
 // - A camera is a device on this PC, "Lantern Link: video from <PC>", which
 //   shows what that PC sends, so OBS can pick it like a webcam.
 //
@@ -53,6 +56,7 @@ void ll_vcam_free(void *) {}
 #include <vector>
 
 #include "pw_api.h"
+#include "pw_watch.h"
 #include <spa/param/buffers.h>
 #include <spa/param/video/format-utils.h>
 #include <spa/pod/dynamic.h>
@@ -69,6 +73,11 @@ struct Video {
     pw_core *core = nullptr;
     pw_stream *stream = nullptr;
     spa_hook hook{};
+    // Capture: a connection of its own to see the links with, since the
+    // desktop's one shows only what was shared.
+    pw_core *view = nullptr;
+    lantern_pw::Watch watch;
+    std::atomic<bool> right{false}; // fed by what was picked, by nothing else
     std::atomic<bool> dead{false};
     std::atomic<bool> streaming{false};
 
@@ -85,9 +94,23 @@ struct Video {
     bool active = true;  // only the reader's thread asks
 };
 
+// Look again at where a capture's pictures come from.
+void look(Video *v) {
+    const std::uint32_t me = v->stream ? api().stream_node(v->stream) : PW_ID_ANY;
+    const bool known = me != PW_ID_ANY && v->watch.synced;
+    v->right.store(known && v->watch.right(me));
+    if (known && v->watch.wrong(me)) v->dead.store(true);
+    if (v->dead.load()) {
+        std::lock_guard<std::mutex> g(v->m);
+        v->data.clear();
+    }
+    v->fresh.notify_all();
+}
+
 void on_state(void *data, pw_stream_state, pw_stream_state state, const char *) {
     auto *v = static_cast<Video *>(data);
     v->streaming.store(state == PW_STREAM_STATE_STREAMING);
+    if (v->view) look(v);
     if (state == PW_STREAM_STATE_ERROR || state == PW_STREAM_STATE_UNCONNECTED) {
         v->dead.store(true);
         v->fresh.notify_all();
@@ -238,8 +261,10 @@ void free_video(Video *v) {
     auto &a = api();
     if (v->loop) {
         a.lock(v->loop);
+        v->watch.stop();
         if (v->stream) a.stream_destroy(v->stream);
         if (v->core) a.core_disconnect(v->core);
+        if (v->view) a.core_disconnect(v->view);
         a.unlock(v->loop);
         a.loop_stop(v->loop);
         if (v->context) a.context_destroy(v->context);
@@ -278,6 +303,8 @@ void *ll_vcap_new(int fd, std::uint32_t node) {
             PW_KEY_MEDIA_ROLE, "Screen",
             PW_KEY_APP_NAME, "Lantern Link",
             PW_KEY_NODE_NAME, "lantern_link.video",
+            // Never start on something else (WirePlumber 0.5 and newer).
+            "node.dont-fallback", "true",
             nullptr);
         v->stream = a.stream_new_on(v->core, "lantern-link-video", props);
         ok = v->stream != nullptr;
@@ -299,6 +326,14 @@ void *ll_vcap_new(int fd, std::uint32_t node) {
             // Never moved to something else when what was picked goes away.
             | PW_STREAM_FLAG_DONT_RECONNECT);
         ok = a.stream_connect(v->stream, PW_DIRECTION_INPUT, node, flags, params, 1) >= 0;
+    }
+    if (ok) {
+        v->view = a.context_connect(v->context, nullptr, 0);
+        v->watch.kind = lantern_pw::Watch::Number;
+        v->watch.node = node;
+        v->watch.changed = [v] { look(v); };
+        // Without a view of the links no picture would ever pass.
+        ok = v->watch.start(v->view);
     }
     a.unlock(v->loop);
     if (!ok) {
@@ -329,8 +364,9 @@ int ll_vcap_wait(void *handle, std::uint64_t *n, int ms, std::uint32_t *w, std::
     // An older gcc's wait_for needs the system clock to stay put; the steady
     // clock doesn't.
     const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
-    v->fresh.wait_until(g, until, [&] { return v->n != *n || v->dead.load(); });
-    if (v->n == *n) return v->dead.load() ? -1 : 0;
+    const auto ready = [&] { return v->n != *n && v->right.load(); };
+    v->fresh.wait_until(g, until, [&] { return ready() || v->dead.load(); });
+    if (v->dead.load() || !ready()) return v->dead.load() ? -1 : 0;
     *n = v->n;
     *w = v->w;
     *h = v->h;

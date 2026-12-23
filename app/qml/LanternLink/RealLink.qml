@@ -155,8 +155,8 @@ QtObject {
     function setMode(id, mode) { return _call("setMode", [id, mode]) === true }
     function setSource(id, source) { return _call("setSource", [id, source]) === true }
     function setMix(id, mix) { return _call("setMix", [id, mix]) === true }
-    function setMic(id, index) { return _call("setMic", [id, index]) === true }
-    function setOutput(id, index) { return _call("setOutput", [id, index]) === true }
+    function setMic(id, index) { return _call("setMic", [id, index, String(mics[index] || "")]) === true }
+    function setOutput(id, index) { return _call("setOutput", [id, index, String(outputs[index] || "")]) === true }
     function setPaused(id, on) { return _call("setPaused", [id, !!on]) === true }
     function remove(id) { return _call("remove", [id]) === true }
     function rename(newName) { var n = _call("rename", [String(newName)]); return typeof n === "string" ? n : name }

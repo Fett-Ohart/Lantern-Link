@@ -960,9 +960,11 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
     let away = b(p, "away");
     let sending = mode == "send" || mode == "both";
     let receiving = mode == "receive" || mode == "both";
+    // Something Windows doesn't have (a mix, from a copied file) shows as
+    // nothing picked, and nothing is sent.
     let source = match s_of(p, "source") {
-        m @ ("all" | "apps" | "mic") => m.to_string(),
-        _ => "all".into(),
+        "" => "all".to_string(),
+        m => m.to_string(),
     };
     let kind_off = if away {
         !b(s, "awayOn")
@@ -1024,13 +1026,24 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
                 let note = match source.as_str() {
                     "apps" => "Sends only the app you pick, like a game or a music player. Lantern Link remembers it and sends it whenever it plays. Needs Windows 10 (version 2004) or newer.",
                     "mic" => "Sends one input, such as a microphone or a capture card.",
-                    _ => "Sends whatever plays on this PC's speakers or headphones.",
+                    "all" => "Sends whatever plays on this PC's speakers or headphones.",
+                    _ => "",
                 };
-                cy += c.note(note, "", Tone::Plain, lx, cy, (w - LABEL_W - 8.0).min(600.0), 13.0) + 10.0;
+                if !note.is_empty() {
+                    cy += c.note(note, "", Tone::Plain, lx, cy, (w - LABEL_W - 8.0).min(600.0), 13.0) + 10.0;
+                }
+                // No sound is sent, and why.
+                let why = s_of(p, "sendNote");
+                if !why.is_empty() && !paused {
+                    cy += c.note(why, "", Tone::Warn, lx, cy, (w - LABEL_W - 8.0).min(600.0), 13.0) + 10.0;
+                }
                 if source == "mic" {
                     let mics = s["mics"].as_array().cloned().unwrap_or_default();
-                    let i = p["mic"].as_u64().unwrap_or(0) as usize;
-                    let label = mics.get(i).and_then(|m| m.as_str()).map(str::to_string).unwrap_or_else(|| "No microphones found".into());
+                    let label = match p["mic"].as_u64().and_then(|i| mics.get(i as usize)).and_then(|m| m.as_str()) {
+                        Some(m) => m.to_string(),
+                        None if mics.is_empty() => "No microphones found".into(),
+                        None => "Pick a microphone".into(),
+                    };
                     c.pick(&label, lx, cy, w - LABEL_W - 8.0, Act::Mic(pid.clone()));
                     cy += 34.0 + 10.0;
                 }
@@ -1052,10 +1065,19 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
             if receiving {
                 c.line("Plays on", x, cy, LABEL_W, 34.0, 13.0, Weight::Regular, DIM, Align::Left);
                 let outs = s["outputs"].as_array().cloned().unwrap_or_default();
-                let i = p["output"].as_u64().unwrap_or(0) as usize;
-                let label = outs.get(i).and_then(|m| m.as_str()).unwrap_or("Default speakers").to_string();
+                // -1: the ones picked aren't there.
+                let i = p["output"].as_i64().unwrap_or(0);
+                let label = match usize::try_from(i) {
+                    Ok(i) => outs.get(i).and_then(|m| m.as_str()).unwrap_or("Default speakers"),
+                    Err(_) => "Pick speakers",
+                }
+                .to_string();
                 c.pick(&label, lx, cy, w - LABEL_W - 8.0, Act::Output(pid.clone()));
                 cy += 34.0 + 8.0;
+                let why = s_of(p, "playNote");
+                if !why.is_empty() && !paused {
+                    cy += c.note(why, "", Tone::Warn, lx, cy, (w - LABEL_W - 8.0).min(600.0), 13.0) + 8.0;
+                }
                 cy += c.note("Pick where this PC plays the sound. For OBS, pick a virtual cable.", "", Tone::Plain, lx, cy, (w - LABEL_W - 8.0).min(600.0), 13.0) + 14.0;
             }
         }
@@ -2378,13 +2400,15 @@ impl App {
                 self.call("setSource", json!([id, k]));
             }
             Act::Mic(id) => {
-                let cur = self.peer(&id)["mic"].as_u64().unwrap_or(0) as usize;
+                let cur = self.peer(&id)["mic"].as_i64().unwrap_or(0);
                 let items: Vec<_> = self.snap["mics"]
                     .as_array()
                     .map(|a| {
                         a.iter()
                             .enumerate()
-                            .map(|(i, m)| (m.as_str().unwrap_or("").to_string(), i == cur, true))
+                            .map(|(i, m)| {
+                                (m.as_str().unwrap_or("").to_string(), i as i64 == cur, true)
+                            })
                             .collect()
                     })
                     .unwrap_or_default();
@@ -2394,22 +2418,25 @@ impl App {
                     items
                 };
                 if let Some(i) = self.menu(r, &items) {
-                    self.call("setMic", json!([id, i]));
+                    // With its name: the list may change while it's open.
+                    self.call("setMic", json!([id, i, items[i].0]));
                 }
             }
             Act::Output(id) => {
-                let cur = self.peer(&id)["output"].as_u64().unwrap_or(0) as usize;
+                let cur = self.peer(&id)["output"].as_i64().unwrap_or(0);
                 let items: Vec<_> = self.snap["outputs"]
                     .as_array()
                     .map(|a| {
                         a.iter()
                             .enumerate()
-                            .map(|(i, m)| (m.as_str().unwrap_or("").to_string(), i == cur, true))
+                            .map(|(i, m)| {
+                                (m.as_str().unwrap_or("").to_string(), i as i64 == cur, true)
+                            })
                             .collect()
                     })
                     .unwrap_or_default();
                 if let Some(i) = self.menu(r, &items) {
-                    self.call("setOutput", json!([id, i]));
+                    self.call("setOutput", json!([id, i, items[i].0]));
                 }
             }
             Act::App(id) => {

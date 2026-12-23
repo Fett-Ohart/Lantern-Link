@@ -5,7 +5,9 @@
 // it says yes to a screen share and gives a moving picture through PipeWire
 // (made with our own cpp/pw_video.cpp). Its first argument picks how it
 // acts: "yes" (default), "no" (the person closes the dialog), "slow" (the
-// dialog stays open), "end" (stops sharing after 2 seconds).
+// dialog stays open), "end" (stops sharing after 2 seconds), "swap" (after
+// 1.5 seconds a pretend webcam is joined to the one who watches, as a
+// session manager could do).
 //
 //   g++ -std=c++17 -fPIC -DLANTERN_HAVE_PIPEWIRE tests/helpers/fake_portal.cpp cpp/pw_video.cpp \
 //       $(pkg-config --cflags --libs Qt6DBus Qt6Core libpipewire-0.3) -o fake_portal
@@ -32,7 +34,7 @@ const QDBusArgument &operator>>(const QDBusArgument &a, Stream &s) { a.beginStru
 static QString how = QStringLiteral("yes");
 
 struct Portal : QDBusVirtualObject {
-    void *cam = nullptr;
+    void *cam = nullptr, *webcam = nullptr;
     int turn = 0;
     QTimer pace;
     Portal() {
@@ -44,9 +46,20 @@ struct Portal : QDBusVirtualObject {
                 q[0] = 200; q[1] = static_cast<std::uint8_t>(x < 320 ? 40 : 90); q[2] = static_cast<std::uint8_t>(turn * 3);
             }
             ll_vcam_push(cam, p.data(), p.size());
+            // All white: unlike anything on the shared screen.
+            std::fill(p.begin(), p.end(), std::uint8_t{255});
+            ll_vcam_push(webcam, p.data(), p.size());
         });
     }
-    ~Portal() override { ll_vcam_free(cam); }
+    ~Portal() override { ll_vcam_free(cam); ll_vcam_free(webcam); }
+    // Join the webcam to whoever was shown the screen.
+    void swap() {
+        const int r = QProcess::execute(QStringLiteral("pw-link"), {QStringLiteral("fake_webcam"), QStringLiteral("lantern_link.video")});
+        QProcess p;
+        p.start(QStringLiteral("pw-link"), {QStringLiteral("-l")});
+        p.waitForFinished(5000);
+        qInfo("pw-link %d\n%s", r, p.readAllStandardOutput().constData());
+    }
     QString introspect(const QString &) const override { return {}; }
     static uint node_of(const QByteArray &name) {
         QProcess p;
@@ -98,6 +111,10 @@ struct Portal : QDBusVirtualObject {
             if (how == QLatin1String("slow")) return true;
             if (how == QLatin1String("no")) code = 1;
             else {
+                if (how == QLatin1String("swap")) {
+                    webcam = ll_vcam_new("fake_webcam", "Pretend webcam", 640, 480);
+                    QTimer::singleShot(1500, [this] { swap(); });
+                }
                 if (!cam) cam = ll_vcam_new("fake_portal_screen", "Pretend shared screen", 640, 480);
                 uint node = 0;
                 for (int i = 0; i < 20 && node == 0; i++) { QThread::msleep(100); node = node_of("fake_portal_screen"); }
