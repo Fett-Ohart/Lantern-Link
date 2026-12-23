@@ -16,7 +16,7 @@ use lantern_video::pixels::Format;
 use std::cell::Cell;
 use std::ffi::{CStr, CString, c_char, c_int, c_long, c_uint, c_ulong, c_void};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 type Display = c_void;
 type Window = c_ulong;
@@ -356,6 +356,16 @@ impl Server {
         out
     }
 
+    /// Tells a window apart from another program's that got its number after
+    /// it was closed: made from its program's number and kind.
+    fn owner(&self, w: Window) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        self.property(w, c"_NET_WM_PID").0.hash(&mut h);
+        self.property(w, c"WM_CLASS").1.hash(&mut h);
+        h.finish()
+    }
+
     fn windows(&self) -> Vec<Thing> {
         let me = std::process::id() as c_ulong;
         let skip = self.atom(c"_NET_WM_STATE_SKIP_TASKBAR");
@@ -376,7 +386,7 @@ impl Server {
                 continue;
             }
             out.push(thing(
-                format!("x11w:{w}"),
+                format!("x11w:{w}:{:x}", self.owner(w)),
                 &String::from_utf8_lossy(&name),
                 "A window with no name",
             ));
@@ -495,8 +505,16 @@ impl Room {
 }
 
 enum Target {
-    Monitor { name: String, place: [c_int; 4] },
-    Window { id: Window, pixmap: c_ulong },
+    Monitor {
+        name: String,
+        place: [c_int; 4],
+        /// It was the only one.
+        alone: bool,
+    },
+    Window {
+        id: Window,
+        pixmap: c_ulong,
+    },
 }
 
 /// After this many pictures refused in a row, it isn't going to work.
@@ -508,10 +526,11 @@ struct Screen {
     s: Server,
     target: Target,
     size: (usize, usize),
-    looked: Instant,
     last: Vec<u8>,
     /// Pictures refused in a row.
     refused: u32,
+    /// It ended because the screens were changed around.
+    changed: bool,
 }
 
 // SAFETY: the connection is only used by the one thread that holds this.
@@ -546,14 +565,20 @@ impl Screen {
             (s.a.XFixesQueryVersion)(s.d, &mut major, &mut minor);
         }
         let target = if let Some(name) = id.strip_prefix("x11s:") {
-            let place = s.monitors().into_iter().find(|(n, _)| n == name)?.1;
+            let all = s.monitors();
+            let place = all.iter().find(|(n, _)| n == name)?.1;
             Target::Monitor {
                 name: name.into(),
                 place,
+                alone: all.len() == 1,
             }
         } else {
-            let id: Window = id.strip_prefix("x11w:")?.parse().ok()?;
+            let (id, owner) = id.strip_prefix("x11w:")?.split_once(':')?;
+            let id: Window = id.parse().ok()?;
             s.attributes(id)?;
+            if u64::from_str_radix(owner, 16).ok()? != s.owner(id) {
+                return None;
+            }
             // SAFETY: our own connection.
             unsafe {
                 if (s.a.XCompositeQueryVersion)(s.d, &mut major, &mut minor) == 0 {
@@ -568,9 +593,9 @@ impl Screen {
             s,
             target,
             size: (0, 0),
-            looked: Instant::now(),
             last: Vec::new(),
             refused: 0,
+            changed: false,
         };
         out.s.fine();
         // Once, so what can't be read at all is known now.
@@ -581,12 +606,13 @@ impl Screen {
     /// shown has gone.
     fn ready(&mut self) -> bool {
         match &mut self.target {
-            Target::Monitor { name, place } => {
-                if self.room.is_some() && self.looked.elapsed() < Duration::from_secs(1) {
-                    return true;
-                }
-                self.looked = Instant::now();
-                let Some((_, now)) = self.s.monitors().into_iter().find(|(n, _)| n == name) else {
+            Target::Monitor { name, place, alone } => {
+                // Asked for every picture: with several screens, a change
+                // could put another one where this one was. Then it stops.
+                let all = self.s.monitors();
+                let now = all.iter().find(|(n, _)| n == name).map(|(_, p)| *p);
+                let Some(now) = now.filter(|p| p == place || (*alone && all.len() == 1)) else {
+                    self.changed = true;
                     return false;
                 };
                 if self.room.is_none() || now != *place {
@@ -725,6 +751,7 @@ impl Eye for Screen {
         let Some(room) = &self.room else {
             return Look::Same;
         };
+        let (w, h) = self.size;
         let (drawable, x, y) = match &self.target {
             Target::Monitor { place, .. } => (self.s.root, place[0], place[1]),
             Target::Window { pixmap, .. } => (*pixmap, 0, 0),
@@ -743,6 +770,20 @@ impl Eye for Screen {
             };
         }
         self.refused = 0;
+        // Still the same screen in the same place? Else what was just read
+        // may be another one's, and is dropped.
+        let place = self.corner();
+        if matches!(self.target, Target::Monitor { .. }) {
+            if !self.ready() {
+                return Look::Gone;
+            }
+            if self.corner() != place || self.size != (w, h) {
+                return Look::Same;
+            }
+        }
+        let Some(room) = &self.room else {
+            return Look::Same;
+        };
         // SAFETY: a live image.
         let (stride, bits, red) = unsafe {
             (
@@ -751,7 +792,6 @@ impl Eye for Screen {
                 (*room.image).red_mask,
             )
         };
-        let (w, h) = self.size;
         if bits != 32 || w < 2 || h < 2 {
             return Look::Gone;
         }
@@ -781,6 +821,13 @@ impl Eye for Screen {
         };
         if same { Look::Same } else { Look::New }
     }
+
+    fn why(&self) -> Option<String> {
+        self.changed.then(|| {
+            "Your screens were changed around, so the video stopped. Press Show a screen to go on."
+                .into()
+        })
+    }
 }
 
 pub fn open(id: &str) -> OpenEye {
@@ -801,6 +848,7 @@ pub fn open(id: &str) -> OpenEye {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn the_pointer_is_laid_over_the_picture_and_never_outside() {

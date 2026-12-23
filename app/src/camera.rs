@@ -211,6 +211,17 @@ fn open_device(path: &str) -> std::io::Result<File> {
         .open(path)
 }
 
+/// What a camera is, to tell it from another one that got its number after
+/// it was unplugged.
+fn camera_mark(f: &File) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let mut c: Capability = zero();
+    ask(f, QUERYCAP, &mut c).ok()?;
+    let mut h = std::hash::DefaultHasher::new();
+    (text(&c.card), text(&c.bus)).hash(&mut h);
+    Some(h.finish())
+}
+
 /// Its name, if it's something that gives pictures.
 fn camera_name(f: &File) -> Option<String> {
     let mut c: Capability = zero();
@@ -260,10 +271,17 @@ pub fn list() -> Vec<Thing> {
     nodes.sort();
     let mut out: Vec<Thing> = Vec::new();
     for (n, path) in nodes {
-        let Some(name) = open_device(&path).ok().and_then(|f| camera_name(&f)) else {
+        let Ok(f) = open_device(&path) else {
             continue;
         };
-        let mut t = thing(path, &name, &format!("Camera {}", n + 1));
+        let (Some(name), Some(mark)) = (camera_name(&f), camera_mark(&f)) else {
+            continue;
+        };
+        let mut t = thing(
+            format!("{path}:{mark:x}"),
+            &name,
+            &format!("Camera {}", n + 1),
+        );
         // Two of the same kind: tell them apart.
         let same = out
             .iter()
@@ -635,8 +653,9 @@ impl Camera {
 }
 
 pub fn open(id: &str) -> OpenEye {
-    let path = id.to_string();
-    Box::new(move |_| {
+    let id = id.to_string();
+    Box::new(move |stop| {
+        let (path, mark) = id.split_once(':').unwrap_or((&id, ""));
         // Only ever a camera from the list.
         if !path
             .strip_prefix("/dev/video")
@@ -644,7 +663,16 @@ pub fn open(id: &str) -> OpenEye {
         {
             return Err(Trouble::Why("That camera isn't there any more.".into()));
         }
-        match start(&path) {
+        let is = open_device(path).ok().and_then(|f| camera_mark(&f));
+        if is.is_some_and(|is| format!("{is:x}") != mark) {
+            return Err(Trouble::Why(
+                "Another camera is plugged in there now. Pick it again.".into(),
+            ));
+        }
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(Trouble::Cancelled);
+        }
+        match start(path) {
             Ok(c) => Ok(Box::new(c) as Box<dyn Eye>),
             Err(e) => Err(Trouble::Why(match e.raw_os_error() {
                 // EBUSY

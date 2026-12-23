@@ -185,28 +185,33 @@ pub fn system() -> VideoSystem {
             ..crate::video::pretend()
         };
     }
-    let mut kinds = None;
+    let mut kinds = 0;
     VideoSystem {
         list: Box::new(move || {
-            // Asked once it's there: what the desktop can doesn't change
-            // while it runs.
-            // SAFETY: no arguments.
-            let k = *kinds.get_or_insert_with(|| unsafe { ll_portal_kinds() });
+            // On X11 the screens can be read without the desktop's dialog,
+            // which some desktops offer there and then can't show.
+            let wayland = wayland();
+            let (screens, windows) = if wayland {
+                Default::default()
+            } else {
+                x11::list()
+            };
+            // Asked until it answers: what the desktop can doesn't change
+            // while it runs, but it may be slow to start.
+            if screens.is_empty() && kinds == 0 {
+                // SAFETY: no arguments.
+                kinds = unsafe { ll_portal_kinds() };
+            }
+            let k = if screens.is_empty() { kinds } else { 0 };
             let mut t = Things {
                 asks_screen: k & 1 != 0,
                 asks_window: k & 2 != 0,
                 cameras: camera::list(),
-                ..Things::default()
+                screens,
+                windows,
             };
-            // On Wayland the X server only sees X11 apps, and black screens.
-            if (!t.asks_screen || !t.asks_window) && !wayland() {
-                let (screens, windows) = x11::list();
-                if !t.asks_screen {
-                    t.screens = screens;
-                }
-                if !t.asks_window {
-                    t.windows = windows;
-                }
+            if t.asks_window {
+                t.windows.clear();
             }
             t
         }),
@@ -220,6 +225,7 @@ pub fn system() -> VideoSystem {
     }
 }
 
+/// Wayland: there the X server only sees X11 apps, and black screens.
 fn wayland() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
         || std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v == "wayland")

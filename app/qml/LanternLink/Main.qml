@@ -18,7 +18,8 @@ ApplicationWindow {
     id: window
     width: 1200; height: 780
     minimumWidth: 760; minimumHeight: 520
-    title: "Lantern Link"
+    // What's shown is also in the taskbar: some desktops have no tray.
+    title: showingText ? showingText + " - Lantern Link" : "Lantern Link"
     color: "transparent"
     flags: ownBar ? (Qt.Window | Qt.FramelessWindowHint) : Qt.Window
     font.family: Theme.font
@@ -187,6 +188,15 @@ ApplicationWindow {
     }
     // What was said last about each PC, so each change is told once.
     property var saidOf: ({})
+    // The same message about a PC comes once in 20 seconds at most, however
+    // often that PC changes its mind.
+    property var toldAt: ({})
+    function tellOnce(key, title, text) {
+        var now = Date.now()
+        if (toldAt[key] !== undefined && now - toldAt[key] < 20000) return
+        toldAt[key] = now
+        tell(title, text)
+    }
     function followVideo() {
         var said = {}
         for (var i = 0; link && i < link.peers.length; i++) {
@@ -198,8 +208,8 @@ ApplicationWindow {
             var was = saidOf[p.id] || ({ offered: "", out: "" })
             // While a PC is out of touch its offer is unknown, not gone.
             said[p.id] = { offered: p.online ? (v.offered || "") : was.offered, out: v.out || "" }
-            if (v.offered && v.offered !== was.offered && v.watching !== true) tell(videoWords(p, v.offered, "wants to show you its", "wants to show you a"), "Open Lantern Link and press Watch to see it.")
-            if (v.out === "on" && was.out !== "on") tell((p.name || "The other PC") + " is watching " + (v.what === "window" ? "a window of yours" : "your " + (v.what || "screen")), "Press Stop showing in Lantern Link to end it.")
+            if (v.offered && v.offered !== was.offered && v.watching !== true) tellOnce(p.id + ":offer", videoWords(p, v.offered, "wants to show you its", "wants to show you a"), "Open Lantern Link and press Watch to see it.")
+            if (v.out === "on" && was.out !== "on") tellOnce(p.id + ":watch", (p.name || "The other PC") + " is watching " + (v.what === "window" ? "a window of yours" : "your " + (v.what || "screen")), "Press Stop showing in Lantern Link to end it.")
         }
         for (var j = watching.count - 1; j >= 0; j--) if (!link || !link.peer(watching.get(j).wid)) watching.remove(j)
         saidOf = said

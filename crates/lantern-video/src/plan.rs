@@ -81,6 +81,11 @@ pub fn most_bps(w: Wish) -> u32 {
         .clamp(3e6, 80e6) as u32
 }
 
+/// A size that was too much is tried again after this long, then twice as
+/// long, up to a quarter of an hour.
+const BUSY_US: u64 = 60_000_000;
+const BUSY_MOST_US: u64 = 960_000_000;
+
 /// Picks the plan, and only changes it when it's clearly worth it: every
 /// change of size starts with a key frame.
 pub struct Planner {
@@ -90,8 +95,12 @@ pub struct Planner {
     /// The highest step this PC keeps up with, and when to try better.
     busy: usize,
     busy_until: u64,
+    /// How long it's left alone: longer each time it fails again.
+    busy_for: u64,
     slow: u32,
     good_since: u64,
+    /// When the other PC may be listened to again.
+    told: u64,
 }
 
 impl Planner {
@@ -107,8 +116,10 @@ impl Planner {
             at,
             busy: 0,
             busy_until: 0,
+            busy_for: BUSY_US,
             slow: 0,
             good_since: 0,
+            told: 0,
         }
     }
 
@@ -119,6 +130,29 @@ impl Planner {
     /// Down from what was asked for right now.
     pub fn reduced(&self) -> bool {
         self.at > 0
+    }
+
+    fn too_much(&mut self, now: u64) -> bool {
+        self.slow = 0;
+        if self.at + 1 >= self.steps.len() {
+            return false;
+        }
+        self.at += 1;
+        self.busy = self.at;
+        self.busy_until = now + self.busy_for;
+        self.busy_for = (self.busy_for * 2).min(BUSY_MOST_US);
+        self.good_since = 0;
+        true
+    }
+
+    /// The other PC says it can't unpack this much. Asked with every
+    /// picture; it gets a few seconds to catch up after each step.
+    pub fn watcher_slow(&mut self, now: u64) -> bool {
+        if now < self.told {
+            return false;
+        }
+        self.told = now + 3_000_000;
+        self.too_much(now)
     }
 
     /// Look again, at `now` (µs), with the speed the connection carries and
@@ -132,13 +166,7 @@ impl Planner {
         } else {
             self.slow = self.slow.saturating_sub(2);
         }
-        if self.slow > self.plan().fps && self.at + 1 < self.steps.len() {
-            self.slow = 0;
-            self.at += 1;
-            self.busy = self.at;
-            // Tried again after a while (a game may have closed).
-            self.busy_until = now + 60_000_000;
-            self.good_since = 0;
+        if self.slow > self.plan().fps && self.too_much(now) {
             return true;
         }
         if now >= self.busy_until {
@@ -270,5 +298,29 @@ mod tests {
             p.look(now, 20_000_000, 9_000);
         }
         assert_eq!(p.plan().max.1, 720);
+    }
+
+    #[test]
+    fn a_watcher_that_falls_behind_gets_less_and_less_often_more() {
+        let mut p = Planner::new(HD, 40_000_000);
+        let mut now = 1;
+        // It says so for a while, until what was sent before is through.
+        for _ in 0..120 {
+            now += 16_000;
+            p.watcher_slow(now);
+        }
+        assert_eq!(p.at, 1, "one step, then time to catch up");
+        // Tried again after a minute; the second time it waits longer.
+        let mut tries = Vec::new();
+        for _ in 0..40_000 {
+            now += 16_000;
+            if p.at == 0 {
+                tries.push(now);
+                assert!(p.watcher_slow(now));
+            }
+            p.look(now, 40_000_000, 5000);
+        }
+        assert!((2..=4).contains(&tries.len()), "{tries:?}");
+        assert!(tries[1] - tries[0] > 110_000_000);
     }
 }

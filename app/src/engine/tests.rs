@@ -2363,7 +2363,7 @@ fn video_stays_off_after_a_long_break() {
     let note = |p: &Pc| video(p)["note"].as_str().unwrap().to_string();
     // The PC that shows slept: both sides stop until someone presses again.
     begin();
-    a.e.with(|s| s.video.slept -= 3_600_000_000);
+    a.e.with(|s| s.video.slept -= 30_000_000);
     wait_for("showing to stop", 5, || video(&a)["out"] == "");
     assert!(note(&a).contains("slept"), "{}", note(&a));
     wait_for("watching to stop", 8, || video(&b)["watching"] == false);

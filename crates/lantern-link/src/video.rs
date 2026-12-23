@@ -25,6 +25,10 @@ const HEAD: usize = 1 + 1 + 4 + 2 + 2 + 8 + 4 + 4;
 /// Most frames kept part-way at once, and most bytes in them.
 const MAX_WAITING: usize = 90;
 const MAX_WAITING_BYTES: usize = 24 << 20;
+/// Most pieces those frames may say they have, all together (13 MB).
+const MAX_WAITING_PIECES: usize = 12_000;
+/// "No packet came to measure."
+const NO_DELAY: u16 = u16::MAX;
 /// Most whole frames waiting to be taken by the app; older ones than a key
 /// frame are dropped when it can't keep up.
 const MAX_READY: usize = 60;
@@ -150,13 +154,24 @@ pub struct Rate {
     bps: f64,
     min: f64,
     max: f64,
-    /// No speeding up before this.
+    /// No speeding up before this, and none past what was really carried
+    /// before the other.
     hold: u64,
+    hold_unproven: u64,
     window: u64,
     expected: u32,
     received: u32,
     bytes: u32,
-    worst_delay_ms: u16,
+    /// What came through while packets queued: all the line can carry.
+    line: f64,
+    /// That line was full before: no faster than just under it, until this
+    /// time; then a little more is tried.
+    under: (f64, u64),
+    /// Packets expected and missing lately, older ones counting less.
+    lately: (f64, f64),
+    /// The least any packet of this window was held up. A line that's full
+    /// holds up every packet; a hiccup of the Wi-Fi only a few.
+    least_delay_ms: u16,
 }
 
 impl Rate {
@@ -167,16 +182,20 @@ impl Rate {
             min: 300_000.0,
             max,
             hold: 0,
+            hold_unproven: 0,
             window: 0,
             expected: 0,
             received: 0,
             bytes: 0,
-            worst_delay_ms: 0,
+            line: 0.0,
+            under: (0.0, 0),
+            lately: (0.0, 0.0),
+            least_delay_ms: NO_DELAY,
         }
     }
 
     fn report(&mut self, now: u64, r: &Report) {
-        self.worst_delay_ms = self.worst_delay_ms.max(r.delay_ms);
+        self.least_delay_ms = self.least_delay_ms.min(r.delay_ms);
         if self.window == 0 {
             self.window = now;
             (self.expected, self.received, self.bytes) = (r.expected, r.received, r.bytes);
@@ -191,34 +210,76 @@ impl Rate {
         let bytes = r.bytes.wrapping_sub(self.bytes);
         // Numbers from a broken or hostile PC: worth nothing.
         let sane = expected < 1 << 20 && received <= expected.saturating_add(2000);
-        let loss = if expected >= 20 && sane {
-            1.0 - (received as f64 / expected as f64).min(1.0)
+        self.lately = (self.lately.0 * 0.6, self.lately.1 * 0.6);
+        if sane {
+            self.lately.0 += expected as f64;
+            self.lately.1 += expected.saturating_sub(received) as f64;
+        }
+        let loss = if self.lately.0 >= 40.0 {
+            self.lately.1 / self.lately.0
         } else {
             0.0
         };
-        let got = bytes as f64 * 8.0 * 1e6 / dt as f64;
-        let late = self.worst_delay_ms;
-        let cut = if loss > 0.10 || late > 150 {
+        let got = if sane {
+            bytes as f64 * 8.0 * 1e6 / dt as f64
+        } else {
+            0.0
+        };
+        let late = match self.least_delay_ms {
+            NO_DELAY => 0,
+            l => l,
+        };
+        // Loss alone is mostly weak Wi-Fi, where going slower doesn't help;
+        // with packets queueing too, or a lot of it, the line is full.
+        let cut = if late > 150 || loss > 0.25 {
             0.7
-        } else if loss > 0.04 || late > 70 {
+        } else if late > 60 || loss > 0.12 || (loss > 0.04 && late > 25) {
             0.85
         } else {
             1.0
         };
         if cut < 1.0 {
-            self.bps = (self.bps * cut).max(self.min);
-            self.hold = now + 1_500_000;
-        } else if now >= self.hold && late < 35 && loss < 0.02 {
-            // Only as far as twice what has really been carried, so a still
-            // picture (which needs little) doesn't count as proof.
+            let to = if late > 60 {
+                // Just under what the line carries; well under it while a
+                // lot still waits on the way.
+                let part = if late > 250 { 0.5 } else { 0.8 };
+                self.line = self.line.max(got);
+                (self.bps * cut).min(got * part).max(self.bps * 0.4)
+            } else {
+                // Not far below what does get through.
+                (self.bps * cut).max((got * 0.85).min(self.bps))
+            };
+            self.bps = to.max(self.min);
+            self.hold = now + 900_000;
+            self.hold_unproven = now + 8_000_000;
+        } else if now >= self.hold && late < 35 && loss < 0.06 {
+            // Back to just under what the line was seen to carry.
+            let line = std::mem::take(&mut self.line) * 0.92;
+            if line > 0.0 {
+                self.bps = self.bps.max(line).min(self.max);
+                self.under = (line, now + 10_000_000);
+            }
+            let faster = if now < self.under.1 {
+                1.0
+            } else if self.bps < self.under.0 * 1.3 {
+                1.015
+            } else {
+                self.under.0 = 0.0;
+                1.06
+            };
+            // Quickly up to twice what has really been carried. A still
+            // picture needs little and proves little: from there on slowly,
+            // and only to about what a good picture needs.
             let proven = (got * 2.0).max(4_000_000.0);
             if self.bps < proven {
-                self.bps = (self.bps * 1.06 + 50_000.0).min(self.max);
+                self.bps = (self.bps * faster + (faster - 1.0) * 800_000.0).min(self.max);
+            } else if faster > 1.0 && now >= self.hold_unproven && self.bps < self.max / 2.0 {
+                self.bps = (self.bps * 1.03).min(self.max);
             }
         }
         self.window = now;
         (self.expected, self.received, self.bytes) = (r.expected, r.received, r.bytes);
-        self.worst_delay_ms = 0;
+        self.least_delay_ms = NO_DELAY;
     }
 }
 
@@ -227,10 +288,13 @@ impl Rate {
 pub struct Report {
     stream: u8,
     need_key: bool,
+    /// The receiver can't unpack pictures as fast as they come.
+    slow: bool,
     expected: u32,
     received: u32,
     bytes: u32,
-    /// How long packets queue on the way, in ms.
+    /// The least a packet was held up on the way since the last report, in
+    /// ms.
     delay_ms: u16,
     /// The last frame handed on, plus one (0: none yet).
     done: u32,
@@ -239,7 +303,7 @@ pub struct Report {
 
 impl Report {
     fn write(&self) -> Vec<u8> {
-        let mut b = vec![self.stream, self.need_key as u8];
+        let mut b = vec![self.stream, self.need_key as u8 | (self.slow as u8) << 1];
         for v in [self.expected, self.received, self.bytes] {
             b.extend_from_slice(&v.to_le_bytes());
         }
@@ -266,6 +330,7 @@ impl Report {
         Some(Report {
             stream: b[0],
             need_key: b[1] & 1 != 0,
+            slow: b[1] & 2 != 0,
             expected: u32_at(b, 2),
             received: u32_at(b, 6),
             bytes: u32_at(b, 10),
@@ -301,6 +366,7 @@ pub struct VideoOut {
     last_key: u64,
     last_key_bytes: usize,
     last_key_frame: Option<u32>,
+    watcher_slow: bool,
     pub stats: VideoStats,
 }
 
@@ -325,6 +391,7 @@ impl VideoOut {
             last_key: 0,
             last_key_bytes: 0,
             last_key_frame: None,
+            watcher_slow: false,
             stats: VideoStats::default(),
         }
     }
@@ -352,6 +419,11 @@ impl VideoOut {
     /// packets out of the router.
     fn pace(&self) -> f64 {
         (self.rate.bps * 2.5).max(4_000_000.0)
+    }
+
+    /// The other PC says it can't unpack this many pictures this big.
+    pub fn watcher_slow(&self) -> bool {
+        self.watcher_slow
     }
 
     /// True (once) when the next frame must be a key frame.
@@ -425,6 +497,7 @@ impl VideoOut {
         }
         self.reports_left -= 1.0;
         self.rate.report(now, r);
+        self.watcher_slow = r.slow;
         let mut need_key = r.need_key;
         for &(frame, piece) in &r.missing {
             let Some(s) = self.kept.iter_mut().find(|s| s.frame == frame) else {
@@ -452,9 +525,12 @@ impl VideoOut {
                 }
             }
         }
-        // A key frame already on its way answers the ask.
-        let on_its_way = self.last_key_frame.is_some_and(|k| k >= r.done)
-            && now.saturating_sub(self.last_key) < KEY_GAP_US + 2 * rtt_us;
+        // A key frame already on its way answers the ask, and they never
+        // follow each other quickly, whatever is asked.
+        let since = now.saturating_sub(self.last_key);
+        let on_its_way = self.last_key_frame.is_some_and(|k| {
+            since < KEY_GAP_US || (k >= r.done && since < KEY_GAP_US + 2 * rtt_us.min(1_000_000))
+        });
         if need_key && !on_its_way {
             self.key_wanted = true;
         }
@@ -528,13 +604,14 @@ struct Partial {
     codec: u8,
     key: bool,
     captured: u64,
-    pieces: Vec<Option<Vec<u8>>>,
-    have: usize,
+    /// How many it has, and those that came: memory only for these.
+    pieces: usize,
+    came: BTreeMap<u16, Vec<u8>>,
     /// Highest piece that came, plus one.
     top: usize,
     first_at: u64,
     last_at: u64,
-    /// When each piece was last asked for.
+    /// When each piece was last asked for; empty until one is.
     asked: Vec<u64>,
 }
 
@@ -545,6 +622,8 @@ pub struct VideoIn {
     last_at: u64,
     waiting: BTreeMap<u32, Partial>,
     waiting_bytes: usize,
+    /// Pieces the waiting frames have in all, come or not.
+    waiting_pieces: usize,
     /// The next frame to hand on; `None` until a key frame came.
     next: Option<u32>,
     /// When a frame none of which came was last asked for.
@@ -560,15 +639,19 @@ pub struct VideoIn {
     first_no: u32,
     came: u32,
     bytes: u32,
+    /// Unpacking doesn't keep up.
+    slow: bool,
     /// The quickest trip lately (two pieces of 5 s), and the current one.
     base: [Option<i32>; 2],
     base_at: u64,
     first_trip: Option<u32>,
-    delay_ms: u16,
+    /// The least a packet was late since the last report.
+    delay_ms: Option<u16>,
     last_report: u64,
     /// How long after its capture a frame is whole here, on this PC's
     /// clock: follows the slowest lately.
     lag_us: f64,
+    lag_at: u64,
     pub stats: VideoStats,
 }
 
@@ -635,42 +718,51 @@ impl VideoIn {
             return true;
         }
         if self.waiting_bytes + part.len() > MAX_WAITING_BYTES
-            || (self.waiting.len() >= MAX_WAITING && !self.waiting.contains_key(&frame))
+            || (!self.waiting.contains_key(&frame)
+                && (self.waiting.len() >= MAX_WAITING
+                    || self.waiting_pieces + pieces > MAX_WAITING_PIECES))
         {
             self.drop_waiting();
         }
-        let p = self.waiting.entry(frame).or_insert_with(|| Partial {
-            codec,
-            key: flags & 1 != 0,
-            captured,
-            pieces: vec![None; pieces],
-            have: 0,
-            top: 0,
-            first_at: now,
-            last_at: now,
-            asked: vec![0; pieces],
+        let p = self.waiting.entry(frame).or_insert_with(|| {
+            self.waiting_pieces += pieces;
+            Partial {
+                codec,
+                key: flags & 1 != 0,
+                captured,
+                pieces,
+                came: BTreeMap::new(),
+                top: 0,
+                first_at: now,
+                last_at: now,
+                asked: Vec::new(),
+            }
         });
-        if p.pieces.len() != pieces || p.key != (flags & 1 != 0) || p.codec != codec {
+        if p.pieces != pieces || p.key != (flags & 1 != 0) || p.codec != codec {
             return false;
         }
         self.asked_whole.remove(&frame);
-        if p.pieces[piece].is_none() {
-            p.pieces[piece] = Some(part.to_vec());
-            p.have += 1;
+        if let std::collections::btree_map::Entry::Vacant(v) = p.came.entry(piece as u16) {
+            v.insert(part.to_vec());
             p.top = p.top.max(piece + 1);
             p.last_at = now;
             self.waiting_bytes += part.len();
-            if p.have == pieces
+            if p.whole()
                 && let Some(offset) = offset
             {
                 let here = (captured as i128 - offset as i128).max(0);
                 let lag = (now as i128 - here).clamp(0, 2_000_000) as f64;
-                self.lag_us = if lag > self.lag_us {
-                    // Up at once, but a single hiccup only part of the way.
-                    self.lag_us + (lag - self.lag_us) * 0.5
-                } else {
-                    self.lag_us + (lag - self.lag_us) * 0.02
-                };
+                let since = now.saturating_sub(self.lag_at) as f64 / 1e6;
+                self.lag_at = now;
+                self.lag_us += (lag - self.lag_us)
+                    * if lag > self.lag_us {
+                        // Up at once, but a single hiccup only part of the way.
+                        0.5
+                    } else {
+                        // Down within a second or so, however many pictures
+                        // that is: a still screen sends few.
+                        1.0 - (-since).exp()
+                    };
             }
         }
         self.hand_on(now);
@@ -700,13 +792,14 @@ impl VideoIn {
         self.base[0] = Some(self.base[0].map_or(t, |b| b.min(t)));
         let quickest = self.base.iter().flatten().min().copied().unwrap_or(t);
         let ms = (t as i64 - quickest as i64) / 1000;
-        self.delay_ms = self.delay_ms.max(ms.clamp(0, 60_000) as u16);
+        let ms = ms.clamp(0, 60_000) as u16;
+        self.delay_ms = Some(self.delay_ms.map_or(ms, |d| d.min(ms)));
     }
 
     fn drop_waiting(&mut self) {
         self.stats.lost += self.waiting.len() as u64;
         self.waiting.clear();
-        self.waiting_bytes = 0;
+        (self.waiting_bytes, self.waiting_pieces) = (0, 0);
         self.asked_whole.clear();
         self.next = None;
         self.need_key = true;
@@ -716,7 +809,7 @@ impl VideoIn {
     /// Hand whole frames on, in order.
     fn hand_on(&mut self, now: u64) {
         loop {
-            let whole = |p: &Partial| p.have == p.pieces.len();
+            let whole = Partial::whole;
             // A whole key frame ahead: nothing before it is needed when this
             // one holds things up.
             let next_whole = self
@@ -735,7 +828,7 @@ impl VideoIn {
                         }
                         let keep = self.waiting.split_off(&k);
                         self.waiting = keep;
-                        self.waiting_bytes = self.waiting.values().map(bytes_in).sum();
+                        self.weigh();
                         self.asked_whole = self.asked_whole.split_off(&k);
                         self.next = Some(k);
                     }
@@ -755,11 +848,12 @@ impl VideoIn {
             let n = self.next.unwrap();
             let p = self.waiting.remove(&n).unwrap();
             self.waiting_bytes -= bytes_in(&p);
+            self.waiting_pieces -= p.pieces;
             self.next = Some(n + 1);
             self.stuck_since = 0;
-            let mut data = Vec::with_capacity(p.pieces.len() * PIECE);
-            for part in p.pieces.into_iter().flatten() {
-                data.extend_from_slice(&part);
+            let mut data = Vec::with_capacity(p.pieces * PIECE);
+            for part in p.came.values() {
+                data.extend_from_slice(part);
             }
             if p.key {
                 self.need_key = false;
@@ -796,6 +890,16 @@ impl VideoIn {
         self.drop_waiting();
     }
 
+    /// Whether this PC falls behind unpacking, for the sender to know.
+    pub fn set_slow(&mut self, slow: bool) {
+        self.slow = slow;
+    }
+
+    fn weigh(&mut self) {
+        self.waiting_bytes = self.waiting.values().map(bytes_in).sum();
+        self.waiting_pieces = self.waiting.values().map(|p| p.pieces).sum();
+    }
+
     /// How long after its capture a frame is usually whole here.
     pub fn lag_us(&self) -> u64 {
         self.lag_us as u64
@@ -822,15 +926,18 @@ impl VideoIn {
                 .retain(|_, p| now.saturating_sub(p.last_at) < STALE_US);
             if self.waiting.len() < was {
                 self.stats.lost += (was - self.waiting.len()) as u64;
-                self.waiting_bytes = self.waiting.values().map(bytes_in).sum();
+                self.weigh();
             }
         }
         if self.need_key && !self.key_asked {
             self.key_asked = true;
             self.stats.key_asks += 1;
         }
-        let missing = self.missing(now, rtt_us);
         let since = now.saturating_sub(self.last_report);
+        if since < ASK_GAP_US {
+            return None;
+        }
+        let missing = self.missing(now, rtt_us);
         // Quiet for a while: nothing to say, unless a key frame is needed.
         let quiet = now.saturating_sub(self.last_at) > 2_000_000 && !self.need_key;
         if quiet || !(since >= REPORT_US || (!missing.is_empty() && since >= ASK_GAP_US)) {
@@ -840,6 +947,7 @@ impl VideoIn {
             if p == ALL {
                 self.asked_whole.insert(f, now);
             } else if let Some(w) = self.waiting.get_mut(&f) {
+                w.asked.resize(w.pieces, 0);
                 w.asked[p as usize] = now;
             }
         }
@@ -847,10 +955,11 @@ impl VideoIn {
         let r = Report {
             stream,
             need_key: self.need_key,
+            slow: self.slow,
             expected: self.top_no.unwrap_or(0).wrapping_sub(self.first_no),
             received: self.came,
             bytes: self.bytes,
-            delay_ms: std::mem::take(&mut self.delay_ms),
+            delay_ms: self.delay_ms.take().unwrap_or(NO_DELAY),
             done: self.next.unwrap_or(0),
             missing,
         };
@@ -882,14 +991,17 @@ impl VideoIn {
                 }
                 continue;
             };
-            if p.have == p.pieces.len() || now.saturating_sub(p.last_at) < REORDER_US {
+            if p.whole() || now.saturating_sub(p.last_at) < REORDER_US {
                 continue;
             }
             // The end of the newest frame may just not have been sent yet.
             let ended = f < top || now.saturating_sub(p.last_at) >= TAIL_US;
-            let end = if ended { p.pieces.len() } else { p.top };
+            let end = if ended { p.pieces } else { p.top };
+            let mut came = p.came.keys().copied().peekable();
             for i in 0..end {
-                if p.pieces[i].is_none() && due(p.asked[i]) {
+                if came.next_if_eq(&(i as u16)).is_none()
+                    && due(p.asked.get(i).copied().unwrap_or(0))
+                {
                     out.push((f, i as u16));
                     if out.len() >= MAX_ASKS {
                         break;
@@ -901,8 +1013,14 @@ impl VideoIn {
     }
 }
 
+impl Partial {
+    fn whole(&self) -> bool {
+        self.came.len() == self.pieces
+    }
+}
+
 fn bytes_in(p: &Partial) -> usize {
-    p.pieces.iter().flatten().map(|b| b.len()).sum()
+    p.came.values().map(|b| b.len()).sum()
 }
 
 #[cfg(test)]
@@ -1116,6 +1234,10 @@ mod tests {
             assert!(i.ready.len() <= MAX_READY);
             assert!(i.waiting_bytes <= MAX_WAITING_BYTES);
             assert_eq!(
+                i.waiting_pieces,
+                i.waiting.values().map(|p| p.pieces).sum::<usize>()
+            );
+            assert_eq!(
                 i.waiting_bytes,
                 i.waiting.values().map(bytes_in).sum::<usize>()
             );
@@ -1129,6 +1251,7 @@ mod tests {
             let r = Report {
                 stream: 0,
                 need_key: rnd() & 1 == 0,
+                slow: rnd() & 1 == 0,
                 expected: rnd() as u32,
                 received: rnd() as u32,
                 bytes: rnd() as u32,
@@ -1193,6 +1316,7 @@ mod tests {
         let ask = Report {
             stream: 1,
             need_key: false,
+            slow: false,
             expected: 0,
             received: 0,
             bytes: 0,
@@ -1220,6 +1344,129 @@ mod tests {
         assert!(took.as_millis() < 2500, "{took:?}");
     }
 
+    /// Every `every` ms the network holds everything back for `held` ms.
+    fn stalls(every: u64, held: u64, secs: u64) -> u32 {
+        let (mut o, mut i) = (VideoOut::new(1, 14_000_000, 32_000_000), VideoIn::default());
+        let mut late: VecDeque<Vec<u8>> = VecDeque::new();
+        for ms in 0..secs * 1000 {
+            let now = 1_000_000 + ms * 1000;
+            if ms % 17 == 0 && o.backlog_ms() < 100 {
+                let key = o.take_key_request();
+                let per = (o.bps() as usize / 8 / 59).max(200);
+                o.push(now, frame(ms, key, if key { per * 5 } else { per }));
+            }
+            late.extend(o.packets(now));
+            if ms % every >= held {
+                for p in late.drain(..) {
+                    i.packet(now, &p, Some(0));
+                }
+            }
+            if let Some(r) = i.report(now, 4000) {
+                o.report(now, &Report::read(&r).unwrap(), 4000);
+            }
+            while i.take().is_some() {}
+        }
+        o.bps()
+    }
+
+    #[test]
+    fn hiccups_and_light_loss_dont_make_the_picture_small() {
+        for (every, held) in [(1000, 80), (2000, 160), (5000, 80), (700, 60)] {
+            let bps = stalls(every, held, 30);
+            assert!(bps > 12_000_000, "{held} ms every {every} ms: {bps}");
+        }
+        for percent in [3, 5] {
+            let (mut o, mut i) = (VideoOut::new(1, 14_000_000, 32_000_000), VideoIn::default());
+            let mut net = Net::new(5);
+            // 50 Mbit a second.
+            net.cap = 6250;
+            let mut x = 9u64;
+            net.drop = Box::new(move |_| {
+                x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                (x >> 33) % 100 < percent
+            });
+            let (sent, got) = run(&mut net, &mut o, &mut i, 20);
+            assert!(o.bps() > 12_000_000, "{percent}% lost: {}", o.bps());
+            assert!(
+                got.len() * 10 > sent.len() * 9,
+                "{percent}%: {} of {}",
+                got.len(),
+                sent.len()
+            );
+        }
+    }
+
+    /// A page or desktop that hardly moves needs little speed, but after a
+    /// bad moment it still gets its full size back.
+    #[test]
+    fn a_still_picture_gets_its_speed_back() {
+        for start in [3_000_000, 14_000_000] {
+            let (mut o, mut i) = (VideoOut::new(1, start, 32_000_000), VideoIn::default());
+            let mut net = Net::new(3);
+            for ms in 0..45_000u64 {
+                let now = 1_000_000 + ms * 1000;
+                net.cap = if (8000..9500).contains(&ms) {
+                    60
+                } else {
+                    25_000
+                };
+                if ms % 400 == 0 && o.backlog_ms() < 100 {
+                    let key = o.take_key_request();
+                    o.push(now, frame(ms, key, if key { 90_000 } else { 9000 }));
+                }
+                net.step(now, &mut o, &mut i);
+                while i.take().is_some() {}
+            }
+            assert!(o.bps() > 11_000_000, "from {start}: {}", o.bps());
+        }
+    }
+
+    #[test]
+    fn frames_that_only_say_they_are_big_cost_little() {
+        let mut i = VideoIn::default();
+        let t = std::time::Instant::now();
+        for n in 0..100_000u32 {
+            let mut b = piece(n % 400, false, MAX_PIECES - 1, MAX_PIECES);
+            b.truncate(HEAD + 1);
+            i.packet(5_000_000 + n as u64 * 20, &b, Some(0));
+            i.report(5_000_000 + n as u64 * 20, 10_000_000);
+            assert!(i.waiting_pieces <= MAX_WAITING_PIECES);
+        }
+        // Without optimizing, 5 us each at most.
+        assert!(t.elapsed().as_millis() < 1500, "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn key_frames_cant_be_had_all_the_time() {
+        let mut o = VideoOut::new(1, 8_000_000, 8_000_000);
+        let mut keys = 0;
+        for ms in 0..10_000u64 {
+            let now = 1_000_000 + ms * 1000;
+            if ms % 17 == 0 {
+                let key = o.take_key_request();
+                keys += key as u32;
+                o.push(now, frame(ms, key, 3000));
+            }
+            let r = Report {
+                stream: 1,
+                need_key: true,
+                slow: true,
+                expected: 0,
+                received: 0,
+                bytes: 0,
+                delay_ms: NO_DELAY,
+                done: u32::MAX,
+                missing: Vec::new(),
+            };
+            if ms % 5 == 0 {
+                o.report(now, &r, 1000);
+            }
+            o.packets(now);
+        }
+        assert!(keys <= 26, "{keys}");
+        assert!(o.watcher_slow());
+    }
+
     /// Wi-Fi often hands several packets over at once: every report among
     /// them counts, as each asks for other pieces.
     #[test]
@@ -1235,6 +1482,7 @@ mod tests {
             let r = Report {
                 stream: 1,
                 need_key: false,
+                slow: false,
                 expected: 30,
                 received: 0,
                 bytes: 0,
