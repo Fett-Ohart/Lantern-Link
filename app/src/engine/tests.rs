@@ -796,6 +796,34 @@ fn a_damaged_key_waits_for_a_yes_then_a_new_one_starts_afresh() {
 }
 
 #[test]
+fn a_lost_list_or_key_is_said() {
+    let (a, b) = two("lost");
+    pair(&a, &b);
+    let (dir, heard) = (a.dir.clone(), a.heard.clone());
+    drop(a);
+    let pcs = std::fs::read(dir.join("pcs.json")).unwrap();
+    std::fs::write(dir.join("pcs.json"), &pcs[..pcs.len() / 2]).unwrap();
+    let a = engine_in(&dir, heard.clone());
+    wait_for("Link to start", 5, || a.with(|s| s.link.is_some()));
+    assert!(snap_trouble(&a).contains("list of your paired PCs was damaged"));
+    let r = a.call("reportText", &[]);
+    assert!(
+        r.as_str()
+            .unwrap()
+            .contains("list of paired PCs was damaged")
+    );
+    drop(a);
+    // The list is fine again, but the key is gone.
+    std::fs::write(dir.join("pcs.json"), &pcs).unwrap();
+    std::fs::remove_file(dir.join("link-key")).unwrap();
+    let a = engine_in(&dir, heard.clone());
+    wait_for("Link to start", 5, || a.with(|s| s.link.is_some()));
+    assert!(snap_trouble(&a).contains("key was missing"));
+    drop(a);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_taken_port_is_explained() {
     let taken = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let router = lantern_link::upnp::fake::start(Default::default());
@@ -1576,13 +1604,13 @@ fn files_it_may_not_open_are_never_written_over() {
     lock("settings.json", 0o600);
     lock("pcs.json", 0o600);
     assert_eq!(Settings::load(&dir.join("settings.json")).style, "ember");
-    assert_eq!(load_pcs(&dir.join("pcs.json")), saved);
+    assert_eq!(load_pcs(&dir.join("pcs.json")).0, saved);
     // Fixed while open: what's in the files is read, not written over.
     e.skip(SAVE_AGAIN_US + 1);
     wait_for("the files to be read", 5, || snap_trouble(&e).is_empty());
     assert_eq!(e.snapshot()["style"], json!("ember"));
     assert_eq!(e.snapshot()["name"], json!("Media PC"));
-    assert_eq!(load_pcs(&dir.join("pcs.json")), saved);
+    assert_eq!(load_pcs(&dir.join("pcs.json")).0, saved);
     assert_eq!(e.snapshot()["homeOn"], json!(true));
     let _ = std::fs::remove_dir_all(&dir);
 }

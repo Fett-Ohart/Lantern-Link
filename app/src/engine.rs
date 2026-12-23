@@ -168,6 +168,9 @@ struct Meter {
     at: u64,
 }
 
+const LIST_LOST: &str = "The list of your paired PCs was damaged, so a PC may be missing here. Pair it again to get it back.";
+const KEY_LOST: &str = "This PC's Link key was missing, so a new one was made. Your PCs don't know it yet: remove each one on both sides, then pair them again.";
+
 struct State {
     bind: String,
     find_at: Vec<SocketAddr>,
@@ -186,6 +189,9 @@ struct State {
     link: Option<UdpLink>,
     /// Why Link isn't running, in plain words ("" when it is or is off).
     trouble: String,
+    /// Said until a PC is paired: what was found lost when it started ("":
+    /// nothing).
+    lost: &'static str,
     /// The kind of the last problem, for the report (no details).
     last_problem: &'static str,
     link_retry: u64,
@@ -321,7 +327,10 @@ impl State {
             self.restart_without_switched_off();
         }
         if self.blocked.pcs && !now.pcs {
-            let mut pcs = load_pcs(&d.join("pcs.json"));
+            let (mut pcs, damaged) = load_pcs(&d.join("pcs.json"));
+            if damaged {
+                self.lost = LIST_LOST;
+            }
             for p in &self.saved {
                 if !pcs.iter().any(|o| o.key == p.key) && pcs.len() < MAX_SAVED {
                     pcs.push(p.clone());
@@ -383,7 +392,13 @@ impl State {
         if self.link.is_some() || self.now() < self.link_retry {
             return;
         }
+        // Made anew when it isn't there, which paired PCs don't know.
+        let gone = !self.saved.is_empty() && self.key_path().is_some_and(|p| !p.exists());
         let made = (self.make_lock)();
+        if gone && made.is_ok() && self.key_path().is_some_and(|p| p.exists()) {
+            self.lost = KEY_LOST;
+            self.last_problem = "the Link key was missing";
+        }
         self.key_damaged = made.is_err()
             && self
                 .key_path()
@@ -470,6 +485,7 @@ impl State {
             self.save_pcs();
         }
         self.key_damaged = false;
+        self.lost = "";
         self.trouble.clear();
         self.last_problem = "";
         self.link_retry = 0;
@@ -980,6 +996,7 @@ impl State {
                         }
                     }
                     self.saved.push(SavedPc::new(key, &name, &address, away));
+                    self.lost = "";
                     self.save_pcs();
                 }
                 if renamed {
@@ -1098,6 +1115,8 @@ impl State {
             }
         } else if !self.trouble.is_empty() {
             self.trouble.clone()
+        } else if !self.lost.is_empty() {
+            self.lost.into()
         } else {
             self.login_trouble.clone()
         }
@@ -1942,6 +1961,8 @@ impl Engine {
             .as_ref()
             .map(|d| load_pcs(&d.join("pcs.json")))
             .unwrap_or_default();
+        let (saved, damaged) = saved;
+        let damaged = damaged && !blocked.pcs;
         // The device list has its own thread (see ask_for_devices). It ends
         // when the engine does, as its question channel closes.
         let mut opts = opts;
@@ -1978,7 +1999,12 @@ impl Engine {
             saved,
             link: None,
             trouble: String::new(),
-            last_problem: "",
+            lost: if damaged { LIST_LOST } else { "" },
+            last_problem: if damaged {
+                "the list of paired PCs was damaged"
+            } else {
+                ""
+            },
             link_retry: 0,
             restart_link: false,
             last_find: 0,
