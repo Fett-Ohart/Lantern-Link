@@ -821,13 +821,29 @@ fn a_lost_list_or_key_is_said() {
     assert!(snap_trouble(&a).contains("key was missing"));
     drop(a);
     // Also after a restart, until there's nothing left to pair again.
-    let a = engine_in(&dir, heard);
+    let a = engine_in(&dir, heard.clone());
     wait_for("Link to start", 5, || a.with(|s| s.link.is_some()));
     assert!(snap_trouble(&a).contains("key was missing"));
-    let id = a.snapshot()["peers"][0]["id"].clone();
-    a.call("remove", &[id]);
-    assert_eq!(snap_trouble(&a), "");
     drop(a);
+    // Added again on the other PC, though it's still in the list here.
+    let a = Pc {
+        e: engine_in(&dir, heard.clone()),
+        dir: dir.clone(),
+        heard,
+    };
+    let old = snap(&b)["peers"][0]["id"].clone();
+    b.e.call("remove", &[old]);
+    let id = found_id(&b, "Desk PC");
+    assert_eq!(b.e.call("startPair", &[json!(id)]), json!(true));
+    let code = snap(&b)["shownCode"].clone();
+    wait_for("the code to be asked for", 10, || state(&a) == "code");
+    assert_eq!(a.e.call("submitCode", &[code]), json!(true));
+    wait_for("both to be paired", 10, || {
+        state(&a) == "done" && state(&b) == "done"
+    });
+    assert_eq!(snap(&a)["peers"].as_array().unwrap().len(), 1);
+    assert_eq!(snap_trouble(&a.e), "");
+    assert!(!dir.join("key-was-lost.json").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2471,6 +2487,24 @@ fn a_watched_pc_that_drops_out_comes_back_by_itself() {
     wait_for("new pictures", 20, || {
         picture(&w, &to_a, 0).is_some_and(|p| p.n > n + 5)
     });
+}
+
+#[test]
+fn switching_to_another_person_stops_what_is_shown() {
+    let (a, b, to_b, to_a) = two_with_video("videoswitch");
+    start(&a, &to_b, "camera", "c1");
+    wait_for("the offer", 10, || video(&b)["offered"] == "camera");
+    b.e.call("videoWatch", &[json!(to_a), json!(true)]);
+    pictures(&b, &to_a, 2);
+    a.e.with(|s| s.video.ask_front = || false);
+    wait_for("it to stop", 5, || video(&a)["out"] == "");
+    assert!(
+        video(&a)["note"]
+            .as_str()
+            .unwrap()
+            .contains("another person")
+    );
+    wait_for("the offer to go", 5, || video(&b)["offered"] == "");
 }
 
 /// Quitting, or switching linking off, ends the watching at once: no frozen
