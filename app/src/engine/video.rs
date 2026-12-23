@@ -115,8 +115,8 @@ pub(super) struct Video {
     /// Why showing to a PC ended, until the next start.
     notes: HashMap<LinkId, String>,
     pub(super) watched: Watched,
-    /// When the engine last looked: its own clock and the one on the wall.
-    pub(super) looked: (u64, std::time::SystemTime),
+    /// How long this PC had slept in all when the engine last looked.
+    pub(super) slept: i64,
     /// Captures being closed (a desktop or camera may take a moment).
     leaving: Vec<std::thread::JoinHandle<()>>,
 }
@@ -173,7 +173,7 @@ impl Video {
             into: HashMap::new(),
             notes: HashMap::new(),
             watched: Watched::default(),
-            looked: (now_us(), std::time::SystemTime::now()),
+            slept: slept_us() as i64,
             leaving: Vec::new(),
         }
     }
@@ -246,6 +246,43 @@ impl Video {
     /// Something is being shown or watched, so the engine looks often.
     pub(super) fn live(&self) -> bool {
         !self.out.is_empty() || !self.into.is_empty()
+    }
+}
+
+/// How long this PC has slept since it was started (µs), told by two of the
+/// system's clocks: one stands still during sleep, the other doesn't.
+#[cfg(unix)]
+fn slept_us() -> u64 {
+    unsafe extern "C" {
+        fn clock_gettime(clock: i32, t: *mut [i64; 2]) -> i32;
+    }
+    let read = |clock| {
+        let mut t = [0i64; 2];
+        // SAFETY: a timespec is two 64-bit numbers on every PC this runs on.
+        unsafe { clock_gettime(clock, &mut t) };
+        t[0] as u64 * 1_000_000 + t[1] as u64 / 1000
+    };
+    // CLOCK_BOOTTIME and CLOCK_MONOTONIC.
+    let all = read(7);
+    all.saturating_sub(read(1))
+}
+
+#[cfg(windows)]
+fn slept_us() -> u64 {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetTickCount64() -> u64;
+        fn QueryUnbiasedInterruptTime(t: *mut u64) -> i32;
+    }
+    let mut awake = 0;
+    // SAFETY: plain questions; milliseconds with sleep, and 100 ns steps
+    // without.
+    unsafe {
+        let all = GetTickCount64() * 1000;
+        if QueryUnbiasedInterruptTime(&mut awake) == 0 {
+            return 0;
+        }
+        all.saturating_sub(awake / 10)
     }
 }
 
@@ -377,30 +414,28 @@ impl State {
 
     pub(super) fn move_video(&mut self) {
         let now = self.now();
-        self.after_sleep();
         self.list_things(now);
         self.move_video_out(now);
         self.move_video_in(now);
     }
 
     /// This PC slept: what was shown or watched before stays off until
-    /// someone presses again. The usual clock stands still during sleep, the
-    /// one on the wall doesn't.
-    fn after_sleep(&mut self) {
-        let wall = std::time::SystemTime::now();
-        let was = std::mem::replace(&mut self.video.looked, (now_us(), wall));
-        let ran = self.video.looked.0.saturating_sub(was.0);
-        let passed = wall.duration_since(was.1).unwrap_or_default().as_micros() as u64;
-        if passed < ran.saturating_add(BREAK_US) {
+    /// someone presses again. Looked at before anything else each time, so
+    /// nothing goes out in between.
+    pub(super) fn after_sleep(&mut self) {
+        let slept = slept_us() as i64;
+        let was = std::mem::replace(&mut self.video.slept, slept);
+        if slept.saturating_sub(was) < BREAK_US as i64 {
             return;
         }
+        let why = "This PC slept for a while, so the video stopped.";
         for id in self.video.out.keys().copied().collect::<Vec<_>>() {
             self.video_stop(id);
-            let why = "This PC slept for a while, so the video stopped.".to_string();
-            self.video.notes.insert(id, why);
+            self.video.notes.insert(id, why.into());
         }
         for id in self.video.into.keys().copied().collect::<Vec<_>>() {
             self.video_watch(id, false);
+            self.video.notes.insert(id, why.into());
         }
     }
 
@@ -491,6 +526,8 @@ impl State {
                 i.seen = now;
             } else if now.saturating_sub(i.seen) > BREAK_US {
                 self.video_watch(id, false);
+                let why = format!("{} was away for a while, so the video stopped.", pc.name);
+                self.video.notes.insert(id, why);
                 continue;
             }
             let Some(l) = self.link.as_mut() else {

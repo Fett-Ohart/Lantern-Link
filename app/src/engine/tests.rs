@@ -2313,16 +2313,17 @@ fn video_stays_off_after_a_long_break() {
         pictures(&b, &to_a, 3);
     };
     let note = |p: &Pc| video(p)["note"].as_str().unwrap().to_string();
-    // The PC that shows slept: its own clock stood still, the wall's didn't.
+    // The PC that shows slept: both sides stop until someone presses again.
     begin();
-    a.e.with(|s| s.video.looked.1 -= Duration::from_secs(3600));
+    a.e.with(|s| s.video.slept -= 3_600_000_000);
     wait_for("showing to stop", 5, || video(&a)["out"] == "");
     assert!(note(&a).contains("slept"), "{}", note(&a));
     wait_for("watching to stop", 8, || video(&b)["watching"] == false);
     // The PC that watches slept.
     begin();
-    b.e.with(|s| s.video.looked.1 -= Duration::from_secs(3600));
+    b.e.with(|s| s.video.slept -= 3_600_000_000);
     wait_for("watching to stop", 5, || video(&b)["watching"] == false);
+    assert!(note(&b).contains("slept"), "{}", note(&b));
     wait_for("nothing to go out", 5, || video(&a)["out"] == "waiting");
     // The other PC goes away. A short break changes nothing, a long one
     // ends it.
