@@ -956,7 +956,7 @@ mod tests {
     fn a_real_screen_is_read() {
         let (screens, _) = list();
         assert_eq!(screens.len(), 1, "{screens:?}");
-        assert!(screens[0].label.starts_with("Your screen ("));
+        assert!(screens[0].label.starts_with("Your screen, "));
         let no = std::sync::atomic::AtomicBool::new(false);
         let mut eye = open(&screens[0].id)(&no).unwrap();
         let mut t = Taken::default();
