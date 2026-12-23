@@ -19,9 +19,12 @@ another, beside the sound. This is how it works and what it promises.
 - **It never starts by itself.** Not after a restart, not after Resume, not
   after linking is turned back on, and not because the other PC asks. A break
   in the network of up to two minutes is the only thing it carries on after.
-  When a PC was away for longer, or slept, someone presses again.
+  When a PC was away for longer, or slept at all, someone presses again. So
+  does the watching PC when something of another kind is shown.
 - **Never the wrong thing.** When a window or camera that was picked goes
-  away before Start showing, nothing takes its place by itself.
+  away before Start showing, nothing takes its place by itself. When screens
+  are plugged in, taken away or moved around while one of several is shown,
+  showing stops at once: which is which can't be told for sure then.
 - **Always locked.** Video is sealed like the sound (ChaCha20-Poly1305), and
   the switch that can unlock sound at home doesn't touch it. It goes straight
   from one PC to the other, never through a server.
@@ -32,11 +35,10 @@ another, beside the sound. This is how it works and what it promises.
 ## The way a picture takes
 
 1. **Reading it.** `app/src/video_linux.rs` picks the way:
-   - Desktops with a sharing dialog (every Wayland desktop, SteamOS's Desktop
-     Mode): the desktop portal's own dialog (`app/cpp/portal.cpp`), then
+   - Wayland desktops: the desktop portal's own dialog (`app/cpp/portal.cpp`), then
      PipeWire (`app/cpp/pw_video.cpp`). Lantern Link only sees what was
      picked there.
-   - X11 desktops without one (Linux Mint's Cinnamon): straight from the X
+   - X11 desktops (Linux Mint's Cinnamon): straight from the X
      server (`app/src/x11.rs`). A window is read on its own, so what covers
      it isn't shown.
    - Cameras: straight from the kernel, V4L2 (`app/src/camera.rs`).
@@ -47,7 +49,7 @@ another, beside the sound. This is how it works and what it promises.
    - Cameras: Media Foundation.
 2. **Packing it.** `crates/lantern-video` turns it into VP9 with our copy of
    libvpx, off the engine's thread. It makes the picture smaller or slower by
-   itself when the PC or the network can't keep up: "Games and video" keeps
+   itself when either PC or the network can't keep up: "Games and video" keeps
    the movement, "Text and desktop" keeps the size.
    A graphics card can pack AV1 in its place (see below).
 3. **Sending it.** `crates/lantern-link/src/video.rs` cuts it into pieces
