@@ -8,6 +8,7 @@ use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
 fn pipewire_includes() -> Option<Vec<String>> {
     println!("cargo::rerun-if-env-changed=PKG_CONFIG_PATH");
     println!("cargo::rerun-if-changed=cpp/pw_api.h");
+    println!("cargo::rerun-if-changed=cpp/pw_watch.h");
     const MISSING: &str = "PipeWire's development files weren't found, so this build can't move sound. Install libpipewire-0.3-dev (Debian, Ubuntu), pipewire-devel (Fedora) or pipewire (Arch), and pkg-config, then build again.";
     let found = std::process::Command::new("pkg-config")
         .args(["--cflags-only-I", "libpipewire-0.3"])

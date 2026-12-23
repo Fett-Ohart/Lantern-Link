@@ -6,6 +6,8 @@
 
 use lantern_link::link_api::BLOCK_SAMPLES;
 use std::ffi::{CStr, CString, c_char, c_void};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 /// What to read for sending.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -24,6 +26,11 @@ pub enum InKind {
 /// Sound read in Link's 5 ms blocks.
 pub trait SoundIn: Send {
     fn take_block(&mut self) -> Option<Vec<i16>>;
+    /// True once it has been silent for a while because the system joined it
+    /// to something else than was picked (or to nothing).
+    fn held(&self) -> bool {
+        false
+    }
     /// False once the device went away (it's opened again later).
     fn alive(&self) -> bool {
         true
@@ -33,6 +40,12 @@ pub trait SoundIn: Send {
 /// Sound played on this PC.
 pub trait SoundOut: Send {
     fn push(&mut self, samples: &[i16]);
+    /// Called on every turn of the engine, also when nothing arrives.
+    fn turn(&mut self) {}
+    /// The same as for `SoundIn`: nobody hears it for now.
+    fn held(&self) -> bool {
+        false
+    }
     fn alive(&self) -> bool {
         true
     }
@@ -81,8 +94,18 @@ pub fn lantern_mix_node(mix: &str) -> &'static str {
 
 unsafe extern "C" {
     fn ll_capture_new(target: *const c_char, capture_sink: i32) -> *mut c_void;
-    fn ll_sink_new(node_name: *const c_char, description: *const c_char) -> *mut c_void;
-    fn ll_source_new(node_name: *const c_char, description: *const c_char) -> *mut c_void;
+    fn ll_sink_new(
+        node_name: *const c_char,
+        description: *const c_char,
+        stand_in: *const c_char,
+    ) -> *mut c_void;
+    fn ll_source_new(
+        node_name: *const c_char,
+        description: *const c_char,
+        stand_in: *const c_char,
+    ) -> *mut c_void;
+    fn ll_held(handle: *mut c_void) -> i32;
+    fn ll_needs_stand_in(handle: *mut c_void) -> i32;
     fn ll_take(handle: *mut c_void, out: *mut i16, samples: usize) -> usize;
     fn ll_push(handle: *mut c_void, samples: *const i16, count: usize);
     fn ll_alive(handle: *mut c_void) -> i32;
@@ -107,27 +130,134 @@ impl Drop for Pw {
     }
 }
 
-impl SoundIn for Pw {
-    fn take_block(&mut self) -> Option<Vec<i16>> {
-        let mut out = vec![0i16; BLOCK_SAMPLES];
-        // SAFETY: `out` holds BLOCK_SAMPLES samples.
-        let n = unsafe { ll_take(self.0, out.as_mut_ptr(), BLOCK_SAMPLES) };
-        (n == BLOCK_SAMPLES).then_some(out)
-    }
+impl Pw {
     fn alive(&self) -> bool {
         // SAFETY: a live handle.
         unsafe { ll_alive(self.0) != 0 }
+    }
+    fn held(&self) -> bool {
+        // SAFETY: a live handle.
+        unsafe { ll_held(self.0) != 0 }
+    }
+    fn needs_stand_in(&self) -> bool {
+        // SAFETY: a live handle.
+        unsafe { ll_needs_stand_in(self.0) != 0 }
     }
 }
 
-impl SoundOut for Pw {
-    fn push(&mut self, samples: &[i16]) {
-        // SAFETY: the slice is valid for its length.
-        unsafe { ll_push(self.0, samples.as_ptr(), samples.len()) }
+/// The silent devices that stand in while one of Lantern Link's own would
+/// otherwise be the PC's default for want of any other: the name, and what
+/// sound settings show.
+const NO_SPEAKERS: (&str, &str) = ("lantern_link.none.out", "No speakers (Lantern Link)");
+const NO_MIC: (&str, &str) = ("lantern_link.none.in", "No microphone (Lantern Link)");
+
+/// How long a stand-in stays after it was last needed.
+const STAND_IN_FOR: Duration = Duration::from_secs(2);
+
+/// One of Lantern Link's own devices. Without other speakers (they were
+/// unplugged, say) the system makes "Lantern Link: to <PC>" the default,
+/// and every app would play into it without anyone picking it; the same
+/// goes for "from <PC>" on a PC without a microphone. The stream itself goes
+/// quiet then (cpp/pw_link_sound.cpp), and a silent device takes over as the
+/// default, so only the apps pointed at Lantern Link's are left on it.
+struct Own {
+    pw: Pw,
+    make: fn() -> Option<Pw>,
+    /// Shared: one is enough for all PCs.
+    all: &'static Mutex<Weak<Pw>>,
+    stand_in: Option<(Arc<Pw>, Instant)>,
+    looked: Option<Instant>,
+}
+
+// SAFETY: as for `Pw`; what is shared is only looked at (its loop's lock is
+// taken for that) until its last owner drops it.
+unsafe impl Sync for Pw {}
+
+static OUT: Mutex<Weak<Pw>> = Mutex::new(Weak::new());
+static IN: Mutex<Weak<Pw>> = Mutex::new(Weak::new());
+
+impl Own {
+    /// Called on every turn of the engine.
+    fn turn(&mut self) {
+        let now = Instant::now();
+        if self
+            .looked
+            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(20))
+        {
+            return;
+        }
+        self.looked = Some(now);
+        if self.stand_in.as_ref().is_some_and(|(s, _)| !s.alive()) {
+            self.stand_in = None;
+        }
+        if self.pw.needs_stand_in() {
+            let s = match self.stand_in.take() {
+                Some((s, _)) => Some(s),
+                None => {
+                    let mut all = self.all.lock().unwrap_or_else(|e| e.into_inner());
+                    all.upgrade().filter(|s| s.alive()).or_else(|| {
+                        let s = Arc::new((self.make)()?);
+                        *all = Arc::downgrade(&s);
+                        Some(s)
+                    })
+                }
+            };
+            self.stand_in = s.map(|s| (s, now));
+        } else if self
+            .stand_in
+            .as_ref()
+            .is_some_and(|(_, t)| now.duration_since(*t) > STAND_IN_FOR)
+        {
+            self.stand_in = None;
+        }
+    }
+}
+
+fn take_block(pw: &Pw) -> Option<Vec<i16>> {
+    let mut out = vec![0i16; BLOCK_SAMPLES];
+    // SAFETY: a live handle; `out` holds BLOCK_SAMPLES samples.
+    let n = unsafe { ll_take(pw.0, out.as_mut_ptr(), BLOCK_SAMPLES) };
+    (n == BLOCK_SAMPLES).then_some(out)
+}
+
+impl SoundIn for Pw {
+    fn take_block(&mut self) -> Option<Vec<i16>> {
+        take_block(self)
+    }
+    fn held(&self) -> bool {
+        Pw::held(self)
     }
     fn alive(&self) -> bool {
-        // SAFETY: a live handle.
-        unsafe { ll_alive(self.0) != 0 }
+        Pw::alive(self)
+    }
+}
+
+impl SoundIn for Own {
+    fn take_block(&mut self) -> Option<Vec<i16>> {
+        self.turn();
+        take_block(&self.pw)
+    }
+    fn held(&self) -> bool {
+        self.pw.held()
+    }
+    fn alive(&self) -> bool {
+        self.pw.alive()
+    }
+}
+
+impl SoundOut for Own {
+    fn push(&mut self, samples: &[i16]) {
+        // SAFETY: a live handle; the slice is valid for its length.
+        unsafe { ll_push(self.pw.0, samples.as_ptr(), samples.len()) }
+    }
+    fn turn(&mut self) {
+        Own::turn(self);
+    }
+    fn held(&self) -> bool {
+        self.pw.held()
+    }
+    fn alive(&self) -> bool {
+        self.pw.alive()
     }
 }
 
@@ -137,6 +267,18 @@ fn c(text: &str) -> CString {
 
 fn wrap(h: *mut c_void) -> Option<Pw> {
     (!h.is_null()).then_some(Pw(h))
+}
+
+fn sink(name: &str, label: &str, stand_in: &str) -> Option<Pw> {
+    let (name, label, stand_in) = (c(name), c(label), c(stand_in));
+    // SAFETY: the strings live until the call returns.
+    wrap(unsafe { ll_sink_new(name.as_ptr(), label.as_ptr(), stand_in.as_ptr()) })
+}
+
+fn source(name: &str, label: &str, stand_in: &str) -> Option<Pw> {
+    let (name, label, stand_in) = (c(name), c(label), c(stand_in));
+    // SAFETY: the strings live until the call returns.
+    wrap(unsafe { ll_source_new(name.as_ptr(), label.as_ptr(), stand_in.as_ptr()) })
 }
 
 /// Read PipeWire's device list (one "class, name, label" line each).
@@ -202,16 +344,26 @@ impl SoundSystem {
                         InKind::Mic(name) => ll_capture_new(c(name).as_ptr(), 0),
                         InKind::Mix(name) => ll_capture_new(c(name).as_ptr(), 1),
                         InKind::Apps(name, label) => {
-                            ll_sink_new(c(name).as_ptr(), c(label).as_ptr())
+                            return Some(Box::new(Own {
+                                pw: sink(name, label, NO_SPEAKERS.0)?,
+                                make: || sink(NO_SPEAKERS.0, NO_SPEAKERS.1, ""),
+                                all: &OUT,
+                                stand_in: None,
+                                looked: None,
+                            }));
                         }
                     }
                 };
                 wrap(h).map(|s| Box::new(s) as Box<dyn SoundIn>)
             }),
             open_out: Box::new(|name, label| {
-                // SAFETY: the strings live until the call returns.
-                let h = unsafe { ll_source_new(c(name).as_ptr(), c(label).as_ptr()) };
-                wrap(h).map(|s| Box::new(s) as Box<dyn SoundOut>)
+                Some(Box::new(Own {
+                    pw: source(name, label, NO_MIC.0)?,
+                    make: || source(NO_MIC.0, NO_MIC.1, ""),
+                    all: &IN,
+                    stand_in: None,
+                    looked: None,
+                }))
             }),
             list: Box::new(pipewire_devices),
             // SAFETY: no arguments; only reports whether PipeWire was opened.
@@ -258,5 +410,315 @@ mod tests {
             .handles_sound
         );
         assert!(!parse_devices("").handles_sound);
+    }
+}
+
+/// On a real PipeWire and WirePlumber: run by tests/helpers/sound.sh.
+#[cfg(test)]
+mod live {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// How loud the device that was picked plays, and one that wasn't.
+    const RIGHT: i16 = 4_000;
+    const WRONG: i16 = 16_000;
+    /// Louder than this is the wrong device (converting may add a little).
+    const LIMIT: i32 = 6_000;
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    fn run(cmd: &str, args: &[&str]) -> String {
+        let o = Command::new(cmd).args(args).output();
+        o.map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default()
+    }
+
+    /// A pretend microphone that plays a steady note as loud as `peak`.
+    struct Mic(Arc<AtomicBool>, Option<std::thread::JoinHandle<()>>);
+    impl Drop for Mic {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+            let _ = self.1.take().map(|t| t.join());
+        }
+    }
+    fn mic(name: &str, peak: i16) -> Mic {
+        let mut out = (SoundSystem::pipewire().open_out)(name, name).expect("a pretend mic");
+        let stop = Arc::new(AtomicBool::new(false));
+        let s = stop.clone();
+        let t = std::thread::spawn(move || {
+            let note: Vec<i16> = (0..BLOCK_SAMPLES)
+                .map(|i| if (i / 96) % 2 == 0 { peak } else { -peak })
+                .collect();
+            while !s.load(Ordering::Relaxed) {
+                out.turn();
+                out.push(&note);
+                std::thread::sleep(ms(4));
+            }
+        });
+        Mic(stop, Some(t))
+    }
+
+    /// The number PipeWire gave a device or stream, once it's there.
+    fn number(name: &str) -> String {
+        for _ in 0..100 {
+            let list = run("pw-cli", &["ls", "Node"]);
+            let mut id = String::new();
+            for l in list.lines() {
+                let l = l.trim();
+                if let Some(r) = l.strip_prefix("id ") {
+                    id = r.split(',').next().unwrap_or("").into();
+                } else if l == format!("node.name = \"{name}\"") {
+                    return id;
+                }
+            }
+            std::thread::sleep(ms(50));
+        }
+        panic!("{name} never came")
+    }
+
+    /// Listen as the engine does, opening it again when it ends: blocks and
+    /// the loudest sample.
+    struct Ear {
+        kind: InKind,
+        s: Option<Box<dyn SoundIn>>,
+        opened: usize,
+    }
+    impl Ear {
+        fn new(kind: InKind) -> Ear {
+            let mut e = Ear {
+                kind,
+                s: None,
+                opened: 0,
+            };
+            e.open();
+            e
+        }
+        fn open(&mut self) {
+            self.s = None;
+            self.s = (SoundSystem::pipewire().open_in)(&self.kind);
+            self.opened += 1;
+        }
+        fn hear(&mut self, time: u64) -> (usize, i32) {
+            let from = Instant::now();
+            let (mut n, mut most) = (0, 0);
+            while from.elapsed() < ms(time) {
+                if !self.s.as_ref().is_some_and(|s| s.alive()) {
+                    self.open();
+                }
+                while let Some(b) = self.s.as_mut().and_then(|s| s.take_block()) {
+                    n += 1;
+                    most = most.max(b.iter().map(|x| i32::from(*x).abs()).max().unwrap_or(0));
+                }
+                std::thread::sleep(ms(5));
+            }
+            (n, most)
+        }
+        /// The same until something loud comes: when, and how loud.
+        fn until_loud(&mut self, time: u64) -> Option<(Duration, i32)> {
+            let from = Instant::now();
+            while from.elapsed() < ms(time) {
+                let (_, most) = self.hear(20);
+                if most > 1_000 {
+                    return Some((from.elapsed(), most));
+                }
+            }
+            None
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn a_picked_mic_that_isnt_there_is_never_another_one() {
+        let _other = mic("test.other", WRONG);
+        number("test.other");
+        let mut ear = Ear::new(InKind::Mic("test.picked".into()));
+        let (n, most) = ear.hear(5_000);
+        println!("LIVE not there: {n} blocks, loudest {most}, opened {}", ear.opened);
+        assert!(most < 50, "heard another mic: {most}");
+        // It comes and goes, right while it's being opened.
+        for i in 0..12 {
+            let mut ear = Ear::new(InKind::Mic("test.picked".into()));
+            let (_, early) = ear.hear(i * 15);
+            let picked = mic("test.picked", RIGHT);
+            let loud = ear.until_loud(9_000);
+            let (_, most) = ear.hear(300);
+            drop(picked);
+            let (_, after) = ear.hear(700);
+            println!("LIVE came after {} ms: heard {loud:?}, then {most}, gone {after}", i * 15);
+            assert!(early.max(most).max(after) < LIMIT && loud.is_some_and(|l| l.1 < LIMIT));
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn a_capture_moved_to_another_device_keeps_none_of_it() {
+        let _other = mic("test.other", WRONG);
+        let _picked = mic("test.picked", RIGHT);
+        let other = number("test.other");
+        let mut ear = Ear::new(InKind::Mic("test.picked".into()));
+        assert!(ear.until_loud(5_000).is_some_and(|l| l.1 < LIMIT));
+        // As sound settings and WirePlumber move one.
+        run("pw-metadata", &[&number("lantern_link.send"), "target.node", &other]);
+        let (_, moved) = ear.hear(2_500);
+        // And joined to it beside the right one.
+        ear.s = None;
+        let mut ear = Ear::new(InKind::Mic("test.picked".into()));
+        assert!(ear.until_loud(5_000).is_some());
+        join("test.other", "lantern_link.send", true);
+        let (_, both) = ear.hear(1_000);
+        // Taken away again, it goes on.
+        join("test.other", "lantern_link.send", false);
+        let (n, again) = ear.hear(1_000);
+        let once = ear.opened == 1;
+        // Left so, it ends and is opened again, on the right one alone.
+        join("test.other", "lantern_link.send", true);
+        let (_, long) = ear.hear(4_500);
+        println!("LIVE moved {moved}, both {both}, again {again}, long {long}, opened {}", ear.opened);
+        assert!(moved.max(both).max(again).max(long) < LIMIT, "heard the other");
+        assert!(both < 50 && once && n > 100 && again > 1_000 && long > 1_000 && ear.opened > 1);
+    }
+
+    /// Join (or part) the outputs of one and the inputs of another.
+    fn join(from: &str, to: &str, on: bool) {
+        let of = |arg: &str, name: &str| -> Vec<String> {
+            let all = run("pw-link", &[arg]);
+            let mine = all.lines().map(str::trim);
+            mine.filter(|l| l.starts_with(&format!("{name}:")))
+                .map(String::from)
+                .collect()
+        };
+        let (outs, ins) = (of("-o", from), of("-i", to));
+        assert!(outs.len() == 2 && ins.len() == 2, "{from} {outs:?}, {to} {ins:?}");
+        for (o, i) in outs.iter().zip(&ins) {
+            let mut args = vec![o.as_str(), i.as_str()];
+            if !on {
+                args.insert(0, "-d");
+            }
+            let ok = Command::new("pw-link").args(&args).status();
+            assert!(ok.is_ok_and(|s| s.success()), "{args:?}");
+        }
+    }
+
+    /// An app that plays, into the device named or wherever the PC plays.
+    struct Player(std::process::Child, Option<std::thread::JoinHandle<()>>);
+    impl Drop for Player {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = (self.0.wait(), self.1.take().map(|t| t.join()));
+        }
+    }
+    const RAW: [&str; 6] = ["--rate", "48000", "--channels", "2", "--format", "s16"];
+    fn play(into: Option<&str>, peak: i16) -> Player {
+        let mut c = Command::new("pw-cat");
+        c.arg("-p").args(RAW);
+        if let Some(t) = into {
+            c.args(["--target", t]);
+        }
+        let mut c = c.arg("-").stdin(Stdio::piped()).spawn().expect("pw-cat");
+        let mut pipe = c.stdin.take().expect("its input");
+        let feed = std::thread::spawn(move || {
+            let note: Vec<u8> = (0..BLOCK_SAMPLES)
+                .map(|i| if (i / 96) % 2 == 0 { peak } else { -peak })
+                .flat_map(i16::to_le_bytes)
+                .collect();
+            while pipe.write_all(&note).is_ok() {}
+        });
+        Player(c, Some(feed))
+    }
+
+    /// The loudest an app hears in this time, from the device named or
+    /// wherever the PC listens.
+    fn record(from: Option<&str>, time: u64) -> i32 {
+        let mut c = Command::new("pw-cat");
+        c.arg("-r").args(RAW);
+        if let Some(t) = from {
+            c.args(["--target", t]);
+        }
+        let mut c = c.arg("-").stdout(Stdio::piped()).spawn().expect("pw-cat");
+        let mut pipe = c.stdout.take().expect("its output");
+        let read = std::thread::spawn(move || {
+            let mut all = Vec::new();
+            let _ = pipe.read_to_end(&mut all);
+            all
+        });
+        std::thread::sleep(ms(time));
+        let _ = (c.kill(), c.wait());
+        let all = read.join().unwrap_or_default();
+        all.chunks_exact(2)
+            .map(|b| i32::from(i16::from_le_bytes([b[0], b[1]])).abs())
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn sink(name: &str) {
+        run("pw-cli", &["create-node", "adapter", &format!("{{ factory.name=support.null-audio-sink node.name={name} media.class=Audio/Sink priority.session=1000 object.linger=true audio.position=[FL FR] }}")]);
+        number(name);
+    }
+
+    #[test]
+    #[ignore]
+    fn everything_you_hear_is_never_a_microphone() {
+        let _mic = mic("test.mic", WRONG);
+        sink("test.speakers");
+        let mut ear = Ear::new(InKind::All);
+        let (n, quiet) = ear.hear(1_500);
+        run("pw-metadata", &[&number("lantern_link.send"), "target.node", &number("test.mic")]);
+        let (_, moved) = ear.hear(2_500);
+        println!("LIVE {n} blocks, loudest {quiet}; pointed at a mic: {moved}");
+        assert!(n > 100 && quiet < 50 && moved < 50, "heard the mic: {quiet} {moved}");
+    }
+
+    /// Sound that plays on the speakers doesn't go to the other PC because
+    /// they were unplugged. What was pointed at Lantern Link still does.
+    #[test]
+    #[ignore]
+    fn the_device_for_apps_never_gets_everything_by_itself() {
+        sink("test.speakers");
+        let own = "lantern_link.to.test";
+        let mut ear = Ear::new(InKind::Apps(own.into(), "Lantern Link: to test".into()));
+        number(own);
+        let music = play(None, WRONG);
+        let (_, before) = ear.hear(1_500);
+        run("pw-cli", &["destroy", &number("test.speakers")]);
+        let (_, after) = ear.hear(3_000);
+        let how = run("pw-metadata", &["0"]) + &run("pw-link", &["-l"]);
+        let chosen = play(Some(own), RIGHT);
+        let (_, picked) = ear.hear(2_000);
+        // Speakers again: the silent one goes, and nothing else changes.
+        sink("test.speakers");
+        let (_, back) = ear.hear(3_500);
+        let left = run("pw-cli", &["ls", "Node"]).contains(NO_SPEAKERS.0);
+        drop(chosen);
+        // Picked as the PC's output, it gets everything, as asked for.
+        run("pw-metadata", &["0", "default.configured.audio.sink", &format!("{{\"name\":\"{own}\"}}"), "Spa:String:JSON"]);
+        let (_, all) = ear.hear(2_000);
+        drop(music);
+        println!("LIVE speakers there {before}, unplugged {after}, one app pointed at it {picked}, speakers back {back}, picked for all {all}, still silent one {left}, opened {}\n{how}", ear.opened);
+        assert!(before < 50 && after < 50, "heard what nobody pointed at it");
+        assert!((1_000..LIMIT).contains(&picked) && (1_000..LIMIT).contains(&back));
+        assert!(!left && all > LIMIT && ear.opened == 1);
+    }
+
+    /// The same for what the other PC sends: on a PC without a microphone it
+    /// isn't the microphone of every app.
+    #[test]
+    #[ignore]
+    fn what_comes_in_is_never_the_microphone_by_itself() {
+        let own = "lantern_link.from.test";
+        let _from = mic(own, RIGHT);
+        number(own);
+        std::thread::sleep(ms(700));
+        let (stray, picked) = std::thread::scope(|s| {
+            let stray = s.spawn(|| record(None, 2_500));
+            let picked = record(Some(own), 2_500);
+            (stray.join().unwrap(), picked)
+        });
+        let how = run("pw-metadata", &["0"]) + &run("pw-link", &["-l"]);
+        println!("LIVE an app with no choice made hears {stray}, one pointed at it {picked}\n{how}");
+        assert!(stray < 50 && (1_000..LIMIT).contains(&picked));
     }
 }
