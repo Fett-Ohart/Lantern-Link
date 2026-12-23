@@ -13,6 +13,7 @@ use super::*;
 use crate::video::{CameraOut, Quality, Things, VideoSystem, what_from_key};
 use lantern_link::video::{VP9, What};
 use lantern_video::live::{OpenEye, SendState, Sending, Shot, Showing, Trouble, top_speed};
+use std::time::Instant;
 
 /// Starting speeds in bits a second: careful over the internet, where the
 /// way out of a home is often narrow. Both find their own level in seconds.
@@ -27,6 +28,8 @@ const LINGER_US: u64 = 2_000_000;
 /// last asked for it, and read again this often meanwhile.
 const LIST_FOR_US: u64 = 5_000_000;
 const LIST_AGAIN_US: u64 = 1_500_000;
+/// How long closing the app waits for a camera or screen to let go.
+const LEAVING: Duration = Duration::from_secs(3);
 
 /// What's shown to one PC.
 struct Out {
@@ -127,7 +130,8 @@ impl Video {
         }
     }
 
-    /// Everything stops, and is waited for.
+    /// Everything stops, and is waited for, but not forever: a camera that
+    /// hangs must not keep the app from closing.
     pub(super) fn finish(&mut self) {
         for id in self.out.keys().copied().collect::<Vec<_>>() {
             self.stop_out(id);
@@ -135,8 +139,14 @@ impl Video {
         for id in self.into.keys().copied().collect::<Vec<_>>() {
             self.stop_in(id);
         }
+        let until = Instant::now() + LEAVING;
         for t in self.leaving.drain(..) {
-            let _ = t.join();
+            while !t.is_finished() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if t.is_finished() {
+                let _ = t.join();
+            }
         }
     }
 
