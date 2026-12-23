@@ -567,7 +567,9 @@ unsafe fn wait_text(st: &State) {
         SetBkMode(dc, 1);
         let name = &st.name;
         let t = wide(&if st.gone {
-            format!("Lost touch with {name}. It carries on by itself once that PC is back.")
+            format!(
+                "Lost touch with {name}. If only the network dropped out, the picture comes back by itself. If that PC slept or was turned off, someone has to show it again there."
+            )
         } else {
             format!("Waiting for the picture from {name}...")
         });
