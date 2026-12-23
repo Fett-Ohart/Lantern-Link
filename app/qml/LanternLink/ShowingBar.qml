@@ -18,8 +18,8 @@ Rectangle {
         if (list.length === 0) return ""
         if (list.length > 1) return "Showing video to " + list.length + " PCs"
         var p = list[0]
-        var what = p.video.what === "camera" ? "camera" : (p.video.what === "window" ? "window" : "screen")
-        return (p.video.out === "opening" ? "Starting to show your " : "Showing your ") + what + " to " + Theme.pcName(p.name)
+        var what = p.video.what === "camera" ? "your camera" : (p.video.what === "window" ? "a window" : "your screen")
+        return (p.video.out === "opening" ? "Starting to show " : "Showing ") + what + " to " + Theme.pcName(p.name)
     }
     function stopAll() { for (var i = 0, list = showing; i < list.length; i++) link.videoStop(list[i].id) }
     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.tint(bar.t.danger, 0.5) }
