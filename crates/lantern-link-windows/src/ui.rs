@@ -1977,6 +1977,7 @@ struct App {
     showing: String,
     /// What was last said about each PC's video: offered, shown.
     said: HashMap<String, (String, String)>,
+    told: HashMap<String, Instant>,
 }
 
 impl App {
@@ -2595,6 +2596,17 @@ impl App {
 
     /// A short message by the tray icon, only while the window isn't in
     /// front.
+    /// The same message about a PC, once in 20 seconds at most, however
+    /// often that PC changes its mind.
+    fn tell_once(&mut self, key: String, title: &str, text: &str) {
+        let now = Instant::now();
+        let again = |t: &Instant| now.duration_since(*t) >= Duration::from_secs(20);
+        if self.told.get(&key).is_none_or(again) {
+            self.told.insert(key, now);
+            self.tell(title, text);
+        }
+    }
+
     fn tell(&self, title: &str, text: &str) {
         // SAFETY: plain questions, and our own icon.
         unsafe {
@@ -2645,13 +2657,15 @@ impl App {
                 w.away(!b(p, "online"));
             }
             if !offered.is_empty() && offered != was.0 && !b(vid, "watching") {
-                self.tell(
+                self.tell_once(
+                    format!("{id}:offer"),
                     &format!("{name} is showing {}", thing_words(&offered, false)),
                     "Open Lantern Link and press Watch to see it.",
                 );
             }
             if out == "on" && was.1 != "on" {
-                self.tell(
+                self.tell_once(
+                    format!("{id}:watch"),
                     &format!("{name} is watching {}", thing_words(sv(vid, "what"), true)),
                     "Press Stop showing in Lantern Link to end it.",
                 );
@@ -3540,6 +3554,7 @@ pub fn run() -> i32 {
             icon_showing,
             showing: String::new(),
             said: HashMap::new(),
+            told: HashMap::new(),
         });
         app.make_fonts();
         let name = sv(&app.snap, "name").to_string();

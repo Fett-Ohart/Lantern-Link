@@ -121,6 +121,12 @@ unsafe extern "system" {
     fn SetWindowTextW(h: H, t: *const u16) -> i32;
 }
 
+#[link(name = "winmm")]
+unsafe extern "system" {
+    fn timeBeginPeriod(ms: u32) -> u32;
+    fn timeEndPeriod(ms: u32) -> u32;
+}
+
 #[link(name = "gdi32")]
 unsafe extern "system" {
     fn GetStockObject(i: i32) -> H;
@@ -331,6 +337,8 @@ fn run(
         ShowWindow(hwnd, 5);
         SetForegroundWindow(hwnd);
         let mut said = false;
+        // Else Windows rounds the short waits below up to 16 ms.
+        timeBeginPeriod(1);
         while !stop.load(SeqCst) {
             // Pictures come up to 60 times a second; look a little more
             // often, so each goes up close to its time.
@@ -350,6 +358,7 @@ fn run(
             }
             step(p);
         }
+        timeEndPeriod(1);
         SetThreadExecutionState(0x8000_0000);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         ll_show_free((*p).screen);

@@ -343,13 +343,57 @@ impl Target {
     }
 }
 
+/// The screens there are, by name, and where.
+fn layout() -> Vec<(String, Rect)> {
+    monitors()
+        .into_iter()
+        .map(|(_, i)| (text(&i.device), i.monitor))
+        .collect()
+}
+
+/// Whether a screen picked under one layout may still be read under
+/// another. With several screens Windows may give them other names and
+/// places when one comes or goes, so then nothing is guessed. One screen
+/// alone may change its size, as games do.
+fn same_screen(before: &[(String, Rect)], now: &[(String, Rect)]) -> bool {
+    before == now || matches!((before, now), ([a], [b]) if a.0 == b.0)
+}
+
 /// Is `t` still there? Asked a few times a second, not for every picture.
 struct Watch {
     t: Target,
     at: Instant,
+    /// The screens when it was picked, and whether they changed since.
+    layout: Vec<(String, Rect)>,
+    changed: bool,
 }
 
 impl Watch {
+    fn new(t: Target) -> Watch {
+        Watch {
+            t,
+            at: Instant::now(),
+            layout: layout(),
+            changed: false,
+        }
+    }
+
+    /// Where it is now, unless the screens were changed around.
+    fn place(&mut self) -> Option<Rect> {
+        if matches!(self.t, Target::Screen(_)) && !same_screen(&self.layout, &layout()) {
+            self.changed = true;
+            return None;
+        }
+        self.t.place()
+    }
+
+    fn why(&self) -> Option<String> {
+        self.changed.then(|| {
+            "Your screens were changed around, so the video stopped. Press Show a screen to go on."
+                .into()
+        })
+    }
+
     fn due(&self) -> bool {
         self.at.elapsed() >= Duration::from_millis(250)
     }
@@ -359,7 +403,7 @@ impl Watch {
             return false;
         }
         self.at = Instant::now();
-        self.t.place().is_none()
+        self.place().is_none()
     }
 }
 
@@ -421,10 +465,7 @@ impl Modern {
             h,
             monitor,
             failing: None,
-            watch: Watch {
-                t: t.clone(),
-                at: Instant::now(),
-            },
+            watch: Watch::new(t.clone()),
         })
     }
 }
@@ -471,7 +512,7 @@ impl Eye for Modern {
                         self.failing = None;
                     }
                     let since = *self.failing.get_or_insert_with(Instant::now);
-                    if self.watch.t.place().is_none() || since.elapsed() > PATIENCE {
+                    if self.watch.place().is_none() || since.elapsed() > PATIENCE {
                         return Look::Gone;
                     }
                     std::thread::sleep(wait.max(Duration::from_millis(100)));
@@ -505,11 +546,15 @@ impl Eye for Modern {
             std::thread::sleep(left.min(Duration::from_millis(2)));
         }
     }
+
+    fn why(&self) -> Option<String> {
+        self.watch.why()
+    }
 }
 
 /// The older way, for every Windows: ask for a copy each time.
 struct Older {
-    t: Target,
+    watch: Watch,
     dc: H,
     bitmap: H,
     before: H,
@@ -533,7 +578,7 @@ impl Older {
         // SAFETY: a memory picture of our own, freed in Drop.
         let dc = unsafe { CreateCompatibleDC(null_mut()) };
         (!dc.is_null()).then(|| Older {
-            t,
+            watch: Watch::new(t),
             dc,
             bitmap: null_mut(),
             before: null_mut(),
@@ -613,16 +658,16 @@ impl Older {
 impl Eye for Older {
     fn rest(&mut self, wait: Duration) -> bool {
         std::thread::sleep(wait);
-        self.t.place().is_some()
+        self.watch.place().is_some()
     }
 
     fn look(&mut self, out: &mut Taken, wait: Duration) -> Look {
         std::thread::sleep(wait);
-        let Some(r) = self.t.place() else {
+        let Some(r) = self.watch.place() else {
             return Look::Gone;
         };
         let (w, h) = (r.right - r.left, r.bottom - r.top);
-        if let Target::Window { h, .. } = &self.t {
+        if let Target::Window { h, .. } = &self.watch.t {
             // A minimized window has no picture: the last one stays.
             // SAFETY: plain question.
             if unsafe { IsIconic(*h as H) } != 0 {
@@ -634,7 +679,7 @@ impl Eye for Older {
         }
         // SAFETY: our own picture, big enough; every DC is given back.
         let ok = unsafe {
-            match &self.t {
+            match &self.watch.t {
                 Target::Screen(_) => {
                     let s = GetDC(null_mut());
                     // With layered windows (menus, see-through ones) too.
@@ -655,6 +700,15 @@ impl Eye for Older {
                 }
             }
         };
+        // Still the same screen in the same place? Else what was just read
+        // may be another one's, and is dropped.
+        match self.watch.place() {
+            None => return Look::Gone,
+            Some(now) if matches!(self.watch.t, Target::Screen(_)) && now != r => {
+                return Look::Same;
+            }
+            Some(_) => {}
+        }
         if !ok {
             return Look::Same;
         }
@@ -675,6 +729,10 @@ impl Eye for Older {
         (out.w, out.h, out.stride) = shape;
         (out.format, out.at_us) = (Some(Format::Bgrx), 0);
         Look::New
+    }
+
+    fn why(&self) -> Option<String> {
+        self.watch.why()
     }
 }
 
@@ -996,5 +1054,33 @@ mod tests {
             panic!("a camera that isn't there opened");
         };
         assert!(w.contains("camera"), "{w}");
+    }
+
+    #[test]
+    fn a_changed_desktop_never_shows_another_screen() {
+        let r = |x, w| Rect {
+            left: x,
+            top: 0,
+            right: x + w,
+            bottom: 1080,
+        };
+        let s = |n: &str, x, w| (n.to_string(), r(x, w));
+        let two = [s("1", 0, 1920), s("2", 1920, 1920)];
+        assert!(same_screen(&two, &two.clone()));
+        // One goes and the other takes its place or its name; they swap;
+        // one comes.
+        for now in [
+            vec![s("1", 0, 1920)],
+            vec![s("2", 0, 1920)],
+            vec![s("1", 1920, 1920), s("2", 0, 1920)],
+            vec![],
+        ] {
+            assert!(!same_screen(&two, &now), "{now:?}");
+        }
+        let one = [s("1", 0, 1920)];
+        assert!(!same_screen(&one, &two));
+        assert!(!same_screen(&one, &[s("2", 0, 1920)]));
+        // A game changes the size of the only one.
+        assert!(same_screen(&one, &[s("1", 0, 1280)]));
     }
 }
