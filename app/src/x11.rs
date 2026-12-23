@@ -499,6 +499,9 @@ enum Target {
     Window { id: Window, pixmap: c_ulong },
 }
 
+/// After this many pictures refused in a row, it isn't going to work.
+const REFUSED: u32 = 120;
+
 struct Screen {
     // Before the server, so it's given back while still connected.
     room: Option<Room>,
@@ -507,6 +510,8 @@ struct Screen {
     size: (usize, usize),
     looked: Instant,
     last: Vec<u8>,
+    /// Pictures refused in a row.
+    refused: u32,
 }
 
 // SAFETY: the connection is only used by the one thread that holds this.
@@ -565,6 +570,7 @@ impl Screen {
             size: (0, 0),
             looked: Instant::now(),
             last: Vec::new(),
+            refused: 0,
         };
         out.s.fine();
         // Once, so what can't be read at all is known now.
@@ -704,6 +710,12 @@ fn blend(out: &mut [u8], w: usize, h: usize, px: &[c_ulong], cw: usize, at: (c_i
 }
 
 impl Eye for Screen {
+    fn rest(&mut self, wait: Duration) -> bool {
+        // Only asks whether it's there; no picture is read.
+        std::thread::sleep(wait);
+        self.ready()
+    }
+
     fn look(&mut self, out: &mut Taken, wait: Duration) -> Look {
         // X11 has no pictures of its own accord: take one when it's time.
         std::thread::sleep(wait);
@@ -723,8 +735,14 @@ impl Eye for Screen {
             // Its size changed just now, or it's going: looked at again next
             // time, when `ready` knows which.
             self.room = None;
-            return Look::Same;
+            self.refused += 1;
+            return if self.refused > REFUSED {
+                Look::Gone
+            } else {
+                Look::Same
+            };
         }
+        self.refused = 0;
         // SAFETY: a live image.
         let (stride, bits, red) = unsafe {
             (

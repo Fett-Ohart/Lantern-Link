@@ -790,7 +790,8 @@ pub struct UdpLink {
     video_codecs: u8,
     shows_video: HashSet<LinkId>,
     /// Video packets the system had no room for, sent first next time.
-    unsent: VecDeque<(SocketAddr, Vec<u8>)>,
+    /// The PC it goes to, for what shows video.
+    unsent: VecDeque<(SocketAddr, Vec<u8>, Option<LinkId>)>,
     /// Addresses whose last session start the lock turned down, and when.
     held_starts: HashMap<SocketAddr, u64>,
     /// Session starts checked by the lock in the second that began at
@@ -1020,7 +1021,7 @@ impl UdpLink {
             if what.is_none() {
                 p.video_out = None;
                 let addr = p.addr;
-                self.unsent.retain(|(a, _)| *a != addr);
+                self.unsent.retain(|(a, ..)| *a != addr);
             }
             self.ping_soon(Some(peer));
         }
@@ -1105,14 +1106,16 @@ impl UdpLink {
     fn move_video(&mut self) {
         let now = self.clock();
         let me = self.id;
-        while let Some((addr, pkt)) = self.unsent.pop_front() {
-            if !self.accepts(addr.ip()) {
+        while let Some((addr, pkt, video_to)) = self.unsent.pop_front() {
+            // The person may have stopped it, or the other PC may have gone,
+            // while it waited.
+            if !self.accepts(addr.ip()) || video_to.is_some_and(|id| !self.peer_shows_video(id)) {
                 continue;
             }
             if let Err(e) = self.sock.send_to(&pkt, addr)
                 && e.kind() == std::io::ErrorKind::WouldBlock
             {
-                self.unsent.push_front((addr, pkt));
+                self.unsent.push_front((addr, pkt, video_to));
                 return;
             }
         }
@@ -1122,7 +1125,7 @@ impl UdpLink {
             if let Some(body) = p.video_in.report(now, rtt)
                 && let Some(pkt) = seal(me, p, Kind::VideoReport, &body)
             {
-                out.push((p.addr, pkt));
+                out.push((p.addr, pkt, None));
             }
             p.keep_in_step(now);
             if p.my_offer.is_none() || !p.wants_video {
@@ -1134,11 +1137,11 @@ impl UdpLink {
             };
             for body in bodies {
                 if let Some(pkt) = seal(me, p, Kind::Video, &body) {
-                    out.push((p.addr, pkt));
+                    out.push((p.addr, pkt, Some(p.info.id)));
                 }
             }
         }
-        for (addr, pkt) in out {
+        for (addr, pkt, video_to) in out {
             if !self.accepts(addr.ip()) {
                 continue;
             }
@@ -1149,7 +1152,7 @@ impl UdpLink {
                     .send_to(&pkt, addr)
                     .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock);
             if full && self.unsent.len() < MAX_UNSENT {
-                self.unsent.push_back((addr, pkt));
+                self.unsent.push_back((addr, pkt, video_to));
             }
         }
     }

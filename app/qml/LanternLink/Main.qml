@@ -198,7 +198,7 @@ ApplicationWindow {
             var was = saidOf[p.id] || ({ offered: "", out: "" })
             // While a PC is out of touch its offer is unknown, not gone.
             said[p.id] = { offered: p.online ? (v.offered || "") : was.offered, out: v.out || "" }
-            if (v.offered && v.offered !== was.offered) tell(videoWords(p, v.offered, "wants to show you its", "wants to show you a"), "Open Lantern Link and press Watch to see it.")
+            if (v.offered && v.offered !== was.offered && v.watching !== true) tell(videoWords(p, v.offered, "wants to show you its", "wants to show you a"), "Open Lantern Link and press Watch to see it.")
             if (v.out === "on" && was.out !== "on") tell((p.name || "The other PC") + " is watching " + (v.what === "window" ? "a window of yours" : "your " + (v.what || "screen")), "Press Stop showing in Lantern Link to end it.")
         }
         for (var j = watching.count - 1; j >= 0; j--) if (!link || !link.peer(watching.get(j).wid)) watching.remove(j)

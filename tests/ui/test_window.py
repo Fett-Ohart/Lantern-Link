@@ -119,6 +119,59 @@ class Window_(unittest.TestCase):
         self.assertIn("No camera was found", w.find("video:p1:about").property("text"))
         self.assertFalse(w.find("video:p1:start").isEnabled())
 
+    def test_something_picked_that_goes_away_isnt_swapped_for_another(self):
+        w = self.w
+        cams = [{"id": "c1", "label": "Desk camera"}, {"id": "c2", "label": "Laptop camera"}]
+        w.link.setProperty("simCameras", cams)
+        w.pick("choice:video:p1:camera"); wait(40)
+        box, start, lost = w.find("video:p1:thing"), w.find("video:p1:start"), w.find("video:p1:lost")
+        self.assertEqual(box.property("displayText"), "Desk camera")
+        self.assertFalse(lost.property("visible"))
+        w.link.setProperty("simCameras", cams[1:]); wait(1200)
+        self.assertEqual(box.property("displayText"), "Pick again")
+        self.assertTrue(lost.isVisible())
+        self.assertFalse(start.isEnabled())
+        # It comes back, or another one is picked: on again.
+        w.link.setProperty("simCameras", cams); wait(1200)
+        self.assertFalse(start.isEnabled(), "still nothing by itself")
+        w.click("video:p1:never"); w.pick("choice:video:p1:camera"); wait(40)
+        self.assertTrue(start.isEnabled())
+
+    def test_the_keyboard_stays_with_the_video_buttons(self):
+        w = self.w
+        def press(name, key=Qt.Key.Key_Return):
+            w.find(name).forceActiveFocus(); wait(20)
+            QTest.keyClick(w.win, key); wait(60)
+        def on():
+            return w.win.property("activeFocusItem").objectName()
+        w.pick("choice:video:p1:screen"); wait(40)
+        press("video:p1:start")
+        self.assertEqual(self.v()["out"], "waiting")
+        self.assertEqual(on(), "video:p1:stop")
+        QTest.keyClick(w.win, Qt.Key.Key_Return); wait(60)
+        self.assertEqual(self.v()["out"], "")
+        self.assertEqual(on(), "choice:video:p1:screen")
+        self.assertTrue(w.link.property("homeOn"))
+        w.call(w.link, "simOffer", "p1", "screen"); wait(40)
+        press("video:p1:watch")
+        w.win.requestActivate(); wait(60)
+        self.assertTrue(self.v()["watching"])
+        self.assertEqual(w.win.property("activeFocusItem").objectName(), "video:p1:unwatch")
+
+    def test_old_video_warnings_dont_stay_behind(self):
+        w = self.w
+        w.link.setProperty("simVideoTrouble", "Pick it again.")
+        w.pick("choice:video:p1:screen"); w.click("video:p1:start")
+        note = w.find("video:p1:note")
+        self.assertTrue(note.isVisible())
+        w.page(3); w.page(0); wait(40)
+        self.assertFalse(note.isVisible())
+        w.link.setProperty("simVideoTrouble", "")
+        w.call(w.link, "_video", "p1", {"out": "", "note": "That window was closed."}); wait(40)
+        self.assertTrue(note.isVisible())
+        w.pick("choice:video:p1:window"); wait(40)
+        self.assertFalse(note.isVisible())
+
     def test_why_video_didnt_start_or_stopped_is_shown(self):
         w = self.w
         w.link.setProperty("simVideoTrouble", "That isn't there any more. Pick it again.")
@@ -156,6 +209,10 @@ class Window_(unittest.TestCase):
         vw = windows()[0]
         self.assertTrue(vw.isVisible())
         self.assertEqual(vw.title(), "Stream PC: camera")
+        # The buttons fade, but Tab still finds them.
+        wait(2900)
+        QTest.keyClick(vw, Qt.Key.Key_Tab); wait(40)
+        self.assertEqual(vw.property("activeFocusItem").objectName(), "videowindow:full")
         # Full screen with F, and back with Escape.
         QTest.keyClick(vw, Qt.Key.Key_F); wait(60)
         self.assertTrue(vw.property("full"))

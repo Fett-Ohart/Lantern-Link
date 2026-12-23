@@ -38,23 +38,44 @@ Column {
         if (got && JSON.stringify(got) !== JSON.stringify(things)) things = got
         keepThing()
     }
-    // Keep the entry that was picked while the list changes around it.
+    // Keep the entry that was picked while the list changes around it. When
+    // it's gone (a window that was closed), nothing takes its place by
+    // itself: the wrong thing would be shown.
+    property bool lost: false
     function keepThing() {
         for (var i = 0; i < choices.length; i++) if (choices[i].id === thing) return
-        thing = choices.length > 0 ? choices[0].id : ""
+        if (thing !== "") lost = true
+        thing = !lost && choices.length > 0 ? choices[0].id : ""
     }
     function chosenAt() {
         for (var i = 0; i < choices.length; i++) if (choices[i].id === thing) return i
-        return 0
+        return lost ? -1 : 0
     }
-    function setUp(k) { kind = k; thing = ""; problem = ""; look() }
+    function setUp(k) {
+        kind = k; thing = ""; lost = false; problem = ""
+        // A note about what was shown last has been read by now.
+        if (video.note && out === "") link.videoStop(pid)
+        look()
+    }
     property string problem: ""
     function begin() {
+        hand = startBtn.activeFocus ? "stop" : ""
         problem = link.videoStart(pid, kind, asks ? "" : thing)
         if (problem === "") kind = ""
+        else { hand = ""; look() }
     }
+    // A button that goes away once it's pressed hands the keyboard to the one
+    // that comes in its place, so the next press lands where it should.
+    property string hand: ""
+    function handOver() {
+        if (hand === "stop" && out !== "") { hand = ""; stopBtn.forceActiveFocus() }
+        else if (hand === "kind" && out === "" && kind === "") { hand = ""; kinds.focusOn("screen") }
+        else if (hand === "unwatch" && video.watching === true) { hand = ""; unwatchBtn.forceActiveFocus() }
+        else if (hand === "watch" && video.watching !== true && offered !== "") { hand = ""; watchBtn.forceActiveFocus() }
+    }
+    onVideoChanged: if (hand !== "") Qt.callLater(handOver)
     function quality(rows, rate, sharp) { link.videoQuality(pid, rows, rate, sharp) }
-    onVisibleChanged: if (!visible) kind = ""
+    onVisibleChanged: if (!visible) { kind = ""; problem = ""; hand = "" }
     Timer { interval: 1000; repeat: true; triggeredOnStart: true; running: v.kind !== "" && v.visible; onTriggered: v.look() }
 
     // ---- What the other PC shows ----------------------------------------
@@ -70,8 +91,8 @@ Column {
                 width: Math.max(0, Math.min(naturalWidth + 4, v.roomW - v.inX))
                 text: v.pcName + " is showing " + v.what(v.offered, false)
             }
-            PillButton { objectName: "video:" + v.pid + ":watch"; about: v.pcName; visible: v.video.watching !== true; icon: "eye"; text: "Watch"; primary: true; onClicked: v.link.videoWatch(v.pid, true) }
-            PillButton { objectName: "video:" + v.pid + ":unwatch"; about: v.pcName; visible: v.video.watching === true; icon: "eye-off"; text: "Stop watching"; onClicked: v.link.videoWatch(v.pid, false) }
+            PillButton { id: watchBtn; objectName: "video:" + v.pid + ":watch"; about: v.pcName; visible: v.video.watching !== true; icon: "eye"; text: "Watch"; primary: true; onClicked: { v.hand = activeFocus ? "unwatch" : ""; v.link.videoWatch(v.pid, true) } }
+            PillButton { id: unwatchBtn; objectName: "video:" + v.pid + ":unwatch"; about: v.pcName; visible: v.video.watching === true; icon: "eye-off"; text: "Stop watching"; onClicked: { v.hand = activeFocus ? "watch" : ""; v.link.videoWatch(v.pid, false) } }
         }
         Note {
             objectName: "video:" + v.pid + ":camera"
@@ -87,6 +108,7 @@ Column {
         width: v.roomW; spacing: 8
         Txt { width: v.labelW; height: 36; verticalAlignment: Text.AlignVCenter; text: v.offered !== "" ? "" : "Video"; color: v.t.dim }
         Choice {
+            id: kinds
             name: "video:" + v.pid
             about: v.pcName
             maxWidth: v.roomW - v.labelW - 80
@@ -121,8 +143,14 @@ Column {
             width: Math.min(420, parent.width)
             label: v.kind === "camera" ? "Camera" : (v.kind === "window" ? "Window" : "Screen")
             Accessible.description: v.pcName
-            model: v.choices.map(function (c) { return c.label }); chosen: v.chosenAt()
-            onActivated: (i) => { v.thing = v.choices[i].id }
+            model: v.choices.map(function (c) { return c.label }); chosen: v.chosenAt(); hint: "Pick again"
+            onActivated: (i) => { v.lost = false; v.thing = v.choices[i].id }
+        }
+        Note {
+            objectName: "video:" + v.pid + ":lost"
+            visible: v.lost && v.thing === "" && !v.asks && v.choices.length > 0
+            width: Math.min(600, parent.width); tone: "warn"; icon: "warn"
+            text: "The one you picked isn't there any more. Pick again."
         }
         Note {
             objectName: "video:" + v.pid + ":about"
@@ -140,8 +168,8 @@ Column {
     Row {
         visible: v.kind !== "" && v.out === "" && v.video.can === true
         x: v.inX; spacing: 8
-        PillButton { objectName: "video:" + v.pid + ":start"; about: v.pcName; icon: "play"; text: "Start showing"; primary: true; enabled: v.asks || v.thing !== ""; onClicked: v.begin() }
-        PillButton { objectName: "video:" + v.pid + ":never"; about: v.pcName; text: "Never mind"; onClicked: v.setUp("") }
+        PillButton { id: startBtn; objectName: "video:" + v.pid + ":start"; about: v.pcName; icon: "play"; text: "Start showing"; primary: true; enabled: v.asks || v.thing !== ""; onClicked: v.begin() }
+        PillButton { objectName: "video:" + v.pid + ":never"; about: v.pcName; text: "Never mind"; onClicked: { var k = v.kind; if (activeFocus) kinds.focusOn(k); v.setUp("") } }
     }
 
     // While it's on
@@ -159,7 +187,7 @@ Column {
                   + (v.out === "waiting" ? " · nobody has pressed Watch there yet"
                      : (v.out === "on" && v.video.w > 0 ? " · " + v.video.w + " x " + v.video.h + ", " + v.video.fps + " a second" + (v.video.card === true ? " · by the graphics card" : "") : ""))
         }
-        PillButton { objectName: "video:" + v.pid + ":stop"; about: v.pcName; icon: "eye-off"; text: "Stop showing"; onClicked: v.link.videoStop(v.pid) }
+        PillButton { id: stopBtn; objectName: "video:" + v.pid + ":stop"; about: v.pcName; icon: "eye-off"; text: "Stop showing"; onClicked: { v.hand = activeFocus ? "kind" : ""; v.link.videoStop(v.pid) } }
     }
     Txt {
         objectName: "video:" + v.pid + ":less"

@@ -44,6 +44,7 @@ struct Api {
     decltype(&pw_stream_add_listener) stream_listen = nullptr;
     decltype(&pw_stream_update_params) stream_params = nullptr;
     decltype(&pw_stream_trigger_process) trigger = nullptr;
+    decltype(&pw_stream_set_active) stream_active = nullptr;
 };
 
 inline Api &api() {
@@ -79,6 +80,7 @@ inline Api &api() {
         LANTERN_SYM(stream_listen, pw_stream_add_listener)
         LANTERN_SYM(stream_params, pw_stream_update_params)
         LANTERN_SYM(trigger, pw_stream_trigger_process)
+        LANTERN_SYM(stream_active, pw_stream_set_active)
 #undef LANTERN_SYM
         x.init(nullptr, nullptr);
         x.ok = true;

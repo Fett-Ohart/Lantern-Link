@@ -30,6 +30,13 @@ Flow {
     // there), cleared when focus moves elsewhere in this window or the pill
     // is gone for good.
     property string held: ""
+    // Give the keyboard to one of the pills.
+    function focusOn(value) {
+        for (var i = 0; i < pills.count; i++) {
+            var it = pills.itemAt(i)
+            if (it !== null && it.modelData[0] === value) it.forceActiveFocus()
+        }
+    }
     function checkHeld() {
         for (var i = 0; i < pills.count; i++) {
             var it = pills.itemAt(i)
@@ -60,7 +67,8 @@ Flow {
             Accessible.onPressAction: ch.picked(pillItem.modelData[0])
             Accessible.onToggleAction: ch.picked(pillItem.modelData[0])
             FocusRing { }
-            Keys.onPressed: (e) => { if (e.key === Qt.Key_Space || e.key === Qt.Key_Return || e.key === Qt.Key_Enter) { ch.picked(pillItem.modelData[0]); e.accepted = true } }
+            // A held key presses once: what it pressed may be gone by the next one.
+    Keys.onPressed: (e) => { if (e.isAutoRepeat && (e.key === Qt.Key_Space || e.key === Qt.Key_Return || e.key === Qt.Key_Enter)) { e.accepted = true; return }; if (e.key === Qt.Key_Space || e.key === Qt.Key_Return || e.key === Qt.Key_Enter) { ch.picked(pillItem.modelData[0]); e.accepted = true } }
             Txt { id: lbl; anchors.centerIn: parent; text: pillItem.modelData[1]; font.weight: Font.DemiBold; color: pillItem.on ? ch.t.onAccent : ch.t.text }
             MouseArea { id: area; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: ch.picked(pillItem.modelData[0]) }
         }

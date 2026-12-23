@@ -15,6 +15,7 @@ use lantern_link::video::{AV1, VP9, What};
 use lantern_video::card::{Card, Helper};
 use lantern_video::live::{SendState, Sending, Shot, Showing, Trouble, top_speed};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 /// Starting speeds in bits a second: careful over the internet, where the
@@ -26,6 +27,9 @@ const MOST_AWAY: u32 = 25_000_000;
 /// A picture that was being watched stays this long after the other PC
 /// stopped showing it, in case it's just starting something else.
 const LINGER_US: u64 = 2_000_000;
+/// Video goes on by itself only after a break shorter than this. After a
+/// longer one (a PC slept, or went elsewhere) someone presses again.
+const BREAK_US: u64 = 120_000_000;
 /// The list of what can be shown is kept fresh this long after the window
 /// last asked for it, and read again this often meanwhile.
 const LIST_FOR_US: u64 = 5_000_000;
@@ -38,6 +42,8 @@ struct Out {
     sending: Sending,
     what: What,
     quality: Quality,
+    /// When the other PC was last there.
+    seen: u64,
 }
 
 /// What's watched from one PC.
@@ -45,9 +51,10 @@ struct In {
     showing: Arc<Showing>,
     /// When the other PC last offered something.
     offered: u64,
-    camera: Option<Box<dyn CameraOut>>,
-    camera_n: u64,
-    camera_retry: u64,
+    /// The device other apps can pick, where this system has such a thing.
+    camera: Option<Feed>,
+    /// When the other PC was last there.
+    seen: u64,
 }
 
 /// Pictures for the window, by PC. Kept apart from the engine's own state,
@@ -96,7 +103,7 @@ pub(super) struct Video {
     /// Why it was switched off, until the person sets the switch.
     pub(super) card_note: String,
     open: Open,
-    open_out: Option<OpenOut>,
+    open_out: Option<Arc<Mutex<OpenOut>>>,
     ask: std::sync::mpsc::Sender<()>,
     answers: Receiver<Things>,
     asked: bool,
@@ -108,22 +115,33 @@ pub(super) struct Video {
     /// Why showing to a PC ended, until the next start.
     notes: HashMap<LinkId, String>,
     pub(super) watched: Watched,
+    /// When the engine last looked: its own clock and the one on the wall.
+    pub(super) looked: (u64, std::time::SystemTime),
     /// Captures being closed (a desktop or camera may take a moment).
     leaving: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl Video {
-    pub(super) fn new(system: VideoSystem, dir: Option<&Path>, settings: &mut Settings) -> Video {
+    pub(super) fn new(
+        system: VideoSystem,
+        dir: Option<&Path>,
+        settings: &mut Settings,
+        may_save: bool,
+    ) -> Video {
         let trying = dir.map(|d| d.join("trying-graphics-card"));
         let mut card_note = String::new();
         if trying.as_ref().is_some_and(|f| f.exists()) {
             settings.video_card = false;
             card_note = "Lantern Link closed by itself while it tried the graphics card last time, so the card is off. Video works without it.".into();
             // Saved before the file goes, so it stays off.
-            if let Some(d) = dir {
-                let _ = write_private(&d.join("settings.json"), &settings.to_json());
+            // Settings that couldn't be read are never written over: then the
+            // file stays, and says the same next time.
+            if let Some(d) = dir
+                && may_save
+                && write_private(&d.join("settings.json"), &settings.to_json()).is_ok()
+            {
+                let _ = trying.as_ref().map(std::fs::remove_file);
             }
-            let _ = trying.as_ref().map(std::fs::remove_file);
         }
         let card = system
             .card
@@ -144,7 +162,7 @@ impl Video {
             card,
             card_note,
             open: system.open,
-            open_out: system.open_out,
+            open_out: system.open_out.map(|o| Arc::new(Mutex::new(o))),
             ask,
             answers,
             asked: false,
@@ -155,6 +173,7 @@ impl Video {
             into: HashMap::new(),
             notes: HashMap::new(),
             watched: Watched::default(),
+            looked: (now_us(), std::time::SystemTime::now()),
             leaving: Vec::new(),
         }
     }
@@ -216,6 +235,14 @@ impl Video {
         });
     }
 
+    /// Test helper: as if every PC was last there this much earlier.
+    #[cfg(test)]
+    pub(super) fn look_back(&mut self, us: u64) {
+        for o in self.out.values_mut() {
+            o.seen = o.seen.saturating_sub(us);
+        }
+    }
+
     /// Something is being shown or watched, so the engine looks often.
     pub(super) fn live(&self) -> bool {
         !self.out.is_empty() || !self.into.is_empty()
@@ -261,6 +288,7 @@ impl State {
         }
         self.video.stop_out(id);
         self.video.notes.remove(&id);
+        let seen = self.now();
         let sending = Sending::start(
             (self.video.open)(what, thing),
             pc.video.wish(),
@@ -272,6 +300,7 @@ impl State {
                 sending,
                 what,
                 quality: pc.video,
+                seen,
             },
         );
         String::new()
@@ -305,6 +334,13 @@ impl State {
         let now = self.now();
         if !self.video.into.contains_key(&id) {
             let showing = Arc::new(Showing::start());
+            let name = self.saved.iter().find(|p| p.id() == id);
+            let name = name.map_or("", |p| p.name.as_str());
+            let camera = self
+                .video
+                .open_out
+                .as_ref()
+                .map(|o| Feed::start(o.clone(), showing.clone(), id, name));
             self.video
                 .watched
                 .lock()
@@ -315,9 +351,8 @@ impl State {
                 In {
                     showing,
                     offered: now,
-                    camera: None,
-                    camera_n: 0,
-                    camera_retry: 0,
+                    camera,
+                    seen: now,
                 },
             );
         }
@@ -342,9 +377,31 @@ impl State {
 
     pub(super) fn move_video(&mut self) {
         let now = self.now();
+        self.after_sleep();
         self.list_things(now);
         self.move_video_out(now);
         self.move_video_in(now);
+    }
+
+    /// This PC slept: what was shown or watched before stays off until
+    /// someone presses again. The usual clock stands still during sleep, the
+    /// one on the wall doesn't.
+    fn after_sleep(&mut self) {
+        let wall = std::time::SystemTime::now();
+        let was = std::mem::replace(&mut self.video.looked, (now_us(), wall));
+        let ran = self.video.looked.0.saturating_sub(was.0);
+        let passed = wall.duration_since(was.1).unwrap_or_default().as_micros() as u64;
+        if passed < ran.saturating_add(BREAK_US) {
+            return;
+        }
+        for id in self.video.out.keys().copied().collect::<Vec<_>>() {
+            self.video_stop(id);
+            let why = "This PC slept for a while, so the video stopped.".to_string();
+            self.video.notes.insert(id, why);
+        }
+        for id in self.video.into.keys().copied().collect::<Vec<_>>() {
+            self.video_watch(id, false);
+        }
     }
 
     fn list_things(&mut self, now: u64) {
@@ -360,14 +417,22 @@ impl State {
     }
 
     fn move_video_out(&mut self, now: u64) {
-        let _ = now;
         for id in self.video.out.keys().copied().collect::<Vec<_>>() {
             let pc = self.saved.iter().find(|p| p.id() == id).cloned();
             let Some(pc) = pc.filter(|p| self.video_allowed(p)) else {
                 self.video_stop(id);
                 continue;
             };
+            let online = self.online(&pc);
             let o = self.video.out.get_mut(&id).unwrap();
+            if online {
+                o.seen = now;
+            } else if now.saturating_sub(o.seen) > BREAK_US {
+                self.video_stop(id);
+                let why = format!("{} was away for a while, so the video stopped.", pc.name);
+                self.video.notes.insert(id, why);
+                continue;
+            }
             let state = o.sending.state();
             if let SendState::Ended(why) = state {
                 self.video_stop(id);
@@ -422,6 +487,12 @@ impl State {
             };
             let online = self.online(&pc);
             let i = self.video.into.get_mut(&id).unwrap();
+            if online {
+                i.seen = now;
+            } else if now.saturating_sub(i.seen) > BREAK_US {
+                self.video_watch(id, false);
+                continue;
+            }
             let Some(l) = self.link.as_mut() else {
                 continue;
             };
@@ -441,9 +512,6 @@ impl State {
             }
             if i.showing.take_broken() {
                 l.video_broken(id);
-            }
-            if let Some(open) = self.video.open_out.as_mut() {
-                feed_camera(i, id, &pc.name, open, now);
             }
         }
     }
@@ -476,7 +544,7 @@ impl State {
             "note": self.video.notes.get(&id).cloned().unwrap_or_default(),
             "rows": pc.video.rows, "rate": pc.video.fps, "sharp": pc.video.sharp,
             "offered": offered, "watching": self.video.into.contains_key(&id),
-            "camera": self.video.into.get(&id).is_some_and(|i| i.camera.is_some()),
+            "camera": self.video.into.get(&id).is_some_and(|i| i.camera.as_ref().is_some_and(Feed::there)),
         })
     }
 
@@ -518,34 +586,71 @@ impl State {
     }
 }
 
-/// Keep "Lantern Link: video from ..." showing what comes in, for apps like
-/// OBS. The device has the size of the first picture and keeps it.
-fn feed_camera(i: &mut In, id: LinkId, name: &str, open: &mut OpenOut, now: u64) {
-    if i.camera.as_ref().is_some_and(|c| !c.alive()) {
-        i.camera = None;
-        i.camera_retry = now + RETRY_US;
-    }
-    if i.camera.is_none() {
-        if now < i.camera_retry {
-            return;
+/// Keeps "Lantern Link: video from ..." showing what comes in, for apps like
+/// OBS. The device has the size of the first picture and keeps it. On a
+/// thread of its own: copying big pictures must not hold up sound.
+struct Feed {
+    stop: Arc<AtomicBool>,
+    there: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Feed {
+    fn start(open: Arc<Mutex<OpenOut>>, showing: Arc<Showing>, id: LinkId, name: &str) -> Feed {
+        let (stop, there) = (Arc::<AtomicBool>::default(), Arc::<AtomicBool>::default());
+        let (s, t) = (stop.clone(), there.clone());
+        let node = format!("lantern_link.video.{}", hex(&id.0[..4]));
+        let label = format!("Lantern Link: video from {name}");
+        let thread = std::thread::Builder::new()
+            .name("lantern-link-camera".into())
+            .spawn(move || {
+                let mut camera: Option<Box<dyn CameraOut>> = None;
+                let (mut n, mut retry) = (0, 0);
+                while !s.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(4));
+                    let now = now_us();
+                    if camera.as_ref().is_some_and(|c| !c.alive()) {
+                        camera = None;
+                        retry = now + RETRY_US;
+                    }
+                    if camera.is_none() && now >= retry {
+                        let Some(first) = showing.picture(now) else {
+                            continue;
+                        };
+                        let mut open = open.lock().unwrap_or_else(|e| e.into_inner());
+                        camera = open(&node, &label, (first.w, first.h));
+                        retry = now + RETRY_US;
+                    }
+                    t.store(camera.is_some(), Ordering::Relaxed);
+                    if let Some(c) = camera.as_mut()
+                        && c.watched()
+                        && let Some(p) = showing.picture(now)
+                        && p.n != n
+                    {
+                        n = p.n;
+                        c.show(&p);
+                    }
+                }
+            })
+            .ok();
+        Feed {
+            stop,
+            there,
+            thread,
         }
-        let Some(first) = i.showing.picture(now_us()) else {
-            return;
-        };
-        i.camera = open(
-            &format!("lantern_link.video.{}", hex(&id.0[..4])),
-            &format!("Lantern Link: video from {name}"),
-            (first.w, first.h),
-        );
-        i.camera_retry = now + RETRY_US;
     }
-    if let Some(c) = i.camera.as_mut()
-        && c.watched()
-        && let Some(p) = i.showing.picture(now_us())
-        && p.n != i.camera_n
-    {
-        i.camera_n = p.n;
-        c.show(&p);
+
+    fn there(&self) -> bool {
+        self.there.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for Feed {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
     }
 }
 
