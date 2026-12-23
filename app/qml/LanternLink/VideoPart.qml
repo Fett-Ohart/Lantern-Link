@@ -191,11 +191,18 @@ Column {
             objectName: "video:" + v.pid + ":state"
             height: 36; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight
             width: Math.max(0, Math.min(naturalWidth + 4, v.roomW - v.inX - 18))
-            text: (v.out === "opening" ? "Starting to show " : "Showing ") + v.what(v.video.what, true)
-                  + (v.out === "waiting" ? " · nobody has pressed Watch there yet"
+            text: (v.out === "opening" ? "Starting to show " : "Showing ") + (v.video.words || v.what(v.video.what, true))
+                  + (v.peer.quiet === true && v.out !== "opening" ? " · trying to reach " + v.pcName
+                     : v.out === "waiting" ? " · nobody has pressed Watch there yet"
                      : (v.out === "on" && v.video.w > 0 ? " · " + v.video.w + " x " + v.video.h + ", " + v.video.fps + " a second" + (v.video.card === true ? " · by the graphics card" : "") : ""))
         }
         PillButton { id: stopBtn; onActiveFocusChanged: activeFocus ? v.stopHad = true : Qt.callLater(v.stopLeft); objectName: "video:" + v.pid + ":stop"; about: v.pcName; icon: "eye-off"; text: "Stop showing"; onClicked: { v.hand = activeFocus ? "kind" : ""; v.link.videoStop(v.pid) } }
+    }
+    Note {
+        objectName: "video:" + v.pid + ":hidden"
+        visible: v.out === "on" && v.video.hidden === true
+        x: v.inX; width: Math.min(600, v.roomW - x); tone: "warn"; icon: "warn"
+        text: "That window is minimized, so " + v.pcName + " sees nothing new. Open it again to go on."
     }
     Txt {
         objectName: "video:" + v.pid + ":less"

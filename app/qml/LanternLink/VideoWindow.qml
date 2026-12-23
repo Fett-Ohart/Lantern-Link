@@ -11,7 +11,7 @@ Window {
     property var link
     property string pid: ""
     readonly property var peer: link ? (link.revision, link.peer(pid) || ({})) : ({})
-    readonly property bool gone: peer.online !== true
+    readonly property bool gone: peer.online !== true || peer.quiet === true
     readonly property bool full: visibility === Window.FullScreen
     readonly property int pictureW: view.item ? view.item.pictureWidth : 0
     readonly property int pictureH: view.item ? view.item.pictureHeight : 0

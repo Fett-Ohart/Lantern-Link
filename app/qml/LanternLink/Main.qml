@@ -172,7 +172,7 @@ ApplicationWindow {
     }
 
     // ---- Video --------------------------------------------------------------
-    readonly property string showingText: showingBar.text
+    readonly property string showingText: showingBar.plain
     function stopShowing() { showingBar.stopAll() }
     // A window for each PC being watched, kept as long as it is.
     ListModel { id: watching }
@@ -206,7 +206,7 @@ ApplicationWindow {
             else if (v.watching !== true && at >= 0) watching.remove(at)
             var was = saidOf[p.id] || ({ offered: "", out: "" })
             // While a PC is out of touch its offer is unknown, not gone.
-            said[p.id] = { offered: p.online ? (v.offered || "") : was.offered, out: v.out || "" }
+            said[p.id] = { offered: p.online && p.quiet !== true ? (v.offered || "") : was.offered, out: v.out || "" }
             if (v.offered && v.offered !== was.offered && v.watching !== true) tellOnce(p.id + ":offer:" + v.offered, videoWords(p, v.offered, "wants to show you its", "wants to show you a"), "Open Lantern Link and press Watch to see it.")
             if (v.out === "on" && was.out !== "on") tellOnce(p.id + ":watch:" + v.what, (p.name || "The other PC") + " is watching " + (v.what === "window" ? "a window of yours" : "your " + (v.what || "screen")), "Press Stop showing in Lantern Link to end it.")
         }

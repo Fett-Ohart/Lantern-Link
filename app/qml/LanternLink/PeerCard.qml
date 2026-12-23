@@ -13,6 +13,8 @@ Card {
     readonly property var t: Theme.c
     readonly property bool sending: peer.mode === "send" || peer.mode === "both"
     readonly property bool receiving: peer.mode === "receive" || peer.mode === "both"
+    // It was there a moment ago and doesn't answer right now.
+    readonly property bool quiet: peer.quiet === true
     readonly property string pid: peer.id || ""
     // "A Lantern Audio mix" is only offered while Lantern Audio runs here (Linux).
     readonly property bool lanternOffered: link ? (link.lanternAudioRunning && !windows) : false
@@ -50,15 +52,16 @@ Card {
                     objectName: "peer:" + pc.pid + ":state"
                     height: 26; verticalAlignment: Text.AlignVCenter; font.pixelSize: 13
                     width: Math.max(0, Math.min(naturalWidth, headRow.width)); elide: Text.ElideRight
-                    color: pc.peer.online && !pc.peer.paused ? pc.t.ok : pc.t.dim
+                    color: pc.peer.online && !pc.peer.paused && !pc.quiet ? pc.t.ok : pc.t.dim
                     text: !pc.peer.online ? (pc.kindOff ? (pc.peer.away ? "Off · linking with a PC in another home is off"
                                                                       : "Off · linking with my PCs at home is off")
                                                         : "Not on right now · reconnects by itself")
                           : pc.peer.paused ? "Paused"
+                          : pc.quiet ? "Trying to reach it..."
                           : "● Connected"
                 }
                 Txt {
-                    visible: pc.peer.online === true && !pc.peer.paused
+                    visible: pc.peer.online === true && !pc.peer.paused && !pc.quiet
                     height: 26; verticalAlignment: Text.AlignVCenter; font.pixelSize: 13; color: pc.t.dim
                     width: Math.max(0, Math.min(naturalWidth, headRow.width)); elide: Text.ElideRight
                     objectName: "peer:" + pc.pid + ":lock"

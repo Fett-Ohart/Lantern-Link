@@ -851,6 +851,14 @@ fn a_lost_list_or_key_is_said() {
     wait_for("Link to start", 5, || a.with(|s| s.link.is_some()));
     assert!(snap_trouble(&a).contains("key was missing"));
     drop(a);
+    // Also after a restart, until there's nothing left to pair again.
+    let a = engine_in(&dir, heard);
+    wait_for("Link to start", 5, || a.with(|s| s.link.is_some()));
+    assert!(snap_trouble(&a).contains("key was missing"));
+    let id = a.snapshot()["peers"][0]["id"].clone();
+    a.call("forget", &[id]);
+    assert_eq!(snap_trouble(&a), "");
+    drop(a);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

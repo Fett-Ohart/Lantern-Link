@@ -49,12 +49,58 @@ struct Out {
     what: What,
     /// Its id from the list; empty when the desktop asked.
     thing: String,
+    /// What to call it in this PC's own window, and nowhere else.
+    words: String,
     quality: Quality,
     /// When the other PC was last there.
     seen: u64,
     /// When nobody watched it last, and whether it's read now.
     unwatched: u64,
     wanted: bool,
+}
+
+/// "screen 2 (right)", "the window "Budget"", "your camera": what is shown,
+/// so the person sees at once when it's the wrong one. `label` is its name in
+/// the list, "" when the desktop asked.
+fn words(what: What, label: &str) -> String {
+    let short = |s: &str| {
+        if s.chars().count() > 44 {
+            s.chars()
+                .take(42)
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+                + "..."
+        } else {
+            s.to_string()
+        }
+    };
+    match what {
+        What::Screen => match label.strip_prefix("Screen ") {
+            Some(n) => format!("screen {}", n.rsplit_once(", ").map_or(n, |(n, _)| n)),
+            None => "your screen".into(),
+        },
+        What::Window if label.is_empty() => "a window".into(),
+        What::Window => format!("the window \"{}\"", short(label)),
+        What::Camera if label.is_empty() => "your camera".into(),
+        What::Camera => format!("your camera \"{}\"", short(label)),
+    }
+}
+
+/// Number the ones with the same name, always the same way round.
+fn tell_apart(list: &mut [crate::video::Thing]) {
+    for i in 0..list.len() {
+        let same: Vec<_> = (0..list.len())
+            .filter(|j| list[*j].label == list[i].label)
+            .collect();
+        if same.len() > 1 {
+            let mut by_id = same;
+            by_id.sort_by(|a, b| list[*a].id.cmp(&list[*b].id));
+            for (n, j) in by_id.into_iter().enumerate() {
+                list[j].label += &format!(" ({})", n + 1);
+            }
+        }
+    }
 }
 
 /// What's watched from one PC.
@@ -335,13 +381,15 @@ impl State {
             return no_video(&pc.name);
         }
         // Only something from the list, or the desktop's own dialog.
-        let listed = self.video.things.as_ref().is_some_and(|t| {
+        let listed = self.video.things.as_ref().and_then(|t| {
             let (list, asks) = t.of(what);
-            (asks && thing.is_empty()) || list.iter().any(|x| x.id == thing)
+            let one = list.iter().find(|x| x.id == thing);
+            one.map(|x| x.label.clone())
+                .or((asks && thing.is_empty()).then(String::new))
         });
-        if !listed {
+        let Some(label) = listed else {
             return "That isn't there any more. Pick it again.".into();
-        }
+        };
         // A camera gives its pictures to one at a time.
         let same = |o: &Out| what == What::Camera && o.what == what && o.thing == thing;
         if let Some(other) = self
@@ -370,6 +418,7 @@ impl State {
                 sending,
                 what,
                 thing: thing.into(),
+                words: words(what, &label),
                 quality: pc.video,
                 seen,
                 unwatched: 0,
@@ -495,7 +544,8 @@ impl State {
 
     fn list_things(&mut self, now: u64) {
         let v = &mut self.video;
-        if let Ok(t) = v.answers.try_recv() {
+        if let Ok(mut t) = v.answers.try_recv() {
+            tell_apart(&mut t.windows);
             v.asked = false;
             v.things = Some(t);
         }
@@ -628,9 +678,13 @@ impl State {
         let id = pc.id();
         let l = self.link.as_ref();
         let online = self.online(pc) && !pc.paused;
+        let quiet = self.quiet(pc);
         let (mut out, mut what, mut size, mut card) = ("", "", (0, 0, 0, false), false);
+        let (mut words, mut hidden) = ("", false);
         if let Some(o) = self.video.out.get(&id) {
             what = o.what.key();
+            words = &o.words;
+            hidden = o.sending.hidden();
             out = match o.sending.state() {
                 SendState::On if l.is_some_and(|l| l.peer_shows_video(id)) => "on",
                 SendState::On => "waiting",
@@ -643,12 +697,14 @@ impl State {
         }
         let offered = l
             .and_then(|l| l.video_offered(id))
+            // Still what's watched while that PC is quiet for a moment.
+            .or_else(|| self.video.into.get(&id).filter(|_| quiet)?.what)
             .filter(|_| online)
             .map_or("", What::key);
         json!({
             "old": online && l.is_some_and(|l| l.peer_is_before_video(id)),
             "can": online && l.map_or(0, |l| l.peer_video_codecs(id)) & VP9 != 0,
-            "out": out, "what": what, "w": size.0, "h": size.1, "fps": size.2, "less": size.3, "card": card,
+            "out": out, "what": what, "words": words, "hidden": hidden, "w": size.0, "h": size.1, "fps": size.2, "less": size.3, "card": card,
             "note": self.video.notes.get(&id).cloned().unwrap_or_default(),
             "rows": pc.video.rows, "rate": pc.video.fps, "sharp": pc.video.sharp,
             "offered": offered, "watching": self.video.into.contains_key(&id),
@@ -772,4 +828,47 @@ pub fn picture(watched: &Watched, id: &str, n: u64) -> Option<Arc<Shot>> {
         .get(&id)
         .cloned()?;
     showing.picture(now_us()).filter(|p| p.n != n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::video::Thing;
+
+    #[test]
+    fn what_is_shown_has_its_name() {
+        let w = |what, l: &str| words(what, l);
+        assert_eq!(w(What::Screen, "Your screen, 1920 x 1080"), "your screen");
+        assert_eq!(
+            w(What::Screen, "Screen 2 (main, right), 1920 x 1080"),
+            "screen 2 (main, right)"
+        );
+        assert_eq!(w(What::Screen, "Screen 3, 1920 x 1080"), "screen 3");
+        assert_eq!(w(What::Screen, ""), "your screen");
+        assert_eq!(w(What::Window, ""), "a window");
+        assert_eq!(w(What::Window, "Budget"), "the window \"Budget\"");
+        let long = w(What::Window, &"é".repeat(80));
+        assert_eq!(long, format!("the window \"{}...\"", "é".repeat(42)));
+        assert_eq!(w(What::Camera, "HD Webcam"), "your camera \"HD Webcam\"");
+    }
+
+    #[test]
+    fn windows_with_the_same_name_are_numbered() {
+        let thing = |id: &str, label: &str| Thing {
+            id: id.into(),
+            label: label.into(),
+        };
+        let labels = |l: &[Thing]| l.iter().map(|t| t.label.clone()).collect::<Vec<_>>();
+        let mut a = [
+            thing("b", "New Tab"),
+            thing("c", "Notes"),
+            thing("a", "New Tab"),
+        ];
+        tell_apart(&mut a);
+        assert_eq!(labels(&a), ["New Tab (2)", "Notes", "New Tab (1)"]);
+        // In another order, each keeps its number.
+        let mut b = [thing("a", "New Tab"), thing("b", "New Tab")];
+        tell_apart(&mut b);
+        assert_eq!(labels(&b), ["New Tab (1)", "New Tab (2)"]);
+    }
 }
