@@ -50,6 +50,47 @@ pub fn grown(p: &Picture, out: &mut Picture) {
     grow(&p.v, p.w / 2, &mut out.v, w / 2);
 }
 
+/// The parts of a packed picture: what kind each is, and where it ends.
+fn parts(data: &[u8]) -> impl Iterator<Item = u8> + '_ {
+    let mut rest = data;
+    std::iter::from_fn(move || {
+        let (&head, mut r) = rest.split_first()?;
+        if head & 4 != 0 {
+            r = r.get(1..)?;
+        }
+        let mut len = r.len();
+        if head & 2 != 0 {
+            // Seven bits a byte, the lowest first.
+            len = 0;
+            for i in 0..8 {
+                let (&b, more) = r.split_first()?;
+                r = more;
+                len |= ((b & 127) as usize) << (7 * i);
+                if b & 128 == 0 {
+                    break;
+                }
+            }
+        }
+        rest = r.get(len..)?;
+        Some(head >> 3 & 15)
+    })
+}
+
+/// Whether a packed picture brings the sequence header, which tells a reader
+/// what kind of video follows.
+pub fn has_sequence(data: &[u8]) -> bool {
+    parts(data).any(|k| k == 1)
+}
+
+/// A sequence header an encoder keeps apart, without the four bytes some put
+/// before it (the way MP4 files keep it).
+pub fn plain_head(head: &[u8]) -> &[u8] {
+    match head {
+        [0x81, _, _, _, rest @ ..] => rest,
+        _ => head,
+    }
+}
+
 // ---- dav1d ----------------------------------------------------------------
 //
 // The parts of dav1d's public interface used here (dav1d 1.3 and later, whose
@@ -394,6 +435,18 @@ pub mod tests {
         }
         let mut u = Av1Unpacker::new(1).unwrap();
         assert_eq!(u.unpack(&clip[0], &mut out), Ok(true));
+    }
+
+    #[test]
+    fn the_sequence_header_is_found() {
+        for (t, d) in clip().iter().enumerate() {
+            assert_eq!(has_sequence(&d[4..]), t == 0 || t == 7, "{t}");
+        }
+        assert!(!has_sequence(&[]));
+        assert!(!has_sequence(&[0x0a]));
+        assert!(!has_sequence(&[0x0a, 0xff, 0xff]));
+        assert_eq!(plain_head(&[0x81, 0, 0, 0, 0x0a, 1, 2]), [0x0a, 1, 2]);
+        assert_eq!(plain_head(&[0x0a, 1, 2]), [0x0a, 1, 2]);
     }
 
     #[test]
