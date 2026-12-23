@@ -2564,3 +2564,120 @@ fn make_two_paired_folders() {
         }
     }
 }
+
+/// What was picked, or nothing: an unplugged microphone never becomes
+/// another one, a stopped Lantern Audio never becomes everything you hear,
+/// and the window says why nothing is sent.
+#[test]
+#[allow(clippy::needless_update)] // Windows' list has more in it.
+fn what_was_picked_is_sent_or_nothing_is() {
+    let one = |n: &str, l: &str| Device {
+        name: n.into(),
+        label: l.into(),
+    };
+    let there = Arc::new(Mutex::new(Devices {
+        mics: vec![one("a_mic", "A mic"), one("b_mic", "B mic")],
+        lantern: true,
+        handles_sound: true,
+        ..Devices::default()
+    }));
+    let held = Arc::new(AtomicBool::new(false));
+    struct Held(FakeIn, Arc<AtomicBool>);
+    impl SoundIn for Held {
+        fn take_block(&mut self) -> Option<Vec<i16>> {
+            let b = self.0.take_block();
+            b.filter(|_| !self.held())
+        }
+        fn held(&self) -> bool {
+            self.1.load(Ordering::Relaxed)
+        }
+    }
+    let a = {
+        let dir = folder("picked-a");
+        let heard = Arc::new(Heard::default());
+        let mut sound = pretend_sound(heard.clone());
+        let t = there.clone();
+        sound.list = Box::new(move || Some(t.lock().unwrap().clone()));
+        let (h, quiet) = (heard.clone(), held.clone());
+        sound.open_in = Box::new(move |k| {
+            h.opened_in.lock().unwrap().push(k.clone());
+            let (t, since) = (0, Instant::now());
+            Some(Box::new(Held(FakeIn { t, since }, quiet.clone())))
+        });
+        let key = dir.join("link-key");
+        let e = Engine::start(Options {
+            video: crate::video::pretend(),
+            bind: "127.0.0.1:0".into(),
+            find_at: vec![],
+            dir: Some(dir.clone()),
+            make_lock: Box::new(move || {
+                lantern_lock::key_file::load_or_make(&key)
+                    .map(|l| Box::new(l) as Box<dyn Lock>)
+                    .map_err(|e| e.to_string())
+            }),
+            sound,
+            router: RouterLook::Off,
+            router_port: 0,
+            plat: "linux",
+        });
+        e.call("rename", &[json!("Desk PC")]);
+        e.call("set", &[json!("firstRun"), json!(false)]);
+        Pc { e, heard, dir }
+    };
+    let b = pc("picked-b", "Stream PC");
+    a.e.set_find_at(vec![addr(&b)]);
+    b.e.set_find_at(vec![addr(&a)]);
+    pair(&a, &b);
+    let id = snap(&a)["peers"][0]["id"].as_str().unwrap().to_string();
+    let peer = || snap(&a)["peers"][0].clone();
+    let note = || peer()["sendNote"].as_str().unwrap().to_string();
+    let open = || a.e.with(|s| s.ins.keys().cloned().collect::<Vec<_>>());
+    let mic = |n: &str| vec![InKind::Mic(n.into())];
+    wait_for("the list", 5, || snap(&a)["mics"][1] == "B mic");
+
+    // The first one is picked for good, not whichever is first later.
+    a.e.call("setSource", &[json!(id), json!("mic")]);
+    wait_for("the first microphone", 10, || open() == mic("a_mic"));
+    assert_eq!((peer()["mic"].as_i64(), note().as_str()), (Some(0), ""));
+    there.lock().unwrap().mics.insert(0, one("0_mic", "0 mic"));
+    wait_for("the new list", 10, || snap(&a)["mics"][0] == "0 mic");
+    assert_eq!((peer()["mic"].as_i64(), open()), (Some(1), mic("a_mic")));
+    // A click on a list that has changed since picks nothing.
+    let pick = |i: usize, l: &str| a.e.call("setMic", &[json!(id), json!(i), json!(l)]);
+    assert_eq!(pick(1, "B mic"), json!(false));
+    assert_eq!(pick(2, "B mic"), json!(true));
+    wait_for("the other microphone", 10, || open() == mic("b_mic"));
+
+    // Unplugged: nothing is opened in its place.
+    a.heard.opened_in.lock().unwrap().clear();
+    there.lock().unwrap().mics.pop();
+    wait_for("the note", 10, || note().contains("isn't there right now"));
+    assert_eq!(peer()["mic"].as_i64(), Some(-1));
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(open().is_empty() && a.heard.opened_in.lock().unwrap().is_empty());
+    there.lock().unwrap().mics.push(one("b_mic", "B mic"));
+    wait_for("it to go on", 10, || {
+        open() == mic("b_mic") && note().is_empty()
+    });
+
+    // The system joins it to something else: said too, until it's right.
+    held.store(true, Ordering::Relaxed);
+    wait_for("that it's silent", 5, || {
+        note().contains("can't get that mic")
+    });
+    held.store(false, Ordering::Relaxed);
+    wait_for("it to be heard", 5, || note().is_empty());
+
+    // Lantern Audio stops: its mix isn't everything you hear.
+    a.e.call("setSource", &[json!(id), json!("lantern")]);
+    let mix = vec![InKind::Mix(lantern_mix_node("stream").into())];
+    wait_for("the mix", 10, || open() == mix);
+    a.heard.opened_in.lock().unwrap().clear();
+    there.lock().unwrap().lantern = false;
+    wait_for("the note", 10, || note().contains("isn't running"));
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(open().is_empty() && a.heard.opened_in.lock().unwrap().is_empty());
+    assert_eq!(peer()["source"], "lantern");
+    there.lock().unwrap().lantern = true;
+    wait_for("the mix again", 10, || open() == mix && note().is_empty());
+}

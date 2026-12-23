@@ -372,6 +372,20 @@ class PairingOnRealLink(unittest.TestCase):
         wait(300)
         self.assertEqual(pick.property("displayText"), "Headset microphone")
 
+    def test_an_unplugged_microphone_is_never_shown_as_another_one(self):
+        gone = "The microphone you picked isn't there right now, so no sound is sent."
+        CORE.state.update(peers=[dict(PEER, source="mic", mic=-1, sendNote=gone)], mics=["USB microphone", "Headset microphone"])
+        wait(300)
+        pick = find_item(self.win.contentItem(), "mic:" + PEER["id"])
+        self.assertEqual(pick.property("displayText"), "Pick a microphone")
+        self.assertIn(gone, visible_texts(self.win.contentItem()))
+        # A pick says which one the window showed there.
+        pick.activated.emit(1)
+        self.assertIn(("setMic", [PEER["id"], 1, "Headset microphone"]), [(c[0], list(c[1])) for c in CORE.calls])
+        CORE.state["mics"] = []
+        wait(300)
+        self.assertEqual(pick.property("displayText"), "No microphones found")
+
 
 class StartedAtLogin(unittest.TestCase):
     def test_a_window_opened_while_waiting_for_the_tray_stays_open(self):

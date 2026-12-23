@@ -328,7 +328,8 @@ pub fn parse_devices(text: &str) -> Devices {
             });
         }
     }
-    d.mics.sort_by_key(|a| a.label.to_lowercase());
+    d.mics
+        .sort_by_key(|a| (a.label.to_lowercase(), a.name.clone()));
     d
 }
 
@@ -537,7 +538,10 @@ mod live {
         number("test.other");
         let mut ear = Ear::new(InKind::Mic("test.picked".into()));
         let (n, most) = ear.hear(5_000);
-        println!("LIVE not there: {n} blocks, loudest {most}, opened {}", ear.opened);
+        println!(
+            "LIVE not there: {n} blocks, loudest {most}, opened {}",
+            ear.opened
+        );
         assert!(most < 50, "heard another mic: {most}");
         // It comes and goes, right while it's being opened.
         for i in 0..12 {
@@ -548,7 +552,10 @@ mod live {
             let (_, most) = ear.hear(300);
             drop(picked);
             let (_, after) = ear.hear(700);
-            println!("LIVE came after {} ms: heard {loud:?}, then {most}, gone {after}", i * 15);
+            println!(
+                "LIVE came after {} ms: heard {loud:?}, then {most}, gone {after}",
+                i * 15
+            );
             assert!(early.max(most).max(after) < LIMIT && loud.is_some_and(|l| l.1 < LIMIT));
         }
     }
@@ -562,7 +569,10 @@ mod live {
         let mut ear = Ear::new(InKind::Mic("test.picked".into()));
         assert!(ear.until_loud(5_000).is_some_and(|l| l.1 < LIMIT));
         // As sound settings and WirePlumber move one.
-        run("pw-metadata", &[&number("lantern_link.send"), "target.node", &other]);
+        run(
+            "pw-metadata",
+            &[&number("lantern_link.send"), "target.node", &other],
+        );
         let (_, moved) = ear.hear(2_500);
         // And joined to it beside the right one.
         ear.s = None;
@@ -577,8 +587,14 @@ mod live {
         // Left so, it ends and is opened again, on the right one alone.
         join("test.other", "lantern_link.send", true);
         let (_, long) = ear.hear(4_500);
-        println!("LIVE moved {moved}, both {both}, again {again}, long {long}, opened {}", ear.opened);
-        assert!(moved.max(both).max(again).max(long) < LIMIT, "heard the other");
+        println!(
+            "LIVE moved {moved}, both {both}, again {again}, long {long}, opened {}",
+            ear.opened
+        );
+        assert!(
+            moved.max(both).max(again).max(long) < LIMIT,
+            "heard the other"
+        );
         assert!(both < 50 && once && n > 100 && again > 1_000 && long > 1_000 && ear.opened > 1);
     }
 
@@ -592,7 +608,10 @@ mod live {
                 .collect()
         };
         let (outs, ins) = (of("-o", from), of("-i", to));
-        assert!(outs.len() == 2 && ins.len() == 2, "{from} {outs:?}, {to} {ins:?}");
+        assert!(
+            outs.len() == 2 && ins.len() == 2,
+            "{from} {outs:?}, {to} {ins:?}"
+        );
         for (o, i) in outs.iter().zip(&ins) {
             let mut args = vec![o.as_str(), i.as_str()];
             if !on {
@@ -655,7 +674,16 @@ mod live {
     }
 
     fn sink(name: &str) {
-        run("pw-cli", &["create-node", "adapter", &format!("{{ factory.name=support.null-audio-sink node.name={name} media.class=Audio/Sink priority.session=1000 object.linger=true audio.position=[FL FR] }}")]);
+        run(
+            "pw-cli",
+            &[
+                "create-node",
+                "adapter",
+                &format!(
+                    "{{ factory.name=support.null-audio-sink node.name={name} media.class=Audio/Sink priority.session=1000 object.linger=true audio.position=[FL FR] }}"
+                ),
+            ],
+        );
         number(name);
     }
 
@@ -666,10 +694,20 @@ mod live {
         sink("test.speakers");
         let mut ear = Ear::new(InKind::All);
         let (n, quiet) = ear.hear(1_500);
-        run("pw-metadata", &[&number("lantern_link.send"), "target.node", &number("test.mic")]);
+        run(
+            "pw-metadata",
+            &[
+                &number("lantern_link.send"),
+                "target.node",
+                &number("test.mic"),
+            ],
+        );
         let (_, moved) = ear.hear(2_500);
         println!("LIVE {n} blocks, loudest {quiet}; pointed at a mic: {moved}");
-        assert!(n > 100 && quiet < 50 && moved < 50, "heard the mic: {quiet} {moved}");
+        assert!(
+            n > 100 && quiet < 50 && moved < 50,
+            "heard the mic: {quiet} {moved}"
+        );
     }
 
     /// Sound that plays on the speakers doesn't go to the other PC because
@@ -694,10 +732,21 @@ mod live {
         let left = run("pw-cli", &["ls", "Node"]).contains(NO_SPEAKERS.0);
         drop(chosen);
         // Picked as the PC's output, it gets everything, as asked for.
-        run("pw-metadata", &["0", "default.configured.audio.sink", &format!("{{\"name\":\"{own}\"}}"), "Spa:String:JSON"]);
+        run(
+            "pw-metadata",
+            &[
+                "0",
+                "default.configured.audio.sink",
+                &format!("{{\"name\":\"{own}\"}}"),
+                "Spa:String:JSON",
+            ],
+        );
         let (_, all) = ear.hear(2_000);
         drop(music);
-        println!("LIVE speakers there {before}, unplugged {after}, one app pointed at it {picked}, speakers back {back}, picked for all {all}, still silent one {left}, opened {}\n{how}", ear.opened);
+        println!(
+            "LIVE speakers there {before}, unplugged {after}, one app pointed at it {picked}, speakers back {back}, picked for all {all}, still silent one {left}, opened {}\n{how}",
+            ear.opened
+        );
         assert!(before < 50 && after < 50, "heard what nobody pointed at it");
         assert!((1_000..LIMIT).contains(&picked) && (1_000..LIMIT).contains(&back));
         assert!(!left && all > LIMIT && ear.opened == 1);
@@ -718,7 +767,9 @@ mod live {
             (stray.join().unwrap(), picked)
         });
         let how = run("pw-metadata", &["0"]) + &run("pw-link", &["-l"]);
-        println!("LIVE an app with no choice made hears {stray}, one pointed at it {picked}\n{how}");
+        println!(
+            "LIVE an app with no choice made hears {stray}, one pointed at it {picked}\n{how}"
+        );
         assert!(stray < 50 && (1_000..LIMIT).contains(&picked));
     }
 }

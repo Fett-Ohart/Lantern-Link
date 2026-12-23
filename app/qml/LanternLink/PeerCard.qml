@@ -21,8 +21,10 @@ Card {
     // "Apps you choose" needs Lantern Link's own sound device, which Windows
     // doesn't have yet (it needs a signed driver), so Windows doesn't offer it.
     readonly property bool appsOffered: !windows
-    readonly property string source: (peer.source === "lantern" && !lanternOffered) || (peer.source === "apps" && !appsOffered)
-                                     ? "all" : (peer.source || "all")
+    // What was picked stays picked while it isn't there: nothing is sent
+    // then, and `sendNote` says why.
+    readonly property string source: peer.source || "all"
+    readonly property bool lanternShown: lanternOffered || (source === "lantern" && !windows)
     // A "Remove?" left open closes when the page is left.
     onVisibleChanged: if (!visible) confirm.visible = false
     signal removed()
@@ -125,24 +127,32 @@ Card {
                     options: [["all", "Everything you hear"]]
                              .concat(pc.appsOffered ? [["apps", "Apps you choose"]] : [])
                              .concat([["mic", "A microphone"]])
-                             .concat(pc.lanternOffered ? [["lantern", "A Lantern Audio mix"]] : [])
+                             .concat(pc.lanternShown ? [["lantern", "A Lantern Audio mix"]] : [])
                     value: pc.source
                     onPicked: (v) => pc.link.setSource(pc.pid, v)
                 }
-                Info { name: "source"; anchors.verticalCenter: parent.verticalCenter; text: "Everything you hear sends all the sound that plays on this PC." + (pc.appsOffered ? " Apps you choose sends only the apps you point at Lantern Link." : "") + " A microphone sends one input, like a mic or a capture card." + (pc.lanternOffered ? " A Lantern Audio mix sends one of Lantern Audio's mixes, like what your stream hears." : "") }
+                Info { name: "source"; anchors.verticalCenter: parent.verticalCenter; text: "Everything you hear sends all the sound that plays on this PC." + (pc.appsOffered ? " Apps you choose sends only the apps you point at Lantern Link." : "") + " A microphone sends one input, like a mic or a capture card." + (pc.lanternShown ? " A Lantern Audio mix sends one of Lantern Audio's mixes, like what your stream hears." : "") }
             }
             Note {
                 x: pc.labelW + 8; width: Math.min(600, parent.width - x)
                 exact: pc.source === "apps"   // holds a device name to find in other apps
                 text: pc.source === "apps" ? "Lantern Link adds a sound device called \"Lantern Link: to " + Theme.pcName(pc.peer.name) + "\". Pick it as an app's sound output, and only that app is sent."
                     : pc.source === "mic" ? "Sends one input, such as a microphone or a capture card."
-                    : pc.source === "lantern" ? "Shown because Lantern Audio is running on this PC. Pick one of its mixes to send."
+                    : pc.source === "lantern" ? (pc.lanternOffered ? "Shown because Lantern Audio is running on this PC. " : "") + "Pick one of its mixes to send."
                     : "Sends whatever plays on this PC's speakers or headphones."
+            }
+            // No sound is sent, and why.
+            Note {
+                visible: !!pc.peer.sendNote && !pc.peer.paused
+                objectName: "sendNote:" + pc.pid
+                x: pc.labelW + 8; width: Math.min(600, parent.width - x)
+                tone: "warn"; text: pc.peer.sendNote || ""
             }
             Pick {
                 visible: pc.source === "mic"; x: pc.labelW + 8
+                hint: count > 0 ? "Pick a microphone" : "No microphones found"
                 objectName: "mic:" + pc.pid; label: "Microphone"; Accessible.description: Theme.pcName(pc.peer.name)
-                model: pc.link ? pc.link.mics : []; chosen: pc.peer.mic || 0
+                model: pc.link ? pc.link.mics : []; chosen: pc.peer.mic === undefined ? 0 : pc.peer.mic
                 onActivated: (i) => pc.link.setMic(pc.pid, i)
             }
             Row {
@@ -174,7 +184,7 @@ Card {
                 Pick {
                     visible: pc.windows
                     objectName: "output:" + pc.pid; label: "Plays on"; Accessible.description: Theme.pcName(pc.peer.name)
-                    model: pc.link ? pc.link.outputs : []; chosen: pc.peer.output || 0
+                    model: pc.link ? pc.link.outputs : []; chosen: pc.peer.output === undefined ? 0 : pc.peer.output; hint: "Pick speakers"
                     onActivated: (i) => pc.link.setOutput(pc.pid, i)
                 }
             }

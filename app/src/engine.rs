@@ -69,6 +69,9 @@ const LIST_AGAIN_AFTER_FAIL_US: u64 = 30_000_000;
 const LIST_QUICK_TRIES: u32 = 5;
 /// Wait before opening a sound device again after it failed.
 const RETRY_US: u64 = 3_000_000;
+/// How long a sound stream counts as silent after it last was: longer than
+/// it takes to be opened again and be silent again.
+const SILENT_FOR_US: u64 = 8_000_000;
 /// The most 5 ms blocks read from one device per round (half a second).
 const MAX_BLOCKS_PER_TICK: usize = 100;
 
@@ -215,6 +218,8 @@ struct State {
     /// engine looks every millisecond (otherwise less often, to save power).
     sound_live: bool,
     retry: HashMap<String, u64>,
+    /// When a stream (named as in `retry`) last couldn't get its sound.
+    silent: HashMap<String, u64>,
     seq: HashMap<LinkId, u32>,
     meters: HashMap<LinkId, Meter>,
     devices: Devices,
@@ -1090,7 +1095,19 @@ impl State {
         self.retry.get(key).is_none_or(|t| now >= *t)
     }
 
+    /// A sound stream isn't getting (or giving) what it's for.
+    fn silent_now(&mut self, key: String) {
+        let now = self.now();
+        self.silent.insert(key, now);
+    }
+
+    fn is_silent(&self, key: &str) -> bool {
+        let at = self.silent.get(key);
+        at.is_some_and(|t| self.now().saturating_sub(*t) < SILENT_FOR_US)
+    }
+
     fn failed_to_open(&mut self, key: String) {
+        self.silent_now(key.clone());
         let at = self.now() + RETRY_US;
         self.retry.insert(key, at);
         self.last_problem = "a sound device couldn't be opened";
@@ -1106,23 +1123,55 @@ impl State {
                     format!("Lantern Link: to {}", pc.name),
                 ))
             }
-            "mic" => {
-                let name = if self.devices.mics.iter().any(|m| m.name == pc.mic) {
-                    pc.mic.clone()
-                } else {
-                    self.devices.mics.first()?.name.clone()
-                };
-                Some(InKind::Mic(name))
-            }
-            // Until the first device list comes in, it isn't known whether
-            // Lantern Audio is running, so send nothing rather than
-            // everything you hear.
-            "lantern" if !self.devices_known => None,
-            "lantern" if self.devices.lantern && self.plat != "windows" => {
-                Some(InKind::Mix(lantern_mix_node(&pc.mix).into()))
-            }
-            // Everything you hear (also when Lantern Audio stopped).
-            _ => Some(InKind::All),
+            // What was picked or nothing: never another microphone in its
+            // place, and never everything you hear for a mix.
+            "mic" => (self.devices.mics.iter().any(|m| m.name == pc.mic))
+                .then(|| InKind::Mic(pc.mic.clone())),
+            "lantern" => (self.devices.lantern && self.plat != "windows")
+                .then(|| InKind::Mix(lantern_mix_node(&pc.mix).into())),
+            "all" => Some(InKind::All),
+            _ => None,
+        }
+    }
+
+    /// Why this PC sends no sound to one it's set to send to, when that's
+    /// because of what is there on this PC. "" when all is well.
+    fn send_note(&self, pc: &SavedPc) -> &'static str {
+        if !pc.mode.sends() || !self.devices_known {
+            return "";
+        }
+        let windows = self.plat == "windows";
+        match self.in_kind(pc) {
+            None => match pc.source.as_str() {
+                "mic" if self.devices.mics.is_empty() && pc.mic.is_empty() => "",
+                "mic" if pc.mic.is_empty() => "Pick a microphone. Nothing is sent until you do.",
+                "mic" => {
+                    "The microphone you picked isn't there right now, so no sound is sent. Plug it in, or pick another one."
+                }
+                "lantern" if !windows => {
+                    "Lantern Audio isn't running, so no sound is sent. Start it, or pick something else to send."
+                }
+                "lantern" => "Pick what to send. Nothing is sent until you do.",
+                _ => "",
+            },
+            Some(k) if self.is_silent(&format!("in:{k:?}")) => match k {
+                InKind::All if windows => {
+                    "Windows isn't giving Lantern Link this PC's sound, so none is sent. It keeps trying."
+                }
+                InKind::All => {
+                    "This PC's sound settings point Lantern Link at something other than your speakers, so no sound is sent. Point \"Lantern Link (sending)\" back at your speakers there."
+                }
+                InKind::Mic(_) => {
+                    "Lantern Link can't get that microphone's sound, so none is sent. It keeps trying. If it stays like this, pick it again."
+                }
+                InKind::Mix(_) => {
+                    "Lantern Link can't get that mix from Lantern Audio, so no sound is sent. It keeps trying."
+                }
+                InKind::Apps(..) => {
+                    "This PC has no other speakers or headphones right now, so no sound is sent: every app would play into Lantern Link. Plug some in."
+                }
+            },
+            _ => "",
         }
     }
 
@@ -1280,6 +1329,13 @@ impl State {
         }
         // A stream that died (PipeWire restarted, a mic was unplugged) waits
         // like a failed open before it's opened again.
+        let held: Vec<String> = (self.ins.iter())
+            .filter(|(_, s)| s.held())
+            .map(|(k, _)| format!("in:{k:?}"))
+            .collect();
+        for k in held {
+            self.silent_now(k);
+        }
         let dead: Vec<String> = self
             .ins
             .iter()
@@ -1311,6 +1367,9 @@ impl State {
             .filter(|p| p.keep_out.is_some())
             .map(|p| p.id)
             .collect();
+        for o in self.outs.values_mut() {
+            o.turn();
+        }
         let dead: Vec<String> = self
             .outs
             .iter()
@@ -1352,6 +1411,9 @@ impl State {
                 };
                 if samples.len() != BLOCK_SAMPLES {
                     continue;
+                }
+                if !self.silent.is_empty() {
+                    self.silent.remove(&format!("in:{key:?}"));
                 }
                 let block = Block {
                     seq: 0,
@@ -1491,12 +1553,10 @@ impl State {
     fn snapshot(&self) -> Value {
         let now = self.now();
         let router = self.router_info();
+        // -1: the one picked isn't there.
         let mic_index = |name: &str| {
-            self.devices
-                .mics
-                .iter()
-                .position(|m| m.name == name)
-                .unwrap_or(0)
+            let at = self.devices.mics.iter().position(|m| m.name == name);
+            at.map_or(-1, |i| i as i64)
         };
         let peers: Vec<Value> = self
             .saved
@@ -1521,7 +1581,7 @@ impl State {
                 };
                 let locked = self.link.as_ref().and_then(|l| l.sound_locked(id)).unwrap_or(true);
                 json!({ "id": hex(&id.0), "name": p.name, "online": online, "quiet": self.quiet(p), "locked": locked, "paused": p.paused, "mode": p.mode.key(), "source": p.source,
-                        "mic": mic_index(&p.mic), "mix": p.mix, "output": 0, "delayMs": delay, "away": p.away,
+                        "mic": mic_index(&p.mic), "mix": p.mix, "output": 0, "sendNote": self.send_note(p), "delayMs": delay, "away": p.away,
                         "flowing": flowing, "theyPlay": they_play || self.quiet(p), "video": self.video_snapshot(p) })
             })
             .collect();
@@ -2067,6 +2127,7 @@ impl Engine {
             heard: HashMap::new(),
             sound_live: false,
             retry: HashMap::new(),
+            silent: HashMap::new(),
             seq: HashMap::new(),
             meters: HashMap::new(),
             devices: Devices::default(),
@@ -2173,8 +2234,15 @@ impl Engine {
                     if !SOURCES.contains(&src.as_str()) || (src == "lantern" && (!s.devices.lantern || windows)) || (src == "apps" && windows) {
                         return json!(false);
                     }
-                    change(s, &|p, _| {
+                    change(s, &|p, d| {
                         p.source = src.clone();
+                        // The one the window shows first, and that one only.
+                        if src == "mic"
+                            && p.mic.is_empty()
+                            && let Some(m) = d.mics.first()
+                        {
+                            p.mic = m.name.clone();
+                        }
                         true
                     })
                 }
@@ -2190,12 +2258,15 @@ impl Engine {
                 }
                 "setMic" => {
                     let Some(i) = arg_index(args, 1) else { return json!(false) };
+                    // The name the window showed there: the list may have
+                    // changed since, and then nothing is picked.
+                    let label = arg_str(args, 2);
                     change(s, &|p, d| match d.mics.get(i) {
-                        Some(m) => {
+                        Some(m) if label.is_empty() || label == m.label => {
                             p.mic = m.name.clone();
                             true
                         }
-                        None => false,
+                        _ => false,
                     })
                 }
                 // No outputs to pick on Linux: received sound has its own device.
