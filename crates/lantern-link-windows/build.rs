@@ -7,12 +7,12 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-/// The COM parts of video (cpp/video.cpp), with the MinGW compiler. No C++
-/// library is used, so none has to be shipped.
+/// The COM parts of video (cpp/), with the MinGW compiler. No C++ library is
+/// used, so none has to be shipped. pretend_encoder.cpp is only for tests:
+/// it's in the archive, but nothing in the app asks for it.
 fn video() {
-    println!("cargo:rerun-if-changed=cpp/video.cpp");
     let dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    let (obj, lib) = (dir.join("video.o"), dir.join("liblantern_win_video.a"));
+    let lib = dir.join("liblantern_win_video.a");
     let run = |c: &mut Command, what: &str| {
         let ok = c.status().map(|s| s.success()).unwrap_or(false);
         assert!(
@@ -20,36 +20,40 @@ fn video() {
             "{what} failed: is the MinGW C++ compiler (g++-mingw-w64-x86-64) installed?"
         );
     };
-    run(
-        Command::new("x86_64-w64-mingw32-g++")
-            .args([
-                "-std=c++17",
-                "-O2",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                "-fno-exceptions",
-                "-fno-rtti",
-                "-fno-threadsafe-statics",
-                "-fno-devirtualize",
-                "-c",
-                "cpp/video.cpp",
-                "-o",
-            ])
-            .arg(&obj),
-        "Building cpp/video.cpp",
-    );
     let _ = std::fs::remove_file(&lib);
-    run(
-        Command::new("x86_64-w64-mingw32-ar")
-            .arg("crs")
-            .arg(&lib)
-            .arg(&obj),
-        "Packing cpp/video.cpp",
-    );
+    for name in ["video", "av1", "pretend_encoder"] {
+        let (from, obj) = (format!("cpp/{name}.cpp"), dir.join(format!("{name}.o")));
+        println!("cargo:rerun-if-changed={from}");
+        run(
+            Command::new("x86_64-w64-mingw32-g++")
+                .args([
+                    "-std=c++17",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-fno-exceptions",
+                    "-fno-rtti",
+                    "-fno-threadsafe-statics",
+                    "-fno-devirtualize",
+                    "-c",
+                    &from,
+                    "-o",
+                ])
+                .arg(&obj),
+            &format!("Building {from}"),
+        );
+        run(
+            Command::new("x86_64-w64-mingw32-ar")
+                .arg("crs")
+                .arg(&lib)
+                .arg(&obj),
+            &format!("Packing {from}"),
+        );
+    }
     println!("cargo:rustc-link-search=native={}", dir.display());
     println!("cargo:rustc-link-lib=static=lantern_win_video");
-    for l in ["ole32", "uuid", "d2d1"] {
+    for l in ["ole32", "uuid", "d2d1", "strmiids", "dxguid"] {
         println!("cargo:rustc-link-lib={l}");
     }
 }

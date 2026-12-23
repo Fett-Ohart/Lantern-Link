@@ -685,6 +685,7 @@ pub fn system() -> VideoSystem {
         // Windows lets only signed parts installed for the whole PC add a
         // camera, so apps like OBS capture the video's own window instead.
         open_out: None,
+        card: Some(Box::new(crate::av1_win::WindowsCard)),
     }
 }
 
