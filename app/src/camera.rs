@@ -704,17 +704,28 @@ mod tests {
 
     #[test]
     fn jpeg_pictures_are_read_and_junk_isnt() {
-        // SAFETY: valid ranges.
-        let n = unsafe {
-            ll_jpeg_read(
-                [0xffu8, 0xd8, 0xff, 1, 2, 3].as_ptr(),
-                6,
-                std::ptr::null_mut(),
-                0,
-                &mut 0,
-                &mut 0,
-            )
-        };
+        // Without the app, Qt takes the first thread that uses it for its
+        // main one and trips over it at exit if it's gone by then. So this
+        // one stays. (The app starts Qt on its real main thread.)
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // SAFETY: valid ranges.
+            let n = unsafe {
+                ll_jpeg_read(
+                    [0xffu8, 0xd8, 0xff, 1, 2, 3].as_ptr(),
+                    6,
+                    std::ptr::null_mut(),
+                    0,
+                    &mut 0,
+                    &mut 0,
+                )
+            };
+            let _ = tx.send(n);
+            loop {
+                std::thread::park();
+            }
+        });
+        let n = rx.recv().unwrap();
         assert_eq!(n, 0);
     }
 
