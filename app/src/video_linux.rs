@@ -238,3 +238,80 @@ pub fn thing(id: String, label: &str, fallback: &str) -> Thing {
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    unsafe extern "C" {
+        fn lantern_link_app_new(name: *const c_char) -> *mut c_void;
+    }
+
+    fn first(eye: &mut dyn Eye, secs: u64) -> Option<Taken> {
+        let mut t = Taken::default();
+        let until = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < until {
+            match eye.look(&mut t, Duration::from_millis(50)) {
+                Look::New => return Some(t),
+                Look::Same => {}
+                Look::Gone => return None,
+            }
+        }
+        None
+    }
+
+    /// Needs PipeWire, WirePlumber and tests/helpers/fake_portal.cpp running
+    /// on this session's D-Bus (LANTERN_PORTAL says how it acts).
+    #[test]
+    #[ignore]
+    fn a_screen_shared_by_the_desktop() {
+        let how = std::env::var("LANTERN_PORTAL").unwrap_or_default();
+        // Qt's event loops need the app object, as in the app
+        // (QT_QPA_PLATFORM=offscreen).
+        // SAFETY: made once, before any other use of Qt here.
+        unsafe { lantern_link_app_new(c"test".as_ptr()) };
+        // SAFETY: no arguments.
+        assert_eq!(unsafe { ll_portal_kinds() }, 3);
+        let stop = AtomicBool::new(false);
+        let open = open_shared(What::Screen);
+        if how == "slow" {
+            // The person presses Stop here while the dialog is still open.
+            let t = Instant::now();
+            let got = std::thread::scope(|s| {
+                s.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(600));
+                    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                });
+                open(&stop)
+            });
+            assert!(matches!(got, Err(Trouble::Cancelled)));
+            assert!(t.elapsed() < Duration::from_secs(3));
+            return;
+        }
+        let got = open(&stop);
+        if how == "no" {
+            assert!(matches!(got, Err(Trouble::Cancelled)));
+            return;
+        }
+        let mut eye = got.ok().expect("shared");
+        let t = first(eye.as_mut(), 8).expect("a picture");
+        assert_eq!((t.w, t.h, t.stride), (640, 480, 2560));
+        assert_eq!(t.format, Some(Format::Bgrx));
+        assert_eq!((t.data[0], t.data[1], t.data[400 * 4 + 1]), (200, 40, 90));
+        let t0 = Instant::now();
+        let mut n = 0;
+        let mut t = Taken::default();
+        while t0.elapsed() < Duration::from_secs(1) {
+            n += (eye.look(&mut t, Duration::from_millis(50)) == Look::New) as i32;
+        }
+        assert!(n > 40, "moves smoothly: {n} pictures in a second");
+        if how == "end" {
+            // The person stops sharing from the desktop's own sign.
+            let until = Instant::now() + Duration::from_secs(4);
+            while eye.look(&mut t, Duration::from_millis(50)) != Look::Gone {
+                assert!(Instant::now() < until, "the end is noticed");
+            }
+        }
+    }
+}

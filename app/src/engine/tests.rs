@@ -2223,3 +2223,22 @@ fn a_watched_pc_that_drops_out_comes_back_by_itself() {
         picture(&w, &to_a, 0).is_some_and(|p| p.n > n + 5)
     });
 }
+
+/// Not a test: two paired settings folders, for trying two whole copies of
+/// the app against each other by hand (LANTERN_TWO=<an empty folder>).
+#[test]
+#[ignore]
+fn make_two_paired_folders() {
+    let to = PathBuf::from(std::env::var_os("LANTERN_TWO").expect("LANTERN_TWO"));
+    let (a, b) = two("folders");
+    pair(&a, &b);
+    let dirs = [(a.dir.clone(), "a"), (b.dir.clone(), "b")];
+    drop((a, b));
+    for (from, name) in dirs {
+        let to = to.join(name).join("lantern-link");
+        std::fs::create_dir_all(&to).unwrap();
+        for f in std::fs::read_dir(from).unwrap().flatten() {
+            std::fs::copy(f.path(), to.join(f.file_name())).unwrap();
+        }
+    }
+}

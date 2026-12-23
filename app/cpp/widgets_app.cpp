@@ -45,6 +45,9 @@ void* lantern_link_app_new(const char* name_utf8)
 {
     auto* app = new QApplication(g_argc, g_argv);
     app->setApplicationName(QString::fromUtf8(name_utf8));
+    // Main.qml quits when its window is closed for good. Closing a video
+    // window while that one waits in the tray must not.
+    app->setQuitOnLastWindowClosed(false);
     // The installed desktop entry and icon share this name (see
     // packaging/linux), so the taskbar and Alt-Tab match the window to its
     // entry in the app menu.

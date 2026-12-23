@@ -77,7 +77,7 @@ Column {
             objectName: "video:" + v.pid + ":camera"
             visible: v.video.camera === true
             x: v.inX; width: Math.min(600, v.roomW - x); exact: true
-            text: "For OBS, add a video capture source and pick \"Lantern Link: video from " + v.pcName + "\"."
+            text: "For OBS, add a PipeWire video capture source and pick \"Lantern Link: video from " + v.pcName + "\"."
         }
     }
 
@@ -135,6 +135,13 @@ Column {
                 : v.kind === "screen" ? "Everything on that screen can be seen there, private messages too, until you stop."
                 : "The picture from that camera can be seen there until you stop."
         }
+    }
+
+    Row {
+        visible: v.kind !== "" && v.out === "" && v.video.can === true
+        x: v.inX; spacing: 8
+        PillButton { objectName: "video:" + v.pid + ":start"; about: v.pcName; icon: "play"; text: "Start showing"; primary: true; enabled: v.asks || v.thing !== ""; onClicked: v.begin() }
+        PillButton { objectName: "video:" + v.pid + ":never"; about: v.pcName; text: "Never mind"; onClicked: v.setUp("") }
     }
 
     // While it's on
@@ -202,11 +209,5 @@ Column {
             }
             Info { name: "videorate"; anchors.verticalCenter: parent.verticalCenter; text: "How many pictures are sent each second. 60 moves more smoothly, 30 is easier on both PCs." }
         }
-    }
-    Row {
-        visible: v.kind !== "" && v.out === "" && v.video.can === true
-        x: v.inX; spacing: 8
-        PillButton { objectName: "video:" + v.pid + ":start"; about: v.pcName; icon: "play"; text: "Start showing"; primary: true; enabled: v.asks || v.thing !== ""; onClicked: v.begin() }
-        PillButton { objectName: "video:" + v.pid + ":never"; about: v.pcName; text: "Never mind"; onClicked: v.setUp("") }
     }
 }

@@ -30,7 +30,8 @@ Window {
 
     // The window takes the picture's shape once, at its first picture.
     property bool shaped: false
-    onPictureHChanged: {
+    onPictureHChanged: Qt.callLater(shape)
+    function shape() {
         if (shaped || pictureH <= 0 || pictureW <= 0 || visibility !== Window.Windowed) return
         shaped = true
         var s = Math.min(1, vw.screen.desktopAvailableWidth * 0.8 / pictureW, vw.screen.desktopAvailableHeight * 0.8 / pictureH)

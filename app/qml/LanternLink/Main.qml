@@ -164,8 +164,10 @@ ApplicationWindow {
     function maximizeButton() { if (visibility === Window.Maximized) window.showNormal(); else window.showMaximized() }
     onClosing: (close) => {
         if (!quitting && link.closeToTray && trayWorks) { close.accepted = false; hideToTray() }
-        // An open video window mustn't keep the app going unseen.
-        else if (watching.count > 0) quitApp()
+        // Said outright, because Qt isn't left to guess it from the last
+        // window closing (cpp/widgets_app.cpp): a video window may still be
+        // open, or be the one that closes while this one is in the tray.
+        else if (!quitting) quitApp()
     }
 
     // ---- Video --------------------------------------------------------------

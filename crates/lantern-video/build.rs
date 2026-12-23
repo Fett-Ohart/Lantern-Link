@@ -124,9 +124,7 @@ fn link(out: &Path) {
             .output()
             .expect("mingw's gcc");
         let at = String::from_utf8_lossy(&at.stdout).trim().to_string();
-        let dir = Path::new(&at)
-            .parent()
-            .expect("libwinpthread.a's folder");
+        let dir = Path::new(&at).parent().expect("libwinpthread.a's folder");
         println!("cargo::rustc-link-search=native={}", dir.display());
         println!("cargo::rustc-link-lib=static=winpthread");
     }
