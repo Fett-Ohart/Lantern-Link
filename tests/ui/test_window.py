@@ -242,6 +242,21 @@ class Window_(unittest.TestCase):
         self.assertEqual(self.v()["out"], "", "Resume doesn't start it again")
         self.assertFalse(w.find("choice:video:p2:screen").isVisible())
 
+    def test_it_says_which_window_and_when_it_cant_be_seen(self):
+        w = self.w
+        w.call(w.link, "_video", "p1", {"out": "waiting", "what": "window", "words": 'the window "Budget"'}); wait(40)
+        self.assertEqual(w.find("showing:text").property("text"), 'Showing the window "Budget" to \u2068Stream PC\u2069')
+        self.assertIn('the window "Budget"', w.find("video:p1:state").property("text"))
+        self.assertEqual(w.win.property("showingText"), "Showing a window to \u2068Stream PC\u2069", "no names in the title and tray")
+        self.assertFalse(w.find("video:p1:hidden").isVisible())
+        w.call(w.link, "_video", "p1", {"out": "on", "hidden": True}); wait(40)
+        self.assertTrue(w.find("video:p1:hidden").isVisible())
+        self.assertIn("minimized", w.find("video:p1:hidden").property("text"))
+        # It doesn't answer for a moment.
+        w.call(w.link, "_change", "p1", "quiet", True); wait(40)
+        self.assertIn("trying to reach \u2068Stream PC\u2069", w.find("video:p1:state").property("text"))
+        self.assertEqual(w.find("peer:p1:state").property("text"), "Trying to reach it...")
+
     def test_a_pc_that_cant_show_video_is_explained(self):
         w = self.w
         w.call(w.link, "_video", "p1", {"can": False}); wait(40)

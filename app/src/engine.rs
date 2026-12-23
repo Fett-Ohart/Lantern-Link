@@ -169,6 +169,7 @@ struct Meter {
 }
 
 const LIST_LOST: &str = "The list of your paired PCs was damaged, so a PC may be missing here. Pair it again to get it back.";
+const KEY_LOST_FILE: &str = "key-was-lost.json";
 const KEY_LOST: &str = "This PC's Link key was missing, so a new one was made. Your PCs don't know it yet: remove each one on both sides, then pair them again.";
 
 struct State {
@@ -372,6 +373,11 @@ impl State {
                 .is_some_and(|q| q < GONE_US)
     }
 
+    /// It's there as far as known, but hasn't answered for a few seconds.
+    fn quiet(&self, pc: &SavedPc) -> bool {
+        self.online(pc) && !self.link.as_ref().is_some_and(|l| l.in_touch(pc.id()))
+    }
+
     // ---- Link itself ----------------------------------------------------
 
     fn ensure_link(&mut self) {
@@ -399,6 +405,10 @@ impl State {
                 .is_some_and(|p| matches!(p.try_exists(), Ok(false)));
         let made = (self.make_lock)();
         if gone && made.is_ok() && self.key_path().is_some_and(|p| p.exists()) {
+            // Said until a PC is paired again, also after a restart.
+            if let Some(d) = &self.dir {
+                let _ = write_private(&d.join(KEY_LOST_FILE), &json!(true));
+            }
             self.lost = KEY_LOST;
             self.last_problem = "the Link key was missing";
         }
@@ -459,6 +469,14 @@ impl State {
         }
     }
 
+    /// Paired again: what was lost before is no news any more.
+    fn found_again(&mut self) {
+        self.lost = "";
+        if let Some(d) = &self.dir {
+            let _ = std::fs::remove_file(d.join(KEY_LOST_FILE));
+        }
+    }
+
     fn key_path(&self) -> Option<PathBuf> {
         self.dir.as_ref().map(|d| d.join("link-key"))
     }
@@ -488,7 +506,7 @@ impl State {
             self.save_pcs();
         }
         self.key_damaged = false;
-        self.lost = "";
+        self.found_again();
         self.trouble.clear();
         self.last_problem = "";
         self.link_retry = 0;
@@ -999,7 +1017,7 @@ impl State {
                         }
                     }
                     self.saved.push(SavedPc::new(key, &name, &address, away));
-                    self.lost = "";
+                    self.found_again();
                     self.save_pcs();
                 }
                 if renamed {
@@ -1118,7 +1136,7 @@ impl State {
             }
         } else if !self.trouble.is_empty() {
             self.trouble.clone()
-        } else if !self.lost.is_empty() {
+        } else if !self.lost.is_empty() && (self.lost != KEY_LOST || !self.saved.is_empty()) {
             self.lost.into()
         } else {
             self.login_trouble.clone()
@@ -1479,7 +1497,7 @@ impl State {
                     0
                 };
                 let locked = self.link.as_ref().and_then(|l| l.sound_locked(id)).unwrap_or(true);
-                json!({ "id": hex(&id.0), "name": p.name, "online": online, "locked": locked, "paused": p.paused, "mode": p.mode.key(), "source": p.source,
+                json!({ "id": hex(&id.0), "name": p.name, "online": online, "quiet": self.quiet(p), "locked": locked, "paused": p.paused, "mode": p.mode.key(), "source": p.source,
                         "mic": mic_index(&p.mic), "mix": p.mix, "output": 0, "delayMs": delay, "away": p.away,
                         "flowing": flowing, "theyPlay": they_play, "video": self.video_snapshot(p) })
             })
@@ -1966,6 +1984,10 @@ impl Engine {
             .unwrap_or_default();
         let (saved, damaged) = saved;
         let damaged = damaged && !blocked.pcs;
+        let key_lost = opts
+            .dir
+            .as_ref()
+            .is_some_and(|d| d.join(KEY_LOST_FILE).exists());
         // The device list has its own thread (see ask_for_devices). It ends
         // when the engine does, as its question channel closes.
         let mut opts = opts;
@@ -2002,7 +2024,11 @@ impl Engine {
             saved,
             link: None,
             trouble: String::new(),
-            lost: if damaged { LIST_LOST } else { "" },
+            lost: match (key_lost, damaged) {
+                (true, _) => KEY_LOST,
+                (_, true) => LIST_LOST,
+                _ => "",
+            },
             last_problem: if damaged {
                 "the list of paired PCs was damaged"
             } else {

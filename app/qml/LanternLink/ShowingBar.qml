@@ -10,15 +10,18 @@ Rectangle {
     property var link
     readonly property var t: Theme.c
     readonly property var showing: link ? (link.revision, link.peers.filter(function (p) { return p.video && p.video.out })) : []
-    readonly property string text: words(showing)
+    readonly property string text: words(showing, false)
+    // Without its name, for the window's title and the tray.
+    readonly property string plain: words(showing, true)
     visible: showing.length > 0
     height: visible ? 44 : 0
     color: Theme.tint(t.danger, 0.16)
-    function words(list) {
+    function words(list, plain) {
         if (list.length === 0) return ""
         if (list.length > 1) return "Showing video to " + list.length + " PCs"
         var p = list[0]
         var what = p.video.what === "camera" ? "your camera" : (p.video.what === "window" ? "a window" : "your screen")
+        if (!plain && p.video.words) what = p.video.words
         return (p.video.out === "opening" ? "Starting to show " : "Showing ") + what + " to " + Theme.pcName(p.name)
     }
     function stopAll() { for (var i = 0, list = showing; i < list.length; i++) link.videoStop(list[i].id) }

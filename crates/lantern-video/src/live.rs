@@ -60,6 +60,46 @@ pub trait Eye: Send {
     fn why(&self) -> Option<String> {
         None
     }
+
+    /// It's a window that is minimized, so it has no new pictures.
+    fn hidden(&self) -> bool {
+        false
+    }
+}
+
+/// What to call each screen in a list, from where it is (left, top, width,
+/// height) and whether it's the main one: "Screen 2 (right), 1920 x 1080".
+pub fn screen_names(all: &[([i32; 4], bool)]) -> Vec<String> {
+    let side = |a: &[i32; 4], b: &[i32; 4]| {
+        let past = |i: usize| a[i] >= b[i].saturating_add(b[i + 2]);
+        let before = |i: usize| b[i] >= a[i].saturating_add(a[i + 2]);
+        match () {
+            () if before(0) => "left",
+            () if past(0) => "right",
+            () if before(1) => "above",
+            () if past(1) => "below",
+            () => "",
+        }
+    };
+    let name = |(n, (at, main)): (usize, &([i32; 4], bool))| {
+        let (w, h) = (at[2], at[3]);
+        if all.len() == 1 {
+            return format!("Your screen, {w} x {h}");
+        }
+        let where_ = if all.len() == 2 {
+            side(at, &all[1 - n].0)
+        } else {
+            ""
+        };
+        let words = [if *main { "main" } else { "" }, where_];
+        let words: Vec<_> = words.into_iter().filter(|w| !w.is_empty()).collect();
+        if words.is_empty() {
+            format!("Screen {}, {w} x {h}", n + 1)
+        } else {
+            format!("Screen {} ({}), {w} x {h}", n + 1, words.join(", "))
+        }
+    };
+    all.iter().enumerate().map(name).collect()
 }
 
 /// Opens an [`Eye`]. Runs on the sending thread, so it may wait for the
@@ -97,6 +137,7 @@ struct SendShared {
     backlog_ms: AtomicU32,
     /// The other PC can't unpack this much.
     slow: AtomicBool,
+    hidden: AtomicBool,
     /// The formats the other PC can show.
     codecs: AtomicU8,
     /// The format going out now.
@@ -135,6 +176,7 @@ impl Sending {
             bps: AtomicU32::new(0),
             backlog_ms: AtomicU32::new(0),
             slow: AtomicBool::new(false),
+            hidden: AtomicBool::new(false),
             codecs: AtomicU8::new(VP9),
             codec: AtomicU8::new(VP9),
             wish: Mutex::new(wish),
@@ -166,6 +208,11 @@ impl Sending {
 
     pub fn state(&self) -> SendState {
         lock(&self.s.state).clone()
+    }
+
+    /// Someone watches a window that is minimized now.
+    pub fn hidden(&self) -> bool {
+        self.s.hidden.load(Relaxed)
     }
 
     /// Another quality, from the next picture on.
@@ -269,6 +316,7 @@ fn send_loop(s: &SendShared, mut eye: Box<dyn Eye>, card: Option<Arc<Helper>>) -
             if !eye.rest(Duration::from_millis(50)) {
                 return gone(eye.as_ref());
             }
+            s.hidden.store(false, Relaxed);
             (taken, have, fresh) = (Taken::default(), false, false);
             planner = Planner::new(wish, s.bps.load(Relaxed).max(1));
             continue;
@@ -292,6 +340,7 @@ fn send_loop(s: &SendShared, mut eye: Box<dyn Eye>, card: Option<Arc<Helper>>) -
             }
             Look::Same => {}
         }
+        s.hidden.store(eye.hidden(), Relaxed);
         let now = now_us();
         if now + 500 < next {
             // It answered early: don't spin.
@@ -820,6 +869,40 @@ mod tests {
 
     /// The whole way: taken, packed, sent over the network with sound beside
     /// it, unpacked and shown, looking right and moving.
+    #[test]
+    fn screens_are_told_apart_by_where_they_are() {
+        let at = |x, y| [x, y, 1920, 1080];
+        assert_eq!(
+            screen_names(&[(at(0, 0), true)]),
+            ["Your screen, 1920 x 1080"]
+        );
+        assert_eq!(
+            screen_names(&[(at(1920, 200), true), (at(0, 0), false)]),
+            [
+                "Screen 1 (main, right), 1920 x 1080",
+                "Screen 2 (left), 1920 x 1080"
+            ]
+        );
+        assert_eq!(
+            screen_names(&[(at(0, 0), false), (at(0, 1080), false)]),
+            [
+                "Screen 1 (above), 1920 x 1080",
+                "Screen 2 (below), 1920 x 1080"
+            ]
+        );
+        // The same picture on both, and three.
+        assert_eq!(
+            screen_names(&[(at(0, 0), false); 2])[1],
+            "Screen 2, 1920 x 1080"
+        );
+        let three = [
+            (at(0, 0), true),
+            (at(1920, 0), false),
+            (at(i32::MAX, 0), false),
+        ];
+        assert_eq!(screen_names(&three)[2], "Screen 3, 1920 x 1080");
+    }
+
     #[test]
     fn a_moving_picture_gets_from_one_pc_to_the_other() {
         let (mut a, mut b) = paired();

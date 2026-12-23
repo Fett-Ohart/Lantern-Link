@@ -999,6 +999,12 @@ impl UdpLink {
             .map_or(0, |p| p.video_codecs)
     }
 
+    /// A paired PC answers right now: false for one that went quiet a few
+    /// seconds ago, before it counts as gone.
+    pub fn in_touch(&self, peer: LinkId) -> bool {
+        self.peers.get(&peer).is_some_and(Peer::ready)
+    }
+
     /// This PC is there and can't do video: an older version. Not known
     /// right after it connects, or while it's quiet.
     pub fn peer_is_before_video(&self, peer: LinkId) -> bool {

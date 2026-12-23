@@ -16,7 +16,7 @@ use lantern_video::pixels::Format;
 use std::cell::Cell;
 use std::ffi::{CStr, CString, c_char, c_int, c_long, c_uint, c_ulong, c_void};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 type Display = c_void;
 type Window = c_ulong;
@@ -333,6 +333,12 @@ impl Server {
 
     /// Each monitor: its name, and where it is.
     fn monitors(&self) -> Vec<(String, [c_int; 4])> {
+        let all = self.monitors_and_main().into_iter();
+        all.map(|(name, at, _)| (name, at)).collect()
+    }
+
+    /// Their names, where they are, and which is the main one.
+    fn monitors_and_main(&self) -> Vec<(String, [c_int; 4], bool)> {
         let mut n = 0;
         let mut out = Vec::new();
         // SAFETY: our own connection; the list is freed after use.
@@ -349,6 +355,7 @@ impl Server {
                 out.push((
                     CStr::from_ptr(name).to_string_lossy().into_owned(),
                     [m.x, m.y, m.width, m.height],
+                    m.primary != 0,
                 ));
                 (self.a.XFree)(name as *mut c_void);
             }
@@ -422,18 +429,12 @@ pub fn list() -> (Vec<Thing>, Vec<Thing>) {
     let Some(s) = Server::open().filter(|s| !s.on_wayland()) else {
         return Default::default();
     };
-    let m = s.monitors();
+    let m = s.monitors_and_main();
+    let at: Vec<_> = m.iter().map(|(_, at, main)| (*at, *main)).collect();
     let screens = m
         .iter()
-        .enumerate()
-        .map(|(i, (name, [_, _, w, h]))| {
-            let label = if m.len() == 1 {
-                format!("Your screen ({w} x {h})")
-            } else {
-                format!("Screen {} ({w} x {h})", i + 1)
-            };
-            thing(format!("x11s:{name}"), &label, "Screen")
-        })
+        .zip(lantern_video::live::screen_names(&at))
+        .map(|((name, ..), label)| thing(format!("x11s:{name}"), &label, "Screen"))
         .collect();
     (screens, s.windows())
 }
@@ -552,6 +553,12 @@ struct Screen {
     refused: u32,
     /// It ended because the screens were changed around.
     changed: bool,
+    /// It's a window, and minimized.
+    hidden: bool,
+    /// The shadow a window draws around itself (left, right, top, bottom),
+    /// which isn't shown, and when it was last asked for.
+    shadow: [usize; 4],
+    asked: Option<Instant>,
 }
 
 // SAFETY: the connection is only used by the one thread that holds this.
@@ -617,6 +624,9 @@ impl Screen {
             last: Vec::new(),
             refused: 0,
             changed: false,
+            hidden: false,
+            shadow: [0; 4],
+            asked: None,
         };
         out.s.fine();
         // Once, so what can't be read at all is known now.
@@ -658,11 +668,27 @@ impl Screen {
                     return false;
                 };
                 // Minimized: keep showing the last picture.
-                if at.map_state != 2 {
+                self.hidden = at.map_state != 2;
+                if self.hidden {
                     self.room = None;
                     return true;
                 }
                 let size = (at.width.max(0) as usize, at.height.max(0) as usize);
+                if size != self.size || self.asked.is_none_or(|t| t.elapsed().as_secs() > 0) {
+                    self.asked = Some(Instant::now());
+                    let edge = self.s.property(*id, c"_GTK_FRAME_EXTENTS").0;
+                    self.shadow = match edge[..] {
+                        [l, r, t, b]
+                            if l.max(r) < 500
+                                && t.max(b) < 500
+                                && (l + r) as usize + 16 < size.0
+                                && (t + b) as usize + 16 < size.1 =>
+                        {
+                            [l, r, t, b].map(|n| n as usize)
+                        }
+                        _ => [0; 4],
+                    };
+                }
                 if self.room.is_none() || size != self.size {
                     self.room = None;
                     self.size = size;
@@ -704,7 +730,7 @@ impl Screen {
                         &mut child,
                     )
                 };
-                (x, y)
+                (x + self.shadow[0] as c_int, y + self.shadow[2] as c_int)
             }
         }
     }
@@ -828,8 +854,10 @@ impl Eye for Screen {
         self.last.clear();
         self.last.extend_from_slice(&now);
         now.clear();
-        for r in src.chunks_exact(stride) {
-            now.extend_from_slice(&r[..w * 4]);
+        let [l, r, t, b] = self.shadow;
+        let (all, w, h) = (h, w - l - r, h - t - b);
+        for row in src.chunks_exact(stride).take(all - b).skip(t) {
+            now.extend_from_slice(&row[l * 4..][..w * 4]);
         }
         self.pointer(&mut now, w, h);
         let same = now == self.last && (out.w, out.h) == (w, h);
@@ -846,6 +874,10 @@ impl Eye for Screen {
             at_us: 0,
         };
         if same { Look::Same } else { Look::New }
+    }
+
+    fn hidden(&self) -> bool {
+        self.hidden
     }
 
     fn why(&self) -> Option<String> {
@@ -874,7 +906,6 @@ pub fn open(id: &str) -> OpenEye {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     #[test]
     fn the_pointer_is_laid_over_the_picture_and_never_outside() {
@@ -967,6 +998,30 @@ mod tests {
         }
         assert!(new > 100, "{new}");
         assert_eq!(sizes, [(400, 300), (500, 360)]);
+    }
+
+    /// Needs `tests/helpers/xshadow.c` running on that screen: a green window
+    /// with a black shadow, which is minimized after a while.
+    #[test]
+    #[ignore]
+    fn a_windows_shadow_isnt_shown_and_minimized_is_noticed() {
+        let mut t = Taken::default();
+        let no = std::sync::atomic::AtomicBool::new(false);
+        let one = list().1.into_iter().find(|w| w.label == "Shadow").unwrap();
+        let mut eye = open(&one.id)(&no).unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        let mut got = 0;
+        while !eye.hidden() {
+            assert!(Instant::now() < end);
+            if eye.look(&mut t, Duration::from_millis(5)) == Look::New {
+                got += 1;
+                assert_eq!((t.w, t.h), (300, 200));
+                assert_eq!(t.data[..3], [0, 255, 0], "no black corner");
+                assert_eq!(t.data[t.data.len() - 4..][..3], [0, 255, 0]);
+            }
+        }
+        assert!(got > 0);
+        assert_eq!(eye.look(&mut t, Duration::ZERO), Look::Same);
     }
 
     /// Needs `tests/helpers/xmon.c` running on that screen: LEFT gets
