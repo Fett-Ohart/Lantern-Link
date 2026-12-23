@@ -10,10 +10,10 @@
 //! - The other PC sees nothing until someone there presses Watch.
 
 use super::*;
-use crate::video::{CameraOut, Quality, Things, VideoSystem, what_from_key};
+use crate::video::{CameraOut, Open, OpenOut, Quality, Things, VideoSystem, what_from_key};
 use lantern_link::video::{AV1, VP9, What};
 use lantern_video::card::{Card, Helper};
-use lantern_video::live::{OpenEye, SendState, Sending, Shot, Showing, Trouble, top_speed};
+use lantern_video::live::{SendState, Sending, Shot, Showing, Trouble, top_speed};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -95,10 +95,8 @@ pub(super) struct Video {
     pub(super) card: Option<Arc<Helper>>,
     /// Why it was switched off, until the person sets the switch.
     pub(super) card_note: String,
-    open: Box<dyn Fn(What, &str) -> OpenEye + Send>,
-    #[allow(clippy::type_complexity)]
-    open_out:
-        Option<Box<dyn FnMut(&str, &str, (usize, usize)) -> Option<Box<dyn CameraOut>> + Send>>,
+    open: Open,
+    open_out: Option<OpenOut>,
     ask: std::sync::mpsc::Sender<()>,
     answers: Receiver<Things>,
     asked: bool,
@@ -522,14 +520,7 @@ impl State {
 
 /// Keep "Lantern Link: video from ..." showing what comes in, for apps like
 /// OBS. The device has the size of the first picture and keeps it.
-#[allow(clippy::type_complexity)]
-fn feed_camera(
-    i: &mut In,
-    id: LinkId,
-    name: &str,
-    open: &mut Box<dyn FnMut(&str, &str, (usize, usize)) -> Option<Box<dyn CameraOut>> + Send>,
-    now: u64,
-) {
+fn feed_camera(i: &mut In, id: LinkId, name: &str, open: &mut OpenOut, now: u64) {
     if i.camera.as_ref().is_some_and(|c| !c.alive()) {
         i.camera = None;
         i.camera_retry = now + RETRY_US;

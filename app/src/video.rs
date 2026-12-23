@@ -55,9 +55,9 @@ pub trait CameraOut: Send {
 }
 
 type List = Box<dyn FnMut() -> Things + Send>;
-type Open = Box<dyn Fn(What, &str) -> OpenEye + Send>;
+pub type Open = Box<dyn Fn(What, &str) -> OpenEye + Send>;
 /// Device name, the name shown, and the size of its pictures.
-type OpenOut = Box<dyn FnMut(&str, &str, (usize, usize)) -> Option<Box<dyn CameraOut>> + Send>;
+pub type OpenOut = Box<dyn FnMut(&str, &str, (usize, usize)) -> Option<Box<dyn CameraOut>> + Send>;
 
 pub struct VideoSystem {
     /// Lists what can be shown. May take a moment: it runs on its own thread.
