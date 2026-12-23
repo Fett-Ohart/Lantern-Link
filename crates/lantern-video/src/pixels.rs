@@ -169,6 +169,22 @@ wide! {
 }
 
 wide! {
+    /// Cameras give colors by the older rules (BT.601); bring them to
+    /// BT.709: two pixels of brightness and the color they share.
+    fn row_709(y: &mut [u8], y2: &mut [u8], u: &mut [u8], v: &mut [u8]) {
+        for (((a, b), u), v) in y.chunks_exact_mut(2).zip(y2.chunks_exact_mut(2)).zip(u).zip(v) {
+            let (cb, cr) = (*u as i32 - 128, *v as i32 - 128);
+            let less = (-30 * cb - 53 * cr + 128) >> 8;
+            for p in a.iter_mut().chain(b) {
+                *p = (*p as i32 + less).clamp(0, 255) as u8;
+            }
+            *u = (128 + ((261 * cb + 29 * cr + 128) >> 8)).clamp(0, 255) as u8;
+            *v = (128 + ((19 * cb + 262 * cr + 128) >> 8)).clamp(0, 255) as u8;
+        }
+    }
+}
+
+wide! {
     /// Mix two rows of bytes: `f` of 256 parts of `b`, the rest `a`.
     fn mix_rows(a: &[u8], b: &[u8], f: u16, out: &mut [u8]) {
         for ((a, b), o) in a.iter().zip(b).zip(out) {
@@ -303,6 +319,14 @@ impl Turner {
                 Some((d, _)) => dst.copy_from_slice(&d[..to.0 * to.1]),
                 None => dst.copy_from_slice(&src[..to.0 * to.1]),
             }
+        }
+        let colors = out
+            .u
+            .chunks_exact_mut(tw / 2)
+            .zip(out.v.chunks_exact_mut(tw / 2));
+        for (rows, (u, v)) in out.y.chunks_exact_mut(2 * tw).zip(colors) {
+            let (a, b) = rows.split_at_mut(tw);
+            row_709(a, b, u, v);
         }
     }
 }
@@ -581,7 +605,8 @@ mod tests {
             &mut b
         ));
         assert_eq!(a, b);
-        assert_eq!((a.y[0], a.y[10], a.u[5], a.v[5]), (16, 46, 100, 200));
+        // Brought from the cameras' color rules to HD's.
+        assert_eq!((a.y[0], a.y[10], a.u[5], a.v[5]), (4, 34, 108, 200));
         assert!(t.turn(
             Source {
                 format: Format::Nv12,
@@ -593,7 +618,7 @@ mod tests {
             (32, 16),
             &mut b
         ));
-        assert!(b.u.iter().all(|u| *u == 100) && b.v.iter().all(|v| *v == 200));
+        assert!(b.u.iter().all(|u| *u == 108) && b.v.iter().all(|v| *v == 200));
     }
 
     #[test]
@@ -663,5 +688,33 @@ mod tests {
         assert_eq!(fit(2560, 1080, (1920, 1080)), (1920, 810));
         assert_eq!(fit(1081, 1921, (1920, 1080)), (608, 1080));
         assert_eq!(fit(1, 1, (1920, 1080)), (16, 16));
+    }
+
+    /// A camera's plain red and green come out red and green: cameras use
+    /// the older color rules.
+    #[test]
+    fn camera_colors_are_right() {
+        // Red and green the BT.601 way.
+        for ((y, cb, cr), want) in [((81, 90, 240), [255, 0, 0]), ((145, 54, 34), [0, 255, 0])] {
+            let yuyv: Vec<u8> = [y, cb, y, cr].repeat(32 * 16);
+            let mut nv12 = vec![y; 64 * 16];
+            nv12.extend([cb, cr].repeat(64 * 16 / 4));
+            for (format, stride, data) in [(Format::Yuyv, 128, &yuyv), (Format::Nv12, 64, &nv12)] {
+                let mut p = Picture::default();
+                let src = Source {
+                    format,
+                    w: 64,
+                    h: 16,
+                    stride,
+                    data,
+                };
+                assert!(Turner::default().turn(src, (64, 16), &mut p));
+                let mut out = Vec::new();
+                to_screen(&p, &mut out);
+                for (got, want) in [out[2], out[1], out[0]].into_iter().zip(want) {
+                    assert!((got as i32 - want).abs() <= 6, "{format:?} {got} {want}");
+                }
+            }
+        }
     }
 }

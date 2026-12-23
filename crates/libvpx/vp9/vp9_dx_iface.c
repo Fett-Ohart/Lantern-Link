@@ -363,6 +363,12 @@ static vpx_codec_err_t decoder_decode(vpx_codec_alg_priv_t *ctx,
                                    ctx->decrypt_cb, ctx->decrypt_state);
   if (res != VPX_CODEC_OK) return res;
 
+  // Lantern Link: one packet is one picture (see UPSTREAM.md).
+  if (frame_count > 1) {
+    set_error_detail(ctx, "More than one frame in a packet");
+    return VPX_CODEC_CORRUPT_FRAME;
+  }
+
   if (ctx->svc_decoding && ctx->svc_spatial_layer < frame_count - 1)
     frame_count = ctx->svc_spatial_layer + 1;
 
@@ -397,6 +403,11 @@ static vpx_codec_err_t decoder_decode(vpx_codec_alg_priv_t *ctx,
             read_marker(ctx->decrypt_cb, ctx->decrypt_state, data_start);
         if (marker) break;
         ++data_start;
+      }
+      // Lantern Link: one packet is one picture (see UPSTREAM.md).
+      if (data_start < data_end) {
+        set_error_detail(ctx, "More than one frame in a packet");
+        return VPX_CODEC_CORRUPT_FRAME;
       }
     }
   }

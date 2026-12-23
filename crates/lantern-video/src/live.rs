@@ -95,6 +95,8 @@ struct SendShared {
     key: AtomicBool,
     bps: AtomicU32,
     backlog_ms: AtomicU32,
+    /// The other PC can't unpack this much.
+    slow: AtomicBool,
     /// The formats the other PC can show.
     codecs: AtomicU8,
     /// The format going out now.
@@ -132,6 +134,7 @@ impl Sending {
             key: AtomicBool::new(true),
             bps: AtomicU32::new(0),
             backlog_ms: AtomicU32::new(0),
+            slow: AtomicBool::new(false),
             codecs: AtomicU8::new(VP9),
             codec: AtomicU8::new(VP9),
             wish: Mutex::new(wish),
@@ -189,6 +192,11 @@ impl Sending {
     pub fn set_room(&self, bps: u32, backlog_ms: u32) {
         self.s.bps.store(bps, Relaxed);
         self.s.backlog_ms.store(backlog_ms, Relaxed);
+    }
+
+    /// Whether the other PC falls behind unpacking.
+    pub fn set_slow(&self, slow: bool) {
+        self.s.slow.store(slow, Relaxed);
     }
 
     /// The formats the other PC can show, from the next picture on.
@@ -308,7 +316,13 @@ fn send_loop(s: &SendShared, mut eye: Box<dyn Eye>, card: Option<Arc<Helper>>) -
         if !fresh && extra > 0 {
             extra -= 1;
         }
-        let size = fit(taken.w, taken.h, plan.max);
+        // A screen on its side or a tall window gets as much, turned.
+        let max = if taken.h > taken.w {
+            (plan.max.1, plan.max.0)
+        } else {
+            plan.max
+        };
+        let size = fit(taken.w, taken.h, max);
         let bps = s.bps.load(Relaxed).max(100_000);
         let mut begun = now_us();
         let text = wish.sharp;
@@ -396,7 +410,9 @@ fn send_loop(s: &SendShared, mut eye: Box<dyn Eye>, card: Option<Arc<Helper>>) -
             data,
         });
         let took = now_us() - begun;
-        planner.look(now, bps, took);
+        if !(s.slow.load(Relaxed) && planner.watcher_slow(now)) {
+            planner.look(now, bps, took);
+        }
         *lock(&s.now) = (size.0, size.1, plan.fps, planner.reduced());
     }
     Trouble::Cancelled
@@ -434,6 +450,10 @@ struct ShowQueue {
     current: Option<Arc<Shot>>,
     /// Pictures shown before, their memory used again.
     spare: Vec<Arc<Shot>>,
+    /// Since when too many wait to be unpacked (0: they don't).
+    behind: u64,
+    /// What comes is no use before a key frame.
+    need_key: bool,
     stop: bool,
 }
 
@@ -471,6 +491,12 @@ struct ShowShared {
 /// two once they take this much memory together (an 8K picture is 133 MB).
 const MAX_AHEAD: usize = 12;
 const MAX_READY_BYTES: usize = 200 << 20;
+/// This many waiting to be unpacked for this long means that it falls
+/// behind; this late, it starts over.
+const BEHIND: usize = 8;
+const BEHIND_US: u64 = 400_000;
+const TOO_LATE_US: u64 = 400_000;
+const TOO_LATE: usize = 15;
 /// Memory kept to use again, for each picture: 4K and smaller.
 const MAX_SPARE_BYTES: usize = 40 << 20;
 
@@ -505,12 +531,22 @@ impl Showing {
 
     /// A packed picture that came, to be shown at `due` (`now_us`).
     pub fn push(&self, p: Packed, due: u64) {
+        let now = now_us();
         let mut q = lock(&self.s.q);
-        if q.waiting.len() > 60 {
+        let late = q
+            .waiting
+            .front()
+            .is_some_and(|(_, due)| *due + TOO_LATE_US < now);
+        if q.waiting.len() > 60 || (late && q.waiting.len() > TOO_LATE) {
             // Can't keep up at all: start over from a key frame.
             q.waiting.clear();
+            q.need_key = true;
             self.s.broken.store(true, Relaxed);
         }
+        if q.need_key && !p.key {
+            return;
+        }
+        q.need_key = false;
         q.waiting.push_back((p, due));
         drop(q);
         self.s.more.notify_one();
@@ -519,6 +555,13 @@ impl Showing {
     /// True (once) when a fresh start is needed.
     pub fn take_broken(&self) -> bool {
         self.s.broken.swap(false, Relaxed)
+    }
+
+    /// Whether this PC falls behind: pictures come faster than it unpacks
+    /// them, for a while already.
+    pub fn slow(&self) -> bool {
+        let q = lock(&self.s.q);
+        q.behind != 0 && now_us().saturating_sub(q.behind) > BEHIND_US
     }
 
     /// The picture to show at `now` (`now_us`); `None` before the first.
@@ -536,7 +579,10 @@ impl Showing {
 
 impl Drop for Showing {
     fn drop(&mut self) {
-        lock(&self.s.q).stop = true;
+        let mut q = lock(&self.s.q);
+        q.stop = true;
+        q.waiting.clear();
+        drop(q);
         self.s.more.notify_all();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
@@ -547,12 +593,19 @@ impl Drop for Showing {
 fn show_loop(s: &ShowShared) {
     let mut unpacker: Option<(u8, Box<dyn Unpacker>)> = None;
     let mut pic = Picture::default();
+    let mut last_shown = 0;
     loop {
-        let (packed, due, spare) = {
+        let (packed, due, spare, hurry) = {
             let mut q = lock(&s.q);
             loop {
                 if q.stop {
                     return;
+                }
+                // Full is a matter of showing them, not of unpacking.
+                if q.waiting.len() <= BEHIND || !q.room() {
+                    q.behind = 0;
+                } else if q.behind == 0 {
+                    q.behind = now_us();
                 }
                 if q.room()
                     && let Some((p, due)) = q.waiting.pop_front()
@@ -563,7 +616,7 @@ fn show_loop(s: &ShowShared) {
                         .iter()
                         .position(|a| Arc::strong_count(a) == 1)
                         .map(|i| q.spare.swap_remove(i));
-                    break (p, due, free);
+                    break (p, due, free, !q.waiting.is_empty());
                 }
                 // With nobody looking (the window is hidden), pictures go by
                 // all the same once they're late.
@@ -591,7 +644,12 @@ fn show_loop(s: &ShowShared) {
             .as_mut()
             .is_some_and(|(_, u)| match u.unpack(&packed.data, &mut pic) {
                 Ok(shown) => {
-                    if shown && pic.w <= MAX_W && pic.h <= MAX_H {
+                    // Too late to be seen, with newer ones waiting: only
+                    // some of those are worth the work.
+                    let now = now_us();
+                    let skip = hurry && due + 50_000 < now && now - last_shown < 100_000;
+                    if shown && !skip && pic.w <= MAX_W && pic.h <= MAX_H {
+                        last_shown = now;
                         let mut shot = spare
                             .and_then(|a| Arc::try_unwrap(a).ok())
                             .unwrap_or_default();
@@ -1037,5 +1095,61 @@ mod tests {
         assert_eq!(shown.picture(t + 1_150_000).unwrap().n, 2);
         // Late to look: the newest one due, not each in turn.
         assert_eq!(shown.picture(t + 1_350_000).unwrap().n, 4);
+    }
+
+    /// Packed pictures from a pretend screen of this size.
+    fn packed(w: usize, h: usize, wish: Wish, n: usize) -> Vec<Packed> {
+        let out = Sending::start(pretend(w, h), wish, None);
+        out.set_room(20_000_000, 0);
+        out.set_wanted(true);
+        let mut got = Vec::new();
+        let t = now_us();
+        while got.len() < n && now_us() - t < 20_000_000 {
+            got.extend(out.take());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(out.state(), SendState::On);
+        got
+    }
+
+    #[test]
+    fn a_screen_on_its_side_keeps_its_size() {
+        let wish = Wish {
+            max: (1280, 540),
+            ..HD
+        };
+        let p = packed(540, 960, wish, 1);
+        let (mut u, mut pic) = (Vp9Unpacker::new(1).unwrap(), Picture::default());
+        u.unpack(&p[0].data, &mut pic).unwrap();
+        assert_eq!((pic.w, pic.h), (540, 960));
+    }
+
+    /// A PC that unpacks slower than pictures come says so, and shows new
+    /// ones again soon instead of falling further behind.
+    #[test]
+    fn too_many_pictures_start_over_soon() {
+        let all = packed(320, 180, HD, 40);
+        let key = all[0].clone();
+        assert!(key.key);
+        let s = Showing::start();
+        // All late already, and far more at once than any PC unpacks.
+        let due = now_us() - 2_000_000;
+        s.push(key.clone(), due);
+        for _ in 0..30 {
+            for p in &all[1..] {
+                s.push(p.clone(), due);
+            }
+        }
+        assert!(s.take_broken());
+        // Nothing until a key frame comes.
+        s.push(all[1].clone(), due);
+        assert!(lock(&s.s.q).waiting.is_empty() || lock(&s.s.q).waiting[0].0.key);
+        let n = s.count();
+        s.push(key, now_us());
+        let t = now_us();
+        while s.count() == n && now_us() - t < 5_000_000 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(s.count() > n);
     }
 }

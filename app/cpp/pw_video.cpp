@@ -295,7 +295,9 @@ void *ll_vcap_new(int fd, std::uint32_t node) {
             SPA_FORMAT_VIDEO_format, SPA_POD_CHOICE_ENUM_Id(5, SPA_VIDEO_FORMAT_BGRx, SPA_VIDEO_FORMAT_BGRx, SPA_VIDEO_FORMAT_BGRA, SPA_VIDEO_FORMAT_RGBx, SPA_VIDEO_FORMAT_RGBA),
             SPA_FORMAT_VIDEO_size, SPA_POD_CHOICE_RANGE_Rectangle(&def, &least, &most),
             SPA_FORMAT_VIDEO_framerate, SPA_POD_CHOICE_RANGE_Fraction(&fdef, &fleast, &fmost)))};
-        const auto flags = static_cast<pw_stream_flags>(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS);
+        const auto flags = static_cast<pw_stream_flags>(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS
+            // Never moved to something else when what was picked goes away.
+            | PW_STREAM_FLAG_DONT_RECONNECT);
         ok = a.stream_connect(v->stream, PW_DIRECTION_INPUT, node, flags, params, 1) >= 0;
     }
     a.unlock(v->loop);

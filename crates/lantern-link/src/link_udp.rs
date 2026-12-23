@@ -80,6 +80,8 @@ const PING_WANTS_VIDEO: u8 = 4;
 const MAX_STEP: usize = 24;
 /// Sound and video this close (30 ms) count as in step.
 const STEP_SLACK_US: u64 = 30_000;
+/// Longest time packets are read before everything else gets its turn.
+const POLL_FOR: std::time::Duration = std::time::Duration::from_millis(3);
 /// How long unpacking and showing a frame takes, roughly.
 const SHOW_US: u64 = 12_000;
 /// Most video packets kept when the system's own queue is full.
@@ -585,6 +587,8 @@ struct Peer {
     video_in: VideoIn,
     /// When sound was last checked against the video.
     step_at: u64,
+    /// The video was slower than the sound at the last look too.
+    video_slower: bool,
     /// Recent (round trip, clock difference) measurements, in microseconds.
     pings: Vec<(u64, i64)>,
     last_ping: u64,
@@ -634,6 +638,7 @@ impl Peer {
             video_stream: random_bytes::<1>()[0],
             video_in: VideoIn::default(),
             step_at: 0,
+            video_slower: false,
             pings: Vec::new(),
             last_ping: 0,
             last_report: 0,
@@ -697,6 +702,7 @@ impl Peer {
             return;
         }
         self.step_at = now;
+        let slower = std::mem::take(&mut self.video_slower);
         if !self.video_in.live(now) {
             self.buffer.least = TARGET_DEPTH;
             return;
@@ -707,6 +713,12 @@ impl Peer {
         let video = self.video_in.lag_us() + SHOW_US;
         let sound = self.buffer.delay_now.max(0.0) as u64;
         if video > sound + STEP_SLACK_US {
+            // Twice in a row: one slow picture isn't worth a gap in the
+            // sound.
+            self.video_slower = true;
+            if !slower {
+                return;
+            }
             let more = ((video - sound) / BLOCK_US) as usize;
             let to = (self.buffer.target + more).min(MAX_STEP);
             if to > self.buffer.target {
@@ -1089,6 +1101,14 @@ impl UdpLink {
     pub fn video_broken(&mut self, peer: LinkId) {
         if let Some(p) = self.peers.get_mut(&peer) {
             p.video_in.start_over();
+        }
+    }
+
+    /// Whether this PC falls behind unpacking that PC's video, so it sends
+    /// less.
+    pub fn set_video_slow(&mut self, peer: LinkId, slow: bool) {
+        if let Some(p) = self.peers.get_mut(&peer) {
+            p.video_in.set_slow(slow);
         }
     }
 
@@ -2385,7 +2405,13 @@ impl LinkTransport for UdpLink {
 
     fn poll(&mut self) -> Vec<LinkEvent> {
         let mut buf = [0u8; 2048];
-        for _ in 0..10_000 {
+        // Whoever sends far too much must not keep this PC's sound waiting:
+        // the rest is read next time, a moment later.
+        let begun = std::time::Instant::now();
+        for n in 0..10_000 {
+            if n % 32 == 31 && begun.elapsed() > POLL_FOR {
+                break;
+            }
             match self.sock.recv_from(&mut buf) {
                 Ok((n, from)) => {
                     let data = buf[..n].to_vec();

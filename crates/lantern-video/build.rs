@@ -50,6 +50,9 @@ fn main() {
         "Building Lantern Link's video needs nasm. Install the nasm package, then build again."
     );
     let out = PathBuf::from(env("OUT_DIR")).join("vpx");
+    // From nothing each time: its make doesn't notice changed files when
+    // `libvpx.a` is there already. This only runs when something changed.
+    let _ = std::fs::remove_dir_all(&out);
     std::fs::create_dir_all(&out).expect("the output folder");
     let mut conf = Command::new(vpx.join("configure"));
     conf.current_dir(&out).env("CROSS", cross).args([

@@ -76,6 +76,12 @@ fn parts(data: &[u8]) -> impl Iterator<Item = u8> + '_ {
     })
 }
 
+/// Whether it holds one picture at most. A paired PC that means harm could
+/// put thousands in one packet, most never shown, to keep this one busy.
+fn one_picture(data: &[u8]) -> bool {
+    parts(data).filter(|k| matches!(k, 3 | 6)).nth(1).is_none()
+}
+
 /// Whether a packed picture brings the sequence header, which tells a reader
 /// what kind of video follows.
 pub fn has_sequence(data: &[u8]) -> bool {
@@ -313,7 +319,7 @@ impl Unpacker for Av1Unpacker {
         let w = u16::from_le_bytes([size[0], size[1]]) as usize;
         let h = u16::from_le_bytes([size[2], size[3]]) as usize;
         let sane = (16..=MAX_W).contains(&w) && (16..=MAX_H).contains(&h) && w % 2 + h % 2 == 0;
-        if !sane || data.is_empty() || data.len() > 16 << 20 {
+        if !sane || data.is_empty() || data.len() > 16 << 20 || !one_picture(data) {
             return Err(Damaged);
         }
         // SAFETY: `Data` is at least as big as dav1d's own; dav1d gives
@@ -336,8 +342,8 @@ impl Unpacker for Av1Unpacker {
             return Err(Damaged);
         }
         let mut shown = false;
-        // One packed picture gives one to show; more would be somebody
-        // else's idea of a picture, so only the last counts.
+        // More than one would be somebody else's idea of a picture: only the
+        // last counts.
         for _ in 0..8 {
             if !self.picture(out, w, h)? {
                 break;

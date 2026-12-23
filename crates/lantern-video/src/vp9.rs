@@ -301,6 +301,32 @@ mod tests {
         }
     }
 
+    /// Many small pictures in one packet could keep this PC busy for
+    /// minutes.
+    #[test]
+    fn a_packet_holds_one_picture() {
+        let mut e = Vp9Packer::new(640, 360, 30, 3_000_000, 2, false).unwrap();
+        let (a, _) = e.pack(&picture(640, 360, 0), 1, true).unwrap();
+        let (b, _) = e.pack(&picture(640, 360, 1), 1, false).unwrap();
+        let mut out = Picture::default();
+        let mut d = Vp9Unpacker::new(2).unwrap();
+        assert_eq!(d.unpack(&a, &mut out), Ok(true));
+        assert_eq!(d.unpack(&b, &mut out), Ok(true));
+        let mut joined = a.clone();
+        joined.extend_from_slice(&b);
+        let mut d = Vp9Unpacker::new(2).unwrap();
+        assert!(d.unpack(&joined, &mut out).is_err());
+        // The same with the list of sizes VP9 has for that.
+        let mark = 0b1100_0000 | 3 << 3 | 1;
+        joined.push(mark);
+        for n in [a.len(), b.len()] {
+            joined.extend((n as u32).to_le_bytes());
+        }
+        joined.push(mark);
+        let mut d = Vp9Unpacker::new(2).unwrap();
+        assert!(d.unpack(&joined, &mut out).is_err());
+    }
+
     #[test]
     fn it_keeps_to_the_speed_asked_for() {
         let mut e = Vp9Packer::new(1280, 720, 60, 6_000_000, 4, false).unwrap();

@@ -24,12 +24,18 @@ const START_HOME: u32 = 14_000_000;
 const START_AWAY: u32 = 3_000_000;
 /// The most sent to another home, whatever the picture.
 const MOST_AWAY: u32 = 25_000_000;
-/// A picture that was being watched stays this long after the other PC
-/// stopped showing it, in case it's just starting something else.
-const LINGER_US: u64 = 2_000_000;
+/// The last picture goes this long after the other PC stopped showing it.
+/// Shorter than starting something else takes, which needs Watch again.
+const LINGER_US: u64 = 200_000;
 /// Video goes on by itself only after a break shorter than this. After a
-/// longer one (a PC slept, or went elsewhere) someone presses again.
+/// longer one (a PC went elsewhere) someone presses again.
 const BREAK_US: u64 = 120_000_000;
+/// The same after this PC slept, however short: nobody may be looking at it
+/// any more. (A second or so is only the two clocks being read apart.)
+const SLEPT_US: i64 = 5_000_000;
+/// Least time a screen or camera rests once nobody watches it, so a watcher
+/// that comes and goes can't make its light flicker.
+const REST_US: u64 = 1_500_000;
 /// The list of what can be shown is kept fresh this long after the window
 /// last asked for it, and read again this often meanwhile.
 const LIST_FOR_US: u64 = 5_000_000;
@@ -44,6 +50,9 @@ struct Out {
     quality: Quality,
     /// When the other PC was last there.
     seen: u64,
+    /// When nobody watched it last, and whether it's read now.
+    unwatched: u64,
+    wanted: bool,
 }
 
 /// What's watched from one PC.
@@ -51,6 +60,8 @@ struct In {
     showing: Arc<Showing>,
     /// When the other PC last offered something.
     offered: u64,
+    /// What it was when Watch was pressed.
+    what: Option<What>,
     /// The device other apps can pick, where this system has such a thing.
     camera: Option<Feed>,
     /// When the other PC was last there.
@@ -338,6 +349,8 @@ impl State {
                 what,
                 quality: pc.video,
                 seen,
+                unwatched: 0,
+                wanted: false,
             },
         );
         String::new()
@@ -388,6 +401,7 @@ impl State {
                 In {
                     showing,
                     offered: now,
+                    what: offered,
                     camera,
                     seen: now,
                 },
@@ -425,10 +439,10 @@ impl State {
     pub(super) fn after_sleep(&mut self) {
         let slept = slept_us() as i64;
         let was = std::mem::replace(&mut self.video.slept, slept);
-        if slept.saturating_sub(was) < BREAK_US as i64 {
+        if slept.saturating_sub(was) < SLEPT_US {
             return;
         }
-        let why = "This PC slept for a while, so the video stopped.";
+        let why = "This PC slept, so the video stopped.";
         for id in self.video.out.keys().copied().collect::<Vec<_>>() {
             self.video_stop(id);
             self.video.notes.insert(id, why.into());
@@ -482,6 +496,8 @@ impl State {
                 o.sending.set_wish(pc.video.wish());
             }
             let Some(l) = self.link.as_mut() else {
+                // Link is down: nobody can watch, so nothing is read.
+                o.sending.set_wanted(false);
                 continue;
             };
             l.offer_video(id, (state == SendState::On).then_some(o.what));
@@ -497,6 +513,7 @@ impl State {
                     o.sending.want_key();
                 }
                 o.sending.set_room(v.bps(), v.backlog_ms());
+                o.sending.set_slow(v.watcher_slow());
             }
             let codecs = l.peer_video_codecs(id);
             o.sending.set_codecs(if self.settings.video_card {
@@ -505,7 +522,12 @@ impl State {
                 codecs & !AV1
             });
             // After the speed is known, so it starts right.
-            o.sending.set_wanted(shows);
+            if !shows && o.wanted {
+                o.unwatched = now;
+            }
+            let rested = o.unwatched == 0 || now.saturating_sub(o.unwatched) >= REST_US;
+            o.sending.set_wanted(shows && (rested || o.wanted));
+            o.wanted = shows && (rested || o.wanted);
             while let Some(mut p) = o.sending.take() {
                 p.captured_us = p.captured_us.saturating_add_signed(l.clock_skew_us);
                 let _ = l.send_video(id, p);
@@ -535,8 +557,14 @@ impl State {
             };
             // While the other PC is gone for a moment, the last picture
             // stays; it goes on by itself once it's back.
-            if !online || l.peer_video_codecs(id) == 0 || l.video_offered(id).is_some() {
+            let offered = l.video_offered(id);
+            if !online || l.peer_video_codecs(id) == 0 || offered.is_some() {
                 i.offered = now;
+            }
+            if offered.is_some() && offered != i.what {
+                // Something else than what Watch was pressed for.
+                self.video_watch(id, false);
+                continue;
             }
             if now.saturating_sub(i.offered) > LINGER_US {
                 self.video_watch(id, false);
@@ -547,6 +575,7 @@ impl State {
             while let Some((p, due)) = l.take_video(id) {
                 i.showing.push(p, due.saturating_add_signed(-skew));
             }
+            l.set_video_slow(id, i.showing.slow());
             if i.showing.take_broken() {
                 l.video_broken(id);
             }
