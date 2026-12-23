@@ -7,16 +7,21 @@ another, beside the sound. This is how it works and what it promises.
 
 - **Nothing is shown until two people choose it.** On the PC with the
   picture someone picks a thing and presses Start showing. On the other PC
-  someone presses Watch. Before both have happened no picture leaves the PC:
-  the other PC is only told "a screen", "a window" or "a camera".
+  someone presses Watch. Before both have happened nothing is even read: the
+  camera is off, the desktop's sharing is paused, and the other PC is only
+  told "a screen", "a window" or "a camera". (Start showing opens a camera
+  for a moment, to say at once when it can't be used.)
 - **It's always clear that it's on.** A red bar stays across the top of
   every page, with Stop showing in it. The tray icon gets a red dot, its
   text says what's shown and to whom, and its menu can stop it. The desktop
   shows a short message when the other PC starts watching while the window
   isn't in front.
 - **It never starts by itself.** Not after a restart, not after Resume, not
-  after linking is turned back on, and not because the other PC asks. A short
-  break in the network is the only thing it carries on after.
+  after linking is turned back on, and not because the other PC asks. A break
+  in the network of up to two minutes is the only thing it carries on after.
+  When a PC was away for longer, or slept, someone presses again.
+- **Never the wrong thing.** When a window or camera that was picked goes
+  away before Start showing, nothing takes its place by itself.
 - **Always locked.** Video is sealed like the sound (ChaCha20-Poly1305), and
   the switch that can unlock sound at home doesn't touch it. It goes straight
   from one PC to the other, never through a server.
@@ -39,6 +44,7 @@ another, beside the sound. This is how it works and what it promises.
    libvpx, off the engine's thread. It makes the picture smaller or slower by
    itself when the PC or the network can't keep up: "Games and video" keeps
    the movement, "Text and desktop" keeps the size.
+   A graphics card can pack AV1 in its place (see below).
 3. **Sending it.** `crates/lantern-link/src/video.rs` cuts it into pieces
    that fit one packet, spreads them out in time so the sound isn't held up,
    sends lost ones again when asked, and finds a speed the connection can
@@ -52,6 +58,25 @@ another, beside the sound. This is how it works and what it promises.
    "Lantern Link: video from ..." (PipeWire), for apps like OBS. It's only
    fed while an app uses it.
 
+## AV1 on graphics cards
+
+AV1 looks better than VP9 at the same speed, and newer graphics cards pack
+it by themselves, which leaves the processor free. It's used when all of
+these are true, and VP9 goes on in every other case:
+
+- the other PC says it can unpack AV1 (dav1d, `crates/lantern-video/src/av1.rs`);
+- this PC has such a card: on Windows through the encoder the card's driver
+  gives Windows (`cpp/av1.cpp`); Linux is still to come;
+- the card passed a check on this very PC (`crates/lantern-video/src/card.rs`):
+  it packs twelve made-up pictures at the size about to be used, Lantern Link
+  unpacks them again and compares, and looks how long it took;
+- the switch in Settings is on. If the app went down while a card was first
+  tried, the switch turns itself off and says why.
+
+A card packs sizes in steps of 64 x 16, so an AV1 picture starts with four
+bytes that hold the size to show; the rest is cut off after unpacking. A card
+that gives up three times isn't used again until the app restarts.
+
 ## Messages between paired PCs
 
 Both are only taken sealed, from a paired PC. Older copies of Lantern Link
@@ -62,7 +87,7 @@ drop them and never get any.
 | 16 | a piece of video | stream, frame and piece numbers, codec, whether it's a fresh start, when it was taken, up to 1120 bytes |
 | 17 | the receiver's report | what arrived, what's missing, the delay, whether it needs a fresh start |
 
-A ping also says which codecs this PC can unpack (VP9 is 1), whether it's
+A ping also says which codecs this PC can unpack (VP9 is 1, AV1 is 2), whether it's
 watching (flag 4), and which kind of thing it offers (0 nothing, 1 a screen,
 2 a window, 3 a camera).
 
