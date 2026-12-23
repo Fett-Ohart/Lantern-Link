@@ -1499,7 +1499,7 @@ impl State {
                 let locked = self.link.as_ref().and_then(|l| l.sound_locked(id)).unwrap_or(true);
                 json!({ "id": hex(&id.0), "name": p.name, "online": online, "quiet": self.quiet(p), "locked": locked, "paused": p.paused, "mode": p.mode.key(), "source": p.source,
                         "mic": mic_index(&p.mic), "mix": p.mix, "output": 0, "delayMs": delay, "away": p.away,
-                        "flowing": flowing, "theyPlay": they_play, "video": self.video_snapshot(p) })
+                        "flowing": flowing, "theyPlay": they_play || self.quiet(p), "video": self.video_snapshot(p) })
             })
             .collect();
         let found: Vec<Value> = self
