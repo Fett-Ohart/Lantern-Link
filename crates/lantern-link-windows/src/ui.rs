@@ -396,6 +396,7 @@ enum Act {
     Away(bool),
     Login(bool),
     CloseTray(bool),
+    VideoCard(bool),
     MinTray(bool),
     Rename,
     AddPc,
@@ -1274,10 +1275,15 @@ fn video_part(c: &mut Ctx, v: &View, p: &Value, name: &str, x: f32, y: f32, w: f
             "opening" => format!("Starting to show {what}"),
             "waiting" => format!("Showing {what} · nobody has pressed Watch there yet"),
             _ if n("w") > 0 => format!(
-                "Showing {what} · {} x {}, {} a second",
+                "Showing {what} · {} x {}, {} a second{}",
                 n("w"),
                 n("h"),
-                n("fps")
+                n("fps"),
+                if vid["card"] == true {
+                    " · by the graphics card"
+                } else {
+                    ""
+                }
             ),
             _ => format!("Showing {what}"),
         };
@@ -1763,6 +1769,9 @@ fn away_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
     y + 22.0 - y0
 }
 
+/// The same words as in SettingsPage.qml.
+const CARD_HELP: &str = "Newer graphics cards can make AV1 video, which looks better at the same speed and leaves the processor free for games. Lantern Link tests the card for a moment first and uses the processor when the test fails or the other PC can't show AV1. It's new and hasn't been tried on many cards, so turn it off if the video looks wrong.";
+
 fn settings_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
     let s = v.s;
     let mut y = y0 + page_head(c, "Settings", "", x, y0, w);
@@ -1798,6 +1807,38 @@ fn settings_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
         cy += c.note(note, "", Tone::Plain, x, cy, w, 13.0);
         cy - y
     }) + 18.0;
+    if b(s, "videoCardThere") {
+        y += c.card(x, y, w, &mut |c, x, y, w| {
+            let mut cy = y;
+            c.line(
+                "Video",
+                x,
+                cy,
+                w,
+                22.0,
+                15.0,
+                Weight::Bold,
+                TEXT,
+                Align::Left,
+            );
+            cy += 22.0 + 12.0;
+            let on = b(s, "videoCard");
+            c.toggle(
+                "Use the graphics card for video (Experimental)",
+                on,
+                x,
+                cy,
+                Act::VideoCard(!on),
+                Some(("videocard", CARD_HELP)),
+            );
+            cy += 24.0;
+            let note = sv(s, "videoCardNote");
+            if !note.is_empty() {
+                cy += 12.0 + c.note(note, "warn", Tone::Warn, x, cy + 12.0, w, 13.0);
+            }
+            cy - y
+        }) + 18.0;
+    }
     let copied = v.copied == Some("report");
     y += c.card(x, y, w, &mut |c, x, y, w| {
         let mut cy = y;
@@ -2241,6 +2282,10 @@ impl App {
                 self.call("set", json!(["startAtLogin", on]));
                 self.refresh();
                 self.sync_login();
+            }
+            Act::VideoCard(on) => {
+                self.call("set", json!(["videoCard", on]));
+                self.refresh();
             }
             Act::CloseTray(on) => {
                 self.call("set", json!(["closeToTray", on]));
