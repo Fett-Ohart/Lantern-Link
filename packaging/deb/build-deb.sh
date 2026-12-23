@@ -58,10 +58,12 @@ fi
 qml="qml6-module-qtqml, qml6-module-qtqml-models, qml6-module-qtquick, qml6-module-qtquick-controls, qml6-module-qtquick-templates, qml6-module-qtquick-window, qml6-module-qtqml-workerscript, qml6-module-qt-labs-platform, qt6-qpa-plugins"
 
 mkdir -p "$root/DEBIAN"
+# A test copy (0.2.0-test2) is older than what it tests, which a "~" says.
+debver=$(printf '%s' "$version" | tr - '~')
 size=$(du -sk "$root/usr" | cut -f1)
 cat > "$root/DEBIAN/control" <<CTRL
 Package: lantern-link
-Version: $version
+Version: $debver
 Architecture: $arch
 Maintainer: Joshua C <107557387+Fett-Ohart@users.noreply.github.com>
 Installed-Size: $size

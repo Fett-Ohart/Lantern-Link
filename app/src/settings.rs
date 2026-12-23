@@ -251,8 +251,9 @@ fn device_name(v: &Value) -> String {
         .collect()
 }
 
-/// Read the saved list.
-pub fn load_pcs(path: &Path) -> Vec<SavedPc> {
+/// Read the saved list, and whether something in it was damaged, so that a
+/// PC may be missing.
+pub fn load_pcs(path: &Path) -> (Vec<SavedPc>, bool) {
     // Damaged or unreadable: keep a copy before the next save writes over
     // it, so the pairings could still be got back by hand.
     let keep_aside = || {
@@ -260,27 +261,29 @@ pub fn load_pcs(path: &Path) -> Vec<SavedPc> {
     };
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Vec::new(), false),
         Err(_) => {
             keep_aside();
-            return Vec::new();
+            return (Vec::new(), true);
         }
     };
     let parsed = std::str::from_utf8(&bytes)
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(t).ok());
     let Some(Value::Array(items)) = parsed else {
+        // An empty file is damaged too, but holds nothing to keep.
         if !bytes.iter().all(u8::is_ascii_whitespace) {
             keep_aside();
         }
-        return Vec::new();
+        return (Vec::new(), true);
     };
-    let mut out: Vec<SavedPc> = Vec::new();
+    let (mut out, mut damaged) = (Vec::<SavedPc>::new(), false);
     for it in &items {
         if out.len() >= MAX_SAVED {
             break;
         }
         let Some(key) = it["key"].as_str().and_then(unhex::<KEY_LEN>) else {
+            damaged = true;
             continue;
         };
         let said_away = it["away"].as_bool();
@@ -358,7 +361,10 @@ pub fn load_pcs(path: &Path) -> Vec<SavedPc> {
             out.push(pc);
         }
     }
-    out
+    if damaged {
+        keep_aside();
+    }
+    (out, damaged)
 }
 
 pub fn pcs_json(pcs: &[SavedPc]) -> Value {
@@ -418,18 +424,43 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("pcs.json");
         std::fs::write(&path, "[{\"key\": half").unwrap();
-        assert!(load_pcs(&path).is_empty());
+        assert_eq!(load_pcs(&path), (Vec::new(), true));
         assert_eq!(
             std::fs::read_to_string(dir.join("pcs.json.damaged")).unwrap(),
             "[{\"key\": half"
         );
         // Not text at all (a bad disk, a crash mid-write) is kept too.
         std::fs::write(&path, b"[{\"name\": \"\xff\xfe\"}]").unwrap();
-        assert!(load_pcs(&path).is_empty());
+        assert_eq!(load_pcs(&path), (Vec::new(), true));
         assert_eq!(
             std::fs::read(dir.join("pcs.json.damaged")).unwrap(),
             b"[{\"name\": \"\xff\xfe\"}]"
         );
+        // One entry that can't be read: the others stay, and a copy is kept.
+        let good = SavedPc::new([7; KEY_LEN], "Desk", "192.168.1.5:47811", false);
+        let mut two = pcs_json(std::slice::from_ref(&good));
+        two.as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({ "key": "zz", "name": "Laptop" }));
+        let two = two.to_string();
+        std::fs::write(&path, &two).unwrap();
+        assert_eq!(load_pcs(&path), (vec![good.clone()], true));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("pcs.json.damaged")).unwrap(),
+            two
+        );
+        // Emptied: nothing to keep, so the last copy stays.
+        std::fs::write(&path, "").unwrap();
+        assert_eq!(load_pcs(&path), (Vec::new(), true));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("pcs.json.damaged")).unwrap(),
+            two
+        );
+        // An empty list and no list at all are fine.
+        std::fs::write(&path, "[]").unwrap();
+        assert_eq!(load_pcs(&path), (Vec::new(), false));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(load_pcs(&path), (Vec::new(), false));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -479,7 +510,7 @@ mod tests {
                 0o600
             );
         }
-        assert_eq!(load_pcs(&p), vec![a.clone(), b]);
+        assert_eq!(load_pcs(&p).0, vec![a.clone(), b]);
         // A bad key and junk are skipped; a home PC last heard over the
         // internet (saved by an older copy) is kept as a PC in another home.
         std::fs::write(
@@ -493,7 +524,7 @@ mod tests {
         .unwrap();
         let mut moved = SavedPc::new([1; KEY_LEN], "", "203.0.113.24:47800", true);
         moved.mode = Mode::Both;
-        assert_eq!(load_pcs(&p), vec![moved, a]);
+        assert_eq!(load_pcs(&p).0, vec![moved, a]);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -525,7 +556,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let loaded = load_pcs(&p);
+        let loaded = load_pcs(&p).0;
         // Saved by a copy that linked at home on 47800: moved to the home
         // port every copy uses now.
         assert_eq!(loaded[0].address, "192.168.0.42:47801");
@@ -556,18 +587,18 @@ mod tests {
             ),
         )
         .unwrap();
-        let kept = load_pcs(&p);
+        let kept = load_pcs(&p).0;
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].address, "desk-pc.local:47801");
         assert!(kept[0].away);
-        assert_eq!(load_pcs(&p), kept);
+        assert_eq!(load_pcs(&p).0, kept);
         // Bad entries don't use up room meant for good ones.
         let mut many: Vec<String> = (0..MAX_SAVED)
             .map(|_| r#"{"key":"zz"}"#.to_string())
             .collect();
         many.push(entry(1, ""));
         std::fs::write(&p, format!("[{}]", many.join(","))).unwrap();
-        assert_eq!(load_pcs(&p).len(), 1);
+        assert_eq!(load_pcs(&p).0.len(), 1);
         let _ = std::fs::remove_dir_all(&d);
     }
 }
