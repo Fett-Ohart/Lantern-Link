@@ -170,7 +170,7 @@ struct Meter {
 
 const LIST_LOST: &str = "The list of your paired PCs was damaged, so a PC may be missing here. Pair it again to get it back.";
 const KEY_LOST_FILE: &str = "key-was-lost.json";
-const KEY_LOST: &str = "This PC's Link key was missing, so a new one was made. Your PCs don't know it yet: remove each one on both sides, then pair them again.";
+const KEY_LOST: &str = "This PC's Link key was missing, so a new one was made, which your other PCs don't know yet. On each of them, remove this PC and add it again.";
 
 struct State {
     bind: String,
@@ -193,6 +193,9 @@ struct State {
     /// Said until a PC is paired: what was found lost when it started ("":
     /// nothing).
     lost: &'static str,
+    /// The PCs that only know a key this PC lost, until each is paired again
+    /// or removed. Kept over restarts (`KEY_LOST_FILE`).
+    old_key: Vec<String>,
     /// The kind of the last problem, for the report (no details).
     last_problem: &'static str,
     link_retry: u64,
@@ -405,11 +408,8 @@ impl State {
                 .is_some_and(|p| matches!(p.try_exists(), Ok(false)));
         let made = (self.make_lock)();
         if gone && made.is_ok() && self.key_path().is_some_and(|p| p.exists()) {
-            // Said until a PC is paired again, also after a restart.
-            if let Some(d) = &self.dir {
-                let _ = write_private(&d.join(KEY_LOST_FILE), &json!(true));
-            }
-            self.lost = KEY_LOST;
+            self.old_key = self.saved.iter().map(|p| hex(&p.id().0)).collect();
+            self.save_old_key();
             self.last_problem = "the Link key was missing";
         }
         self.key_damaged = made.is_err()
@@ -469,11 +469,23 @@ impl State {
         }
     }
 
-    /// Paired again: what was lost before is no news any more.
-    fn found_again(&mut self) {
+    fn save_old_key(&self) {
+        let Some(d) = &self.dir else { return };
+        let p = d.join(KEY_LOST_FILE);
+        let _ = if self.old_key.is_empty() {
+            std::fs::remove_file(p)
+        } else {
+            write_private(&p, &json!(self.old_key))
+        };
+    }
+
+    /// Paired (again): what was lost before is no news any more.
+    fn found_again(&mut self, id: LinkId) {
         self.lost = "";
-        if let Some(d) = &self.dir {
-            let _ = std::fs::remove_file(d.join(KEY_LOST_FILE));
+        let id = hex(&id.0);
+        if self.old_key.contains(&id) {
+            self.old_key.retain(|x| *x != id);
+            self.save_old_key();
         }
     }
 
@@ -506,7 +518,9 @@ impl State {
             self.save_pcs();
         }
         self.key_damaged = false;
-        self.found_again();
+        self.lost = "";
+        self.old_key.clear();
+        self.save_old_key();
         self.trouble.clear();
         self.last_problem = "";
         self.link_retry = 0;
@@ -1017,8 +1031,10 @@ impl State {
                         }
                     }
                     self.saved.push(SavedPc::new(key, &name, &address, away));
-                    self.found_again();
                     self.save_pcs();
+                }
+                if ours {
+                    self.found_again(id);
                 }
                 if renamed {
                     self.outs.remove(&id);
@@ -1141,7 +1157,13 @@ impl State {
             }
         } else if !self.trouble.is_empty() {
             self.trouble.clone()
-        } else if !self.lost.is_empty() && (self.lost != KEY_LOST || !self.saved.is_empty()) {
+        } else if self
+            .saved
+            .iter()
+            .any(|p| self.old_key.contains(&hex(&p.id().0)))
+        {
+            KEY_LOST.into()
+        } else if !self.lost.is_empty() {
             self.lost.into()
         } else {
             self.login_trouble.clone()
@@ -1429,6 +1451,7 @@ impl State {
 
     fn tick(&mut self) {
         self.after_sleep();
+        self.after_a_switch();
         self.note_heard();
         self.save_again();
         self.sync_names();
@@ -2079,10 +2102,12 @@ impl Engine {
             .unwrap_or_default();
         let (saved, damaged) = saved;
         let damaged = damaged && !blocked.pcs;
-        let key_lost = opts
+        let old_key = opts
             .dir
             .as_ref()
-            .is_some_and(|d| d.join(KEY_LOST_FILE).exists());
+            .and_then(|d| std::fs::read(d.join(KEY_LOST_FILE)).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
         // The device list has its own thread (see ask_for_devices). It ends
         // when the engine does, as its question channel closes.
         let mut opts = opts;
@@ -2119,11 +2144,8 @@ impl Engine {
             saved,
             link: None,
             trouble: String::new(),
-            lost: match (key_lost, damaged) {
-                (true, _) => KEY_LOST,
-                (_, true) => LIST_LOST,
-                _ => "",
-            },
+            lost: if damaged { LIST_LOST } else { "" },
+            old_key,
             last_problem: if damaged {
                 "the list of paired PCs was damaged"
             } else {

@@ -64,13 +64,15 @@ struct Out {
 /// the list, "" when the desktop asked.
 fn words(what: What, label: &str) -> String {
     let short = |s: &str| {
-        if s.chars().count() > 44 {
-            s.chars()
-                .take(42)
-                .collect::<String>()
-                .trim_end()
-                .to_string()
-                + "..."
+        // The number that tells it apart stays.
+        let is_number = |n: &str| n.strip_suffix(')').is_some_and(|n| n.parse::<u8>().is_ok());
+        let (name, n) = match s.rfind(" (") {
+            Some(i) if is_number(&s[i + 2..]) => s.split_at(i),
+            _ => (s, ""),
+        };
+        if name.chars().count() > 44 {
+            let start: String = name.chars().take(42).collect();
+            format!("{}...{n}", start.trim_end())
         } else {
             s.to_string()
         }
@@ -176,6 +178,11 @@ pub(super) struct Video {
     pub(super) watched: Watched,
     /// How long this PC had slept in all when the engine last looked.
     pub(super) slept: i64,
+    /// Whether this PC shows this person's desktop, not another one's
+    /// (Switch user), when it was last looked at, and how that's asked.
+    in_front: bool,
+    looked: u64,
+    pub(super) ask_front: fn() -> bool,
     /// Captures being closed (a desktop or camera may take a moment).
     leaving: Vec<std::thread::JoinHandle<()>>,
 }
@@ -233,6 +240,9 @@ impl Video {
             notes: HashMap::new(),
             watched: Watched::default(),
             slept: slept_us() as i64,
+            in_front: true,
+            looked: 0,
+            ask_front: in_front,
             leaving: Vec::new(),
         }
     }
@@ -348,6 +358,66 @@ fn slept_us() -> u64 {
             return 0;
         }
         all.saturating_sub(awake / 10)
+    }
+}
+
+/// Whether this person's desktop is the one on the screen. True when that
+/// can't be told.
+#[cfg(unix)]
+fn in_front() -> bool {
+    use std::ffi::{c_char, c_int, c_void};
+    use std::sync::OnceLock;
+    type Sessions = unsafe extern "C" fn(u32, c_int, *mut c_void) -> c_int;
+    unsafe extern "C" {
+        fn dlopen(name: *const c_char, flags: c_int) -> *mut c_void;
+        fn dlsym(lib: *mut c_void, name: *const c_char) -> *mut c_void;
+        fn getuid() -> u32;
+    }
+    static ASK: OnceLock<Option<Sessions>> = OnceLock::new();
+    // SAFETY: systemd's own library, and a function of it with this shape
+    // (sd-login's manual page). Neither goes away.
+    let ask = ASK.get_or_init(|| unsafe {
+        let lib = dlopen(c"libsystemd.so.0".as_ptr(), 2);
+        if lib.is_null() {
+            return None;
+        }
+        let f = dlsym(lib, c"sd_uid_get_sessions".as_ptr());
+        (!f.is_null()).then(|| std::mem::transmute::<*mut c_void, Sessions>(f))
+    });
+    // SAFETY: only counts are asked for: this person's sessions, and the
+    // ones of them that are in front.
+    ask.is_none_or(|f| unsafe {
+        let count = |front| f(getuid(), front, std::ptr::null_mut());
+        count(0) <= 0 || count(1) != 0
+    })
+}
+
+#[cfg(windows)]
+fn in_front() -> bool {
+    use std::ffi::c_void;
+    #[link(name = "wtsapi32")]
+    unsafe extern "system" {
+        fn WTSQuerySessionInformationW(
+            server: *mut c_void,
+            session: u32,
+            what: i32,
+            out: *mut *mut i32,
+            bytes: *mut u32,
+        ) -> i32;
+        fn WTSFreeMemory(p: *mut c_void);
+    }
+    let (mut p, mut n) = (std::ptr::null_mut(), 0);
+    // SAFETY: this session's state (8), a number Windows makes room for and
+    // that is given back. 4 is "nobody sees it".
+    unsafe {
+        if WTSQuerySessionInformationW(std::ptr::null_mut(), u32::MAX, 8, &mut p, &mut n) == 0
+            || p.is_null()
+        {
+            return true;
+        }
+        let state = if n >= 4 { p.read_unaligned() } else { 0 };
+        WTSFreeMemory(p.cast());
+        state != 4
     }
 }
 
@@ -502,7 +572,12 @@ impl State {
     /// What can be shown on this PC. The list is read in the background: the
     /// first answer may say it's still being read.
     pub(super) fn video_things(&mut self) -> Value {
-        self.video.list_until = self.now() + LIST_FOR_US;
+        let now = self.now();
+        if now > self.video.list_until {
+            // From when it was last open: something else may be there now.
+            self.video.things = None;
+        }
+        self.video.list_until = now + LIST_FOR_US;
         let Some(t) = &self.video.things else {
             return json!({ "ready": false, "asksScreen": false, "asksWindow": false, "screens": [], "windows": [], "cameras": [] });
         };
@@ -538,6 +613,25 @@ impl State {
         }
         for id in self.video.into.keys().copied().collect::<Vec<_>>() {
             self.video_watch(id, false);
+            self.video.notes.insert(id, why.into());
+        }
+    }
+
+    /// Someone else uses this PC now, on a desktop of their own. They can't
+    /// see that this one shows something, a camera above all, so it stops.
+    pub(super) fn after_a_switch(&mut self) {
+        let now = self.now();
+        if self.video.out.is_empty() || now.saturating_sub(self.video.looked) < 500_000 {
+            return;
+        }
+        self.video.looked = now;
+        let was = std::mem::replace(&mut self.video.in_front, (self.video.ask_front)());
+        if self.video.in_front || !was {
+            return;
+        }
+        for id in self.video.out.keys().copied().collect::<Vec<_>>() {
+            self.video_stop(id);
+            let why = "This PC was switched to another person, so the video stopped.";
             self.video.notes.insert(id, why.into());
         }
     }
@@ -849,6 +943,8 @@ mod tests {
         assert_eq!(w(What::Window, "Budget"), "the window \"Budget\"");
         let long = w(What::Window, &"é".repeat(80));
         assert_eq!(long, format!("the window \"{}...\"", "é".repeat(42)));
+        let long = w(What::Window, &("é".repeat(60) + " (2)"));
+        assert_eq!(long, format!("the window \"{}... (2)\"", "é".repeat(42)));
         assert_eq!(w(What::Camera, "HD Webcam"), "your camera \"HD Webcam\"");
     }
 
