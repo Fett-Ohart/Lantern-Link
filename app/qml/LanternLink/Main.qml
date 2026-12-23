@@ -162,7 +162,50 @@ ApplicationWindow {
     function quitApp() { quitting = true; Qt.quit() }
     function minimizeButton() { if (link.minimizeToTray && trayWorks) hideToTray(); else window.showMinimized() }
     function maximizeButton() { if (visibility === Window.Maximized) window.showNormal(); else window.showMaximized() }
-    onClosing: (close) => { if (!quitting && link.closeToTray && trayWorks) { close.accepted = false; hideToTray() } }
+    onClosing: (close) => {
+        if (!quitting && link.closeToTray && trayWorks) { close.accepted = false; hideToTray() }
+        // An open video window mustn't keep the app going unseen.
+        else if (watching.count > 0) quitApp()
+    }
+
+    // ---- Video --------------------------------------------------------------
+    readonly property string showingText: showingBar.text
+    function stopShowing() { showingBar.stopAll() }
+    // A window for each PC being watched, kept as long as it is.
+    ListModel { id: watching }
+    Instantiator {
+        id: videoWindows
+        model: watching
+        delegate: VideoWindow {
+            required property string wid
+            objectName: "videowindow:" + wid
+            pid: wid; link: window.link; visible: true
+            onStopped: window.link.videoWatch(wid, false)
+        }
+    }
+    // What was said last about each PC, so each change is told once.
+    property var saidOf: ({})
+    function followVideo() {
+        var said = {}
+        for (var i = 0; link && i < link.peers.length; i++) {
+            var p = link.peers[i], v = p.video || ({})
+            var at = -1
+            for (var k = 0; k < watching.count; k++) if (watching.get(k).wid === p.id) at = k
+            if (v.watching === true && at < 0) watching.append({ wid: p.id })
+            else if (v.watching !== true && at >= 0) watching.remove(at)
+            var was = saidOf[p.id] || ({ offered: "", out: "" })
+            // While a PC is out of touch its offer is unknown, not gone.
+            said[p.id] = { offered: p.online ? (v.offered || "") : was.offered, out: v.out || "" }
+            if (v.offered && v.offered !== was.offered) tell(videoWords(p, v.offered, "wants to show you its", "wants to show you a"), "Open Lantern Link and press Watch to see it.")
+            if (v.out === "on" && was.out !== "on") tell((p.name || "The other PC") + " is watching your " + (v.what || "screen"), "Press Stop showing in Lantern Link to end it.")
+        }
+        for (var j = watching.count - 1; j >= 0; j--) if (!link || !link.peer(watching.get(j).wid)) watching.remove(j)
+        saidOf = said
+    }
+    function videoWords(p, what, its, a) { return (p.name || "The other PC") + " " + (what === "window" ? a : its) + " " + (what === "window" ? "window" : what) }
+    // A small desktop message, only while the window isn't in front.
+    function tell(title, text) { if (!inFront && trayLoader.item && trayLoader.item.available) trayLoader.item.showMessage(title, text) }
+    Connections { target: window.link; function onRevisionChanged() { window.followVideo() } }
     // Meters only move while they can be seen: Your PCs on screen, with a
     // PC online that sound can move with (not paused or set to Off).
     Binding {
@@ -235,10 +278,12 @@ ApplicationWindow {
             onCloseClicked: window.close()
         }
 
+        ShowingBar { id: showingBar; objectName: "showing"; anchors.left: rail.right; anchors.right: parent.right; anchors.top: titleBar.bottom; link: window.link }
+
         Item {
             id: area
             objectName: "area"
-            anchors.left: rail.right; anchors.right: parent.right; anchors.top: titleBar.bottom; anchors.bottom: parent.bottom
+            anchors.left: rail.right; anchors.right: parent.right; anchors.top: showingBar.bottom; anchors.bottom: parent.bottom
             // Clear of the strip that resizes the window from its right edge,
             // so a page's scroll bar can be dragged along its whole width.
             anchors.rightMargin: window.resizeEdges ? 6 : 0

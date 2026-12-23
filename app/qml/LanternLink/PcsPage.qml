@@ -12,7 +12,7 @@ Page {
     signal rename()
     signal addPc()
     title: "Your PCs"
-    sub: "Send sound between your PCs. You pair each PC once with a code."
+    sub: "Send sound and video between your PCs. You pair each PC once with a code."
 
     Flow {
         width: pg.contentW; spacing: 18
@@ -92,7 +92,7 @@ Page {
             width: Math.min(640, pg.contentW)
             tone: pg.link && !pg.link.lockOn ? "warn" : "plain"
             text: pg.link && !pg.link.lockOn
-                  ? "Sound to a PC at home goes unlocked once that PC turns this off too. Pairing and keys are still locked, and sound over the internet is always locked. Turn this back on when you're done."
+                  ? "Sound to a PC at home goes unlocked once that PC turns this off too. Pairing and keys are still locked, and sound over the internet is always locked, and so is all video. Turn this back on when you're done."
                   : "Only the PCs you paired with can hear the sound. Pairing and keys are always locked."
         }
     }

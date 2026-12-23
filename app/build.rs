@@ -63,6 +63,7 @@ fn main() {
     ];
     let mut resources: Vec<String> = fonts.iter().map(|f| format!("{DIR}/fonts/{f}")).collect();
     resources.push(format!("{DIR}/images/lantern-link-64.png"));
+    resources.push(format!("{DIR}/images/lantern-link-showing-64.png"));
     resources.push(format!("{DIR}/images/lantern-link-256.png"));
     let builder = CxxQtBuilder::new_qml_module(module)
         .files(["src/core.rs"])

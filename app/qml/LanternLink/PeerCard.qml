@@ -182,6 +182,13 @@ Card {
             }
         }
 
+        // Video, both ways
+        VideoPart {
+            visible: pc.peer.online === true && !pc.peer.paused && pc.peer.video !== undefined
+            width: parent.width; roomW: pc.width - 40; labelW: pc.labelW
+            link: pc.link; peer: pc.peer
+        }
+
         // Buttons
         Row {
             x: pc.labelW + 8; spacing: 8
