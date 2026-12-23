@@ -1039,6 +1039,27 @@ impl UdpLink {
         }
     }
 
+    /// Take back what was offered to this PC and say so at once, for when
+    /// Link is about to be switched off: there is no next poll. Without
+    /// this the other PC would wait for a picture that isn't coming.
+    pub fn withdraw_video(&mut self, peer: LinkId) {
+        self.offer_video(peer, None);
+        let (now, me, codecs) = (self.clock(), self.id, self.video_codecs);
+        let (flags, hello) = (self.ping_flags(peer), self.hello_body());
+        let Some(p) = self.peers.get_mut(&peer).filter(|p| p.ready()) else {
+            return;
+        };
+        let addr = p.addr;
+        let body = ping_body(now, flags, &hello, codecs, None);
+        // Three times, like Forget: one may go missing.
+        let all: Vec<_> = (0..3)
+            .filter_map(|_| seal(me, p, Kind::Ping, &body))
+            .collect();
+        for pkt in all {
+            let _ = self.send_to(addr, &pkt);
+        }
+    }
+
     /// True while video sent to this PC really goes: it's offered, and the
     /// other PC shows it.
     pub fn peer_shows_video(&self, peer: LinkId) -> bool {
@@ -1391,15 +1412,7 @@ impl UdpLink {
             }
             if now.saturating_sub(p.last_ping) >= PING_US {
                 p.last_ping = now;
-                let mut body = now.to_le_bytes().to_vec();
-                body.push(flags[&id]);
-                // This copy's name, locked with the rest, so a paired PC
-                // only takes a new name the key proves (see Kind::Hello).
-                body.extend_from_slice(&hello);
-                // Then the video formats it can show and what it offers to
-                // show there. Copies from before video ignore these.
-                body.push(video_codecs);
-                body.push(p.my_offer.map_or(0, What::byte));
+                let body = ping_body(now, flags[&id], &hello, video_codecs, p.my_offer);
                 if let Some(pkt) = seal(me, p, Kind::Ping, &body) {
                     out.push((p.addr, pkt));
                 }
@@ -2176,6 +2189,19 @@ impl UdpLink {
             _ => {}
         }
     }
+}
+
+/// What a ping holds: the time, flags, this copy's name (locked with the
+/// rest, so a paired PC only takes a new name the key proves, see
+/// `Kind::Hello`), then the video formats it can show and what it offers to
+/// show there. Copies from before video ignore those two.
+fn ping_body(now: u64, flags: u8, hello: &[u8], codecs: u8, offer: Option<What>) -> Vec<u8> {
+    let mut b = now.to_le_bytes().to_vec();
+    b.push(flags);
+    b.extend_from_slice(hello);
+    b.push(codecs);
+    b.push(offer.map_or(0, What::byte));
+    b
 }
 
 /// Lock a message for a paired PC: its counter, then the sealed kind and

@@ -176,6 +176,8 @@ pub struct Rate {
     under_for: u64,
     /// The loss at the last cut made for loss alone (0: none lately).
     loss_cut: f64,
+    /// The most there was at any of those cuts.
+    loss_most: f64,
     /// Packets expected and missing lately, older ones counting less.
     lately: (f64, f64),
     /// The least any packet of this window was held up. A line that's full
@@ -200,6 +202,7 @@ impl Rate {
             under: (0.0, 0),
             under_for: UNDER_US,
             loss_cut: 0.0,
+            loss_most: 0.0,
             lately: (0.0, 0.0),
             least_delay_ms: NO_DELAY,
         }
@@ -246,7 +249,7 @@ impl Rate {
         // Loss alone is mostly weak Wi-Fi, where going slower doesn't help;
         // with packets queueing too, or a lot of it, the line is full.
         if loss < 0.05 {
-            self.loss_cut = 0.0;
+            (self.loss_cut, self.loss_most) = (0.0, 0.0);
         }
         if late > 60 || (loss > 0.04 && late > 25) {
             // Just under what the line carries; well under it while a lot
@@ -258,12 +261,14 @@ impl Rate {
             self.hold = now + 900_000;
             self.hold_unproven = now + 8_000_000;
         } else if loss > 0.12
-            && (self.loss_cut == 0.0 || loss < self.loss_cut * 0.7 || loss > self.loss_cut * 1.2)
+            && (self.loss_cut == 0.0 || loss < self.loss_cut * 0.7 || loss > self.loss_most * 1.2)
         {
             // A line that throws away what's too much: down to what gets
-            // through. When it stays about the same, it's just a bad line, and
-            // going slower still wouldn't help either.
+            // through. When it stays about the same, or only goes up and
+            // down, it's just a bad line, and going slower still wouldn't
+            // help either.
             self.loss_cut = loss;
+            self.loss_most = self.loss_most.max(loss);
             self.lately = (0.0, 0.0);
             self.bps = (self.bps * (1.0 - loss) * 0.95).max(self.min);
             self.hold = now + 900_000;
@@ -1469,6 +1474,27 @@ mod tests {
                 o.bps()
             );
         }
+    }
+
+    /// Wi-Fi at the edge of its range loses now more, now less. Going slower
+    /// doesn't help there, so the picture keeps most of its size.
+    #[test]
+    fn loss_that_goes_up_and_down_doesnt_make_the_picture_tiny() {
+        let (mut o, mut i) = (VideoOut::new(1, 14_000_000, 32_000_000), VideoIn::default());
+        let mut net = Net::new(3);
+        net.cap = 12_500;
+        let mut x = 9u64;
+        net.drop = Box::new(move |n| {
+            x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            // About every second another one.
+            (x >> 33) % 100 < [26, 14, 27, 13, 24, 15][(n / 1500 % 6) as usize]
+        });
+        let mut sum = 0;
+        for _ in 0..30 {
+            run(&mut net, &mut o, &mut i, 1);
+            sum += o.bps() / 30;
+        }
+        assert!(sum > 5_000_000, "{sum}");
     }
 
     /// The line gets thin just when a big key frame is on its way: that one

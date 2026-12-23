@@ -64,7 +64,7 @@ Window {
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap; textFormat: Text.PlainText
             color: "#e8e8f0"; style: Text.Outline; styleColor: "#000000"
             font.family: Theme.font; font.pixelSize: 16
-            text: vw.gone ? "Lost touch with " + Theme.pcName(vw.peer.name) + ". It carries on by itself once that PC is back."
+            text: vw.gone ? "Lost touch with " + Theme.pcName(vw.peer.name) + ". If only the network dropped out, the picture comes back by itself. If that PC slept or was turned off, someone has to show it again there."
                           : "Waiting for the picture from " + Theme.pcName(vw.peer.name) + "..."
         }
         HoverHandler {

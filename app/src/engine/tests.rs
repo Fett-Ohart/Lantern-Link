@@ -2436,6 +2436,36 @@ fn a_watched_pc_that_drops_out_comes_back_by_itself() {
     });
 }
 
+/// Quitting, or switching linking off, ends the watching at once: no frozen
+/// picture that never comes back.
+#[test]
+fn a_pc_that_quits_or_is_switched_off_says_so() {
+    let (a, b, to_b, to_a) = two_with_video("videobye");
+    let watch = |a: &Pc| {
+        start(a, &to_b, "camera", "c1");
+        wait_for("the offer", 10, || video(&b)["offered"] == "camera");
+        b.e.call("videoWatch", &[json!(to_a), json!(true)]);
+        pictures(&b, &to_a, 2);
+    };
+    let ends = || {
+        wait_for("the watching to end", 3, || {
+            b.e.watched().lock().unwrap().is_empty()
+        });
+        // It wasn't noticed by silence: that takes far longer.
+        assert_eq!(snap(&b)["peers"][0]["online"], true);
+    };
+    watch(&a);
+    a.e.call("setHome", &[json!(false)]);
+    ends();
+    a.e.call("setHome", &[json!(true)]);
+    wait_for("both to be back", 20, || {
+        video(&a)["can"] == true && video(&b)["can"] == true
+    });
+    watch(&a);
+    drop(a);
+    ends();
+}
+
 /// Not a test: two paired settings folders, for trying two whole copies of
 /// the app against each other by hand (LANTERN_TWO=<an empty folder>).
 #[test]
