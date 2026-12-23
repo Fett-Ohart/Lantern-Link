@@ -59,6 +59,9 @@ QtObject {
     // A plain sentence when Link can't run (its network port is taken, say).
     property string trouble: ""
     property string version: "0.1.0"
+    property bool videoCard: true
+    property bool videoCardThere: true           // this PC has a graphics card that may make AV1
+    property string videoCardNote: ""            // why it was switched off
     property string loginTrouble: ""             // why "Start when I log in" turned itself off
     // False when this PC's sound system couldn't be reached.
     property bool soundWorks: true
@@ -111,7 +114,7 @@ QtObject {
     property bool simDesktopAsks: false          // like Wayland: the desktop asks which screen or window
     property var simCameras: [ { id: "c1", label: "Desk camera" } ]
     property string simVideoTrouble: ""          // what Start showing answers
-    function _noVideo(can) { return { can: can, out: "", what: "", w: 0, h: 0, fps: 0, less: false, note: "", rows: 1080, rate: 60, sharp: false, offered: "", watching: false, camera: false } }
+    function _noVideo(can) { return { can: can, out: "", what: "", w: 0, h: 0, fps: 0, less: false, card: false, note: "", rows: 1080, rate: 60, sharp: false, offered: "", watching: false, camera: false } }
     function _video(id, over) { var p = peer(id); return p && p.video ? _change(id, "video", Object.assign({}, p.video, over)) : false }
     function videoThings() {
         return { ready: true, asksScreen: simDesktopAsks, asksWindow: simDesktopAsks,
@@ -126,7 +129,7 @@ QtObject {
         _video(id, { out: "waiting", what: what, note: "" })
         return ""
     }
-    function videoStop(id) { return _video(id, { out: "", what: "", w: 0, h: 0, fps: 0, less: false, note: "" }) }
+    function videoStop(id) { return _video(id, { out: "", what: "", w: 0, h: 0, fps: 0, less: false, card: false, note: "" }) }
     function videoWatch(id, on) {
         var p = peer(id)
         if (!p || !p.video || (on && !p.video.offered)) return false

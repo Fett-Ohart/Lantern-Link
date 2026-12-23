@@ -1403,6 +1403,22 @@ class Window_(unittest.TestCase):
         w.link.setProperty("peers", peers); wait(60)
         self.assertFalse(note.isVisible(), "nothing is sent there, so nothing to say")
 
+    def test_the_graphics_card_switch(self):
+        w = self.w
+        w.page(3)
+        switch, note = w.find("settings:videocard"), w.find("settings:videocardnote")
+        self.assertTrue(switch.property("visible"))
+        self.assertIn("Experimental", switch.property("label"))
+        self.assertTrue(switch.property("checked"))
+        self.assertFalse(note.property("visible"))
+        w.link.setProperty("videoCard", False)
+        w.link.setProperty("videoCardNote", "It closed by itself."); wait(40)
+        self.assertFalse(switch.property("checked"))
+        self.assertTrue(note.property("visible"))
+        # A PC with no such card isn't bothered with it.
+        w.link.setProperty("videoCardThere", False); wait(40)
+        self.assertFalse(switch.property("visible"))
+
     def test_the_delay_shows_only_while_sound_moves(self):
         w = self.w
         self.assertIn("delay 41 ms", w.find("peer:p1:lock").property("text"))

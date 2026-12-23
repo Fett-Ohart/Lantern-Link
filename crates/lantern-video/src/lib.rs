@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Lantern Link contributors
 //! Lantern Link's video work that has nothing to do with the network or the
-//! screen: packing pictures into VP9 and unpacking them, and changing their
-//! colors and size.
+//! screen: packing pictures (VP9, or AV1 on a graphics card) and unpacking
+//! them, and changing their colors and size.
 //!
 //! The network part is `lantern_link::video`; how a picture gets here from a
 //! screen, window or camera, and how it's shown, is each app's own.
 
+pub mod av1;
+pub mod card;
 pub mod live;
 pub mod pixels;
 pub mod plan;

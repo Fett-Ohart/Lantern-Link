@@ -157,7 +157,7 @@ Column {
             width: Math.max(0, Math.min(naturalWidth + 4, v.roomW - v.inX - 18))
             text: (v.out === "opening" ? "Starting to show " : "Showing ") + v.what(v.video.what, true)
                   + (v.out === "waiting" ? " · nobody has pressed Watch there yet"
-                     : (v.out === "on" && v.video.w > 0 ? " · " + v.video.w + " x " + v.video.h + ", " + v.video.fps + " a second" : ""))
+                     : (v.out === "on" && v.video.w > 0 ? " · " + v.video.w + " x " + v.video.h + ", " + v.video.fps + " a second" + (v.video.card === true ? " · by the graphics card" : "") : ""))
         }
         PillButton { objectName: "video:" + v.pid + ":stop"; about: v.pcName; icon: "eye-off"; text: "Stop showing"; onClicked: v.link.videoStop(v.pid) }
     }

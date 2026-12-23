@@ -10,6 +10,7 @@
 //! "a window" or "a camera".
 
 use lantern_link::video::What;
+use lantern_video::card::Card;
 use lantern_video::live::{Eye, OpenEye, Shot, Trouble};
 use lantern_video::plan::Wish;
 use std::sync::Arc;
@@ -64,6 +65,8 @@ pub struct VideoSystem {
     pub open: Open,
     /// `None` where this system can't have such a device.
     pub open_out: Option<OpenOut>,
+    /// A graphics card that may pack AV1, where this system has a way to one.
+    pub card: Option<Box<dyn Card>>,
 }
 
 impl VideoSystem {
@@ -75,6 +78,7 @@ impl VideoSystem {
                 Box::new(|_| Err(Trouble::Why("There's nothing to show.".into())))
             }),
             open_out: None,
+            card: None,
         }
     }
 }
@@ -162,6 +166,7 @@ pub fn pretend() -> VideoSystem {
             })
         }),
         open_out: None,
+        card: None,
     }
 }
 

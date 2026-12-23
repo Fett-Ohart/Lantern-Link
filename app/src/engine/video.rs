@@ -11,8 +11,10 @@
 
 use super::*;
 use crate::video::{CameraOut, Quality, Things, VideoSystem, what_from_key};
-use lantern_link::video::{VP9, What};
+use lantern_link::video::{AV1, VP9, What};
+use lantern_video::card::{Card, Helper};
 use lantern_video::live::{OpenEye, SendState, Sending, Shot, Showing, Trouble, top_speed};
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 /// Starting speeds in bits a second: careful over the internet, where the
@@ -52,7 +54,43 @@ struct In {
 /// so drawing never waits for it.
 pub type Watched = Arc<Mutex<HashMap<LinkId, Arc<Showing>>>>;
 
+/// A graphics card's driver runs inside this app, and a bad one could take
+/// it down. A file is there while the card is first tried; when it's still
+/// there at the next start, the card is switched off and the person told.
+struct Watchful {
+    card: Box<dyn Card>,
+    trying: Option<PathBuf>,
+}
+
+impl Card for Watchful {
+    fn packer(
+        &self,
+        w: usize,
+        h: usize,
+        fps: u32,
+        bps: u32,
+        text: bool,
+    ) -> Result<Box<dyn lantern_video::Packer>, String> {
+        self.card.packer(w, h, fps, bps, text)
+    }
+
+    fn trying(&self, begins: bool) {
+        self.card.trying(begins);
+        if let Some(f) = &self.trying {
+            let _ = if begins {
+                std::fs::write(f, "")
+            } else {
+                std::fs::remove_file(f)
+            };
+        }
+    }
+}
+
 pub(super) struct Video {
+    /// The graphics card, where there may be one.
+    pub(super) card: Option<Arc<Helper>>,
+    /// Why it was switched off, until the person sets the switch.
+    pub(super) card_note: String,
     open: Box<dyn Fn(What, &str) -> OpenEye + Send>,
     #[allow(clippy::type_complexity)]
     open_out:
@@ -73,7 +111,21 @@ pub(super) struct Video {
 }
 
 impl Video {
-    pub(super) fn new(system: VideoSystem) -> Video {
+    pub(super) fn new(system: VideoSystem, dir: Option<&Path>, settings: &mut Settings) -> Video {
+        let trying = dir.map(|d| d.join("trying-graphics-card"));
+        let mut card_note = String::new();
+        if trying.as_ref().is_some_and(|f| f.exists()) {
+            settings.video_card = false;
+            card_note = "Lantern Link closed by itself while it tried the graphics card last time, so the card is off. Video works without it.".into();
+            // Saved before the file goes, so it stays off.
+            if let Some(d) = dir {
+                let _ = write_private(&d.join("settings.json"), &settings.to_json());
+            }
+            let _ = trying.as_ref().map(std::fs::remove_file);
+        }
+        let card = system
+            .card
+            .map(|card| Helper::new(Box::new(Watchful { card, trying })));
         let (ask, asked) = channel::<()>();
         let (answer, answers) = channel::<Things>();
         let mut list = system.list;
@@ -87,6 +139,8 @@ impl Video {
                 }
             });
         Video {
+            card,
+            card_note,
             open: system.open,
             open_out: system.open_out,
             ask,
@@ -205,7 +259,11 @@ impl State {
         }
         self.video.stop_out(id);
         self.video.notes.remove(&id);
-        let sending = Sending::start((self.video.open)(what, thing), pc.video.wish());
+        let sending = Sending::start(
+            (self.video.open)(what, thing),
+            pc.video.wish(),
+            self.video.card.clone(),
+        );
         self.video.out.insert(
             id,
             Out {
@@ -338,6 +396,12 @@ impl State {
                 }
                 o.sending.set_room(v.bps(), v.backlog_ms());
             }
+            let codecs = l.peer_video_codecs(id);
+            o.sending.set_codecs(if self.settings.video_card {
+                codecs
+            } else {
+                codecs & !AV1
+            });
             // After the speed is known, so it starts right.
             o.sending.set_wanted(shows);
             while let Some(mut p) = o.sending.take() {
@@ -387,7 +451,7 @@ impl State {
         let id = pc.id();
         let l = self.link.as_ref();
         let online = self.online(pc) && !pc.paused;
-        let (mut out, mut what, mut size) = ("", "", (0, 0, 0, false));
+        let (mut out, mut what, mut size, mut card) = ("", "", (0, 0, 0, false), false);
         if let Some(o) = self.video.out.get(&id) {
             what = o.what.key();
             out = match o.sending.state() {
@@ -397,6 +461,7 @@ impl State {
             };
             if out == "on" {
                 size = o.sending.now();
+                card = o.sending.codec() == AV1;
             }
         }
         let offered = l
@@ -405,7 +470,7 @@ impl State {
             .map_or("", What::key);
         json!({
             "can": online && l.map_or(0, |l| l.peer_video_codecs(id)) & VP9 != 0,
-            "out": out, "what": what, "w": size.0, "h": size.1, "fps": size.2, "less": size.3,
+            "out": out, "what": what, "w": size.0, "h": size.1, "fps": size.2, "less": size.3, "card": card,
             "note": self.video.notes.get(&id).cloned().unwrap_or_default(),
             "rows": pc.video.rows, "rate": pc.video.fps, "sharp": pc.video.sharp,
             "offered": offered, "watching": self.video.into.contains_key(&id),
@@ -426,9 +491,14 @@ impl State {
         if let Some(o) = self.video.out.get(&id) {
             let (w, h, fps, less) = o.sending.now();
             s += &format!(
-                "  Shows it a {}: {w} x {h}, {fps} a second{}, {} frames, {} pieces sent again\n",
+                "  Shows it a {}: {w} x {h}, {fps} a second{}{}, {} frames, {} pieces sent again\n",
                 o.what.key(),
                 if less { " (made smaller)" } else { "" },
+                if o.sending.codec() == AV1 {
+                    ", AV1 by the graphics card"
+                } else {
+                    ", VP9"
+                },
                 sent.frames,
                 sent.resent
             );

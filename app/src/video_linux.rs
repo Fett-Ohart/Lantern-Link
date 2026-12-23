@@ -195,6 +195,7 @@ pub fn system() -> VideoSystem {
             _ => x11::open(id),
         }),
         open_out: camera_out(),
+        card: None,
     }
 }
 

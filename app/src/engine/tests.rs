@@ -587,6 +587,7 @@ fn settings_paused_mode_and_source_are_kept() {
         ("closeToTray", json!(false)),
         ("minimizeToTray", json!(false)),
         ("ownTitleBar", json!(false)),
+        ("videoCard", json!(false)),
     ] {
         assert_eq!(a.e.call("set", &[json!(k), v.clone()]), json!(true), "{k}");
         assert_eq!(snap(&a)[k], v, "{k}");
@@ -2212,6 +2213,90 @@ fn video_is_shown_only_when_both_people_choose_it() {
     assert_eq!(start(&a, &to_b, "screen", "s1"), "");
     wait_for("the new offer", 5, || video(&b)["offered"] == "screen");
     assert_eq!(video(&b)["watching"], false);
+}
+
+/// A graphics card that can't do what it's asked, or that takes the app
+/// down while it's tried (which leaves the file behind).
+struct BadCard;
+
+impl lantern_video::card::Card for BadCard {
+    fn packer(
+        &self,
+        _: usize,
+        _: usize,
+        _: u32,
+        _: u32,
+        _: bool,
+    ) -> Result<Box<dyn lantern_video::Packer>, String> {
+        Err("this card can't pack AV1".into())
+    }
+}
+
+#[test]
+fn a_graphics_card_that_cannot_help_leaves_video_working() {
+    let (a, b, to_b, to_a) = two_with_video("videocard");
+    assert_eq!(snap(&a)["videoCardThere"], false);
+    let restart = |a: Pc| {
+        let Pc { e, heard, dir } = a;
+        drop(e);
+        let key = dir.join("link-key");
+        let e = Engine::start(Options {
+            bind: "127.0.0.1:0".into(),
+            find_at: Vec::new(),
+            dir: Some(dir.clone()),
+            make_lock: Box::new(move || {
+                lantern_lock::key_file::load_or_make(&key)
+                    .map(|l| Box::new(l) as Box<dyn Lock>)
+                    .map_err(|e| e.to_string())
+            }),
+            sound: pretend_sound(heard.clone()),
+            video: VideoSystem {
+                card: Some(Box::new(BadCard)),
+                ..crate::video::pretend()
+            },
+            router: RouterLook::Off,
+            router_port: 0,
+            plat: "linux",
+        });
+        Pc { e, heard, dir }
+    };
+    let a = restart(a);
+    assert_eq!(snap(&a)["videoCardThere"], true);
+    assert_eq!(snap(&a)["videoCard"], true);
+    assert_eq!(snap(&a)["videoCardNote"], "");
+    wait_for("both to be online again", 15, || {
+        video(&a)["can"] == true && video(&b)["can"] == true
+    });
+    wait_for("the list of screens", 5, || {
+        a.e.call("videoThings", &[])["ready"] == true
+    });
+    assert_eq!(start(&a, &to_b, "camera", "c1"), "");
+    wait_for("the offer", 5, || video(&b)["offered"] == "camera");
+    b.e.call("videoWatch", &[json!(to_a), json!(true)]);
+    pictures(&b, &to_a, 10);
+    assert_eq!(video(&a)["card"], false);
+    let r = report(&a);
+    assert!(r.contains("Graphics card for video: on"), "{r}");
+    if lantern_video::av1::readable() {
+        assert!(r.contains("this card can't pack AV1"), "{r}");
+    }
+    let file = a.dir.join("trying-graphics-card");
+    assert!(!file.exists(), "nothing is left behind");
+    // The app went down in the middle of trying it.
+    std::fs::write(&file, "").unwrap();
+    let a = restart(a);
+    assert_eq!(snap(&a)["videoCard"], false);
+    let note = snap(&a)["videoCardNote"].to_string();
+    assert!(note.contains("closed by itself"), "{note}");
+    // It stays off after that, and the person can turn it on again.
+    let a = restart(a);
+    assert_eq!(snap(&a)["videoCard"], false);
+    assert_eq!(
+        a.e.call("set", &[json!("videoCard"), json!(true)]),
+        json!(true)
+    );
+    assert_eq!(snap(&a)["videoCard"], true);
+    assert_eq!(snap(&a)["videoCardNote"], "");
 }
 
 #[test]

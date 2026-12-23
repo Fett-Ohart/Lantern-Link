@@ -403,7 +403,7 @@ impl State {
                 // Privacy first: paired PCs send this PC nothing until it
                 // says it plays their sound.
                 link.only_wanted_sound();
-                link.set_video_codecs(lantern_link::video::VP9);
+                link.set_video_codecs(lantern_video::live::readable());
                 // Only PCs whose switch is on: a PC this copy doesn't know
                 // can't start a session, so the other PC sees it isn't there.
                 for p in self.saved.iter().filter(|p| self.kind_on(p.away)) {
@@ -1458,6 +1458,9 @@ impl State {
             "closeToTray": self.settings.close_to_tray,
             "minimizeToTray": self.settings.minimize_to_tray,
             "ownTitleBar": self.settings.own_title_bar,
+            "videoCard": self.settings.video_card,
+            "videoCardThere": self.video.card.is_some(),
+            "videoCardNote": self.video.card_note,
             "lanternAudioRunning": self.devices.lantern && self.plat != "windows",
             "peers": peers,
             "found": found,
@@ -1593,6 +1596,17 @@ impl State {
                 }
             );
             s += &self.video_report(p);
+        }
+        if let Some(c) = &self.video.card {
+            s += &format!(
+                "Graphics card for video: {}, {}\n",
+                if self.settings.video_card {
+                    "on"
+                } else {
+                    "off"
+                },
+                c.report()
+            );
         }
         s += &format!(
             "Lock the sound: {}\n",
@@ -1993,13 +2007,15 @@ impl Engine {
                     }
                 }
             });
+        let mut settings = settings;
+        let video = video::Video::new(opts.video, opts.dir.as_deref(), &mut settings);
         let state = Arc::new(Mutex::new(State {
             bind: opts.bind,
             find_at: opts.find_at,
             dir: opts.dir,
             make_lock: opts.make_lock,
             sound: opts.sound,
-            video: video::Video::new(opts.video),
+            video,
             router_look: opts.router,
             router_port: opts.router_port,
             plat: opts.plat,
@@ -2332,6 +2348,11 @@ impl Engine {
                         }
                         ("ownTitleBar", Value::Bool(b)) => {
                             st.own_title_bar = *b;
+                            true
+                        }
+                        ("videoCard", Value::Bool(b)) => {
+                            st.video_card = *b;
+                            s.video.card_note.clear();
                             true
                         }
                         _ => false,

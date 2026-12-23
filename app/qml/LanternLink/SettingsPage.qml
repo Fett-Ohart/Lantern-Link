@@ -102,6 +102,17 @@ Page {
 
     Card {
         width: pg.contentW
+        visible: pg.link !== null && pg.link.videoCardThere === true
+        Column {
+            width: parent.width; spacing: 12
+            Txt { text: "Video"; font.pixelSize: 15; font.weight: Font.Bold }
+            Toggle { objectName: "settings:videocard"; label: "Use the graphics card for video (Experimental)"; helpName: "videocard"; help: "Newer graphics cards can make AV1 video, which looks better at the same speed and leaves the processor free for games. Lantern Link tests the card for a moment first and uses the processor when the test fails or the other PC can't show AV1. It's new and hasn't been tried on many cards, so turn it off if the video looks wrong."; checked: pg.link ? pg.link.videoCard === true : true; onToggled: (on) => pg.link.videoCard = on }
+            Note { objectName: "settings:videocardnote"; width: parent.width; tone: "warn"; icon: "warn"; text: pg.link && pg.link.videoCardNote ? pg.link.videoCardNote : ""; visible: text !== "" }
+        }
+    }
+
+    Card {
+        width: pg.contentW
         Column {
             width: parent.width; spacing: 10
             Txt { text: "Help"; font.pixelSize: 15; font.weight: Font.Bold }
