@@ -2143,6 +2143,41 @@ fn a_graphics_card_that_cannot_help_leaves_video_working() {
 }
 
 #[test]
+fn video_stays_off_after_a_long_break() {
+    let (a, b, to_b, to_a) = two_with_video("videobreak");
+    let begin = || {
+        assert_eq!(start(&a, &to_b, "camera", "c1"), "");
+        wait_for("the offer", 8, || video(&b)["offered"] == "camera");
+        b.e.call("videoWatch", &[json!(to_a), json!(true)]);
+        pictures(&b, &to_a, 3);
+    };
+    let note = |p: &Pc| video(p)["note"].as_str().unwrap().to_string();
+    // The PC that shows slept: its own clock stood still, the wall's didn't.
+    begin();
+    a.e.with(|s| s.video.looked.1 -= Duration::from_secs(3600));
+    wait_for("showing to stop", 5, || video(&a)["out"] == "");
+    assert!(note(&a).contains("slept"), "{}", note(&a));
+    wait_for("watching to stop", 8, || video(&b)["watching"] == false);
+    // The PC that watches slept.
+    begin();
+    b.e.with(|s| s.video.looked.1 -= Duration::from_secs(3600));
+    wait_for("watching to stop", 5, || video(&b)["watching"] == false);
+    wait_for("nothing to go out", 5, || video(&a)["out"] == "waiting");
+    // The other PC goes away. A short break changes nothing, a long one
+    // ends it.
+    b.e.call("videoWatch", &[json!(to_a), json!(true)]);
+    pictures(&b, &to_a, 3);
+    drop(b);
+    wait_for("it to be gone", 30, || {
+        snap(&a)["peers"][0]["online"] == false
+    });
+    assert_ne!(video(&a)["out"], "");
+    a.e.with(|s| s.video.look_back(130_000_000));
+    wait_for("showing to stop", 5, || video(&a)["out"] == "");
+    assert!(note(&a).contains("was away"), "{}", note(&a));
+}
+
+#[test]
 fn video_both_ways_beside_the_sound() {
     let (a, b, to_b, to_a) = two_with_video("videoboth");
     wait_for("the other list", 5, || {

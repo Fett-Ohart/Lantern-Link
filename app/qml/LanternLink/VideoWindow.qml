@@ -42,6 +42,7 @@ Window {
         id: all
         anchors.fill: parent; focus: true
         Keys.onPressed: (e) => {
+            vw.poke()
             if (e.key === Qt.Key_F || e.key === Qt.Key_F11) { vw.flip(); e.accepted = true }
             else if (e.key === Qt.Key_Escape && vw.full) { vw.showNormal(); e.accepted = true }
         }
@@ -50,11 +51,15 @@ Window {
             id: view
             anchors.fill: parent
             source: vw.link && vw.link.videoSource ? vw.link.videoSource : ""
-            onLoaded: item.pc = Qt.binding(function () { return vw.pid })
+            onLoaded: {
+                item.pc = Qt.binding(function () { return vw.pid })
+                // A film in full screen: the screen doesn't go dark.
+                item.awake = Qt.binding(function () { return vw.full && !vw.gone })
+            }
         }
         Text {
             objectName: "videowindow:wait"
-            visible: vw.pictureH === 0 || vw.gone
+            visible: vw.pictureH <= 0 || vw.gone
             anchors.centerIn: parent; width: parent.width - 40
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap; textFormat: Text.PlainText
             color: "#e8e8f0"; style: Text.Outline; styleColor: "#000000"
@@ -74,13 +79,15 @@ Window {
             anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: parent.bottom; anchors.bottomMargin: 18
             width: row.width + 20; height: 56; radius: 18; color: Theme.c.bg; border.color: Theme.c.border
             opacity: hide.running || fullBtn.activeFocus || stopBtn.activeFocus ? 1 : 0
-            visible: opacity > 0
+            // Never quite gone, so Tab and screen readers always find the
+            // buttons; the first touch or click only brings them back.
             Behavior on opacity { NumberAnimation { duration: 160 } }
             Row {
                 id: row; anchors.centerIn: parent; spacing: 8
                 PillButton { id: fullBtn; objectName: "videowindow:full"; text: vw.full ? "Leave full screen" : "Full screen"; onClicked: vw.flip() }
                 PillButton { id: stopBtn; objectName: "videowindow:stop"; icon: "eye-off"; text: "Stop watching"; onClicked: vw.stopped() }
             }
+            MouseArea { anchors.fill: parent; enabled: tools.opacity < 0.2; onPressed: vw.poke() }
         }
     }
     // The buttons show for a moment whenever the mouse moves, and so does

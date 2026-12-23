@@ -46,6 +46,12 @@ const ALL: u16 = u16::MAX;
 /// this many bytes.
 const KEEP_US: u64 = 1_000_000;
 const KEEP_BYTES: usize = 24 << 20;
+/// Reports closer together than this aren't honest: one is enough.
+const REPORT_LEAST_US: u64 = 1_000;
+/// Frames further apart than this don't belong together.
+const MAX_SPAN: u32 = 600;
+/// While waiting for a key frame, a frame nothing more came of is let go.
+const STALE_US: u64 = 2_000_000;
 /// Least time between key frames made on request.
 const KEY_GAP_US: u64 = 400_000;
 
@@ -130,6 +136,8 @@ struct Sent {
     at: u64,
     /// When each piece last went out (0: not yet).
     went: Vec<u64>,
+    /// Which pieces wait in `again`.
+    queued: Vec<bool>,
 }
 
 /// How fast to send, from what the receiver says arrives. Slows down when
@@ -281,6 +289,10 @@ pub struct VideoOut {
     /// Bytes that may go out now, and when that was last worked out.
     budget: f64,
     budget_at: u64,
+    /// Bytes that may be sent again now: a watcher that keeps asking can't
+    /// make this PC send much more than the video itself.
+    again_budget: f64,
+    reported: u64,
     rate: Rate,
     key_wanted: bool,
     last_key: u64,
@@ -301,6 +313,8 @@ impl VideoOut {
             packet_no: 0,
             budget: (3 * PIECE) as f64,
             budget_at: 0,
+            again_budget: start_bps as f64 / 8.0,
+            reported: 0,
             rate: Rate::new(start_bps, max_bps),
             key_wanted: true,
             last_key: 0,
@@ -353,6 +367,9 @@ impl VideoOut {
             // Whatever waits from before is no use any more.
             self.fresh.clear();
             self.again.clear();
+            for s in &mut self.kept {
+                s.queued.fill(false);
+            }
             self.last_key = now;
             self.last_key_frame = Some(n);
         }
@@ -367,7 +384,14 @@ impl VideoOut {
             data: f.data,
             at: now,
             went: vec![0; pieces],
+            queued: vec![false; pieces],
         });
+        self.trim(now);
+        true
+    }
+
+    /// Let go of what's too old to be asked for again.
+    fn trim(&mut self, now: u64) {
         let mut bytes: usize = self.kept.iter().map(|s| s.data.len()).sum();
         while let Some(old) = self.kept.front() {
             let waiting = self.fresh.front().is_some_and(|(f, _)| *f == old.frame);
@@ -377,18 +401,18 @@ impl VideoOut {
             bytes -= old.data.len();
             self.kept.pop_front();
         }
-        true
     }
 
     /// Take in what the receiver says. `rtt_us` is the round trip.
     pub fn report(&mut self, now: u64, r: &Report, rtt_us: u64) {
-        if r.stream != self.stream {
+        if r.stream != self.stream || now.saturating_sub(self.reported) < REPORT_LEAST_US {
             return;
         }
+        self.reported = now;
         self.rate.report(now, r);
         let mut need_key = r.need_key;
         for &(frame, piece) in &r.missing {
-            let Some(s) = self.kept.iter().find(|s| s.frame == frame) else {
+            let Some(s) = self.kept.iter_mut().find(|s| s.frame == frame) else {
                 // Too old to send again (or never sent).
                 need_key |= frame < self.next_frame;
                 continue;
@@ -407,9 +431,9 @@ impl VideoOut {
                 if went == 0 || now.saturating_sub(went) < rtt_us * 3 / 4 {
                     continue;
                 }
-                let item = (frame, p as u16);
-                if !self.again.contains(&item) && self.again.len() < 2 * MAX_PIECES {
-                    self.again.push_back(item);
+                if !s.queued[p] && self.again.len() < 2 * MAX_PIECES {
+                    s.queued[p] = true;
+                    self.again.push_back((frame, p as u16));
                 }
             }
         }
@@ -426,6 +450,11 @@ impl VideoOut {
         let mut out = Vec::new();
         let dt = now.saturating_sub(self.budget_at).min(20_000);
         self.budget_at = now;
+        // Half the speed on top, and up to a second's worth at once for a
+        // bad moment.
+        let most = self.rate.bps / 8.0;
+        self.again_budget = (self.again_budget + most * 0.5 * dt as f64 / 1e6).min(most);
+        self.trim(now);
         if self.fresh.is_empty() && self.again.is_empty() {
             self.budget = (3 * PIECE) as f64;
             return out;
@@ -433,7 +462,12 @@ impl VideoOut {
         self.budget = (self.budget + self.pace() * dt as f64 / 8e6).min(64.0 * PIECE as f64);
         while self.budget > 0.0 {
             // Missing pieces first: a whole frame waits for them.
-            let (item, again) = match self.again.pop_front() {
+            let again = if self.again_budget > 0.0 {
+                self.again.pop_front()
+            } else {
+                None
+            };
+            let (item, again) = match again {
                 Some(i) => (i, true),
                 None => match self.fresh.pop_front() {
                     Some(i) => (i, false),
@@ -445,6 +479,9 @@ impl VideoOut {
                 continue;
             };
             let p = item.1 as usize;
+            if again {
+                s.queued[p] = false;
+            }
             let part = &s.data[p * PIECE..((p + 1) * PIECE).min(s.data.len())];
             let mut b = Vec::with_capacity(HEAD + part.len());
             b.push(self.stream);
@@ -460,6 +497,9 @@ impl VideoOut {
             self.packet_no = no.wrapping_add(1);
             self.stats.resent += again as u64;
             self.budget -= b.len() as f64;
+            if again {
+                self.again_budget -= b.len() as f64;
+            }
             out.push(b);
         }
         out
@@ -569,13 +609,17 @@ impl VideoIn {
         }
         // Nothing older than a key frame is any use while waiting for one.
         let ahead = self.next.or(self.waiting.keys().next().copied());
-        if ahead.is_some_and(|n| frame > n.saturating_add(600)) {
+        if ahead.is_some_and(|n| frame > n.saturating_add(MAX_SPAN)) {
             // Far ahead: what came before is gone.
             self.drop_waiting();
         }
-        if !self.waiting.contains_key(&frame)
-            && (self.waiting.len() >= MAX_WAITING
-                || self.waiting_bytes + part.len() > MAX_WAITING_BYTES)
+        let last = self.waiting.keys().next_back().copied();
+        if last.is_some_and(|n| n > frame.saturating_add(MAX_SPAN)) {
+            // Far behind everything else: no packet is that late.
+            return true;
+        }
+        if self.waiting_bytes + part.len() > MAX_WAITING_BYTES
+            || (self.waiting.len() >= MAX_WAITING && !self.waiting.contains_key(&frame))
         {
             self.drop_waiting();
         }
@@ -755,6 +799,15 @@ impl VideoIn {
             && now.saturating_sub(self.stuck_since) > GIVE_UP_US.max(rtt_us * 3)
         {
             self.drop_waiting();
+        }
+        if self.next.is_none() {
+            let was = self.waiting.len();
+            self.waiting
+                .retain(|_, p| now.saturating_sub(p.last_at) < STALE_US);
+            if self.waiting.len() < was {
+                self.stats.lost += (was - self.waiting.len()) as u64;
+                self.waiting_bytes = self.waiting.values().map(bytes_in).sum();
+            }
         }
         if self.need_key && !self.key_asked {
             self.key_asked = true;
@@ -1080,6 +1133,75 @@ mod tests {
             assert!((300_000..=5_000_000).contains(&o.bps()));
             assert!(o.again.len() <= 2 * MAX_PIECES);
         }
+    }
+
+    /// A piece as a sender who doesn't play fair writes it.
+    fn piece(frame: u32, key: bool, piece: usize, pieces: usize) -> Vec<u8> {
+        let mut b = vec![1, VP9 << 4 | key as u8];
+        b.extend_from_slice(&frame.to_le_bytes());
+        b.extend_from_slice(&(piece as u16).to_le_bytes());
+        b.extend_from_slice(&(pieces as u16).to_le_bytes());
+        b.resize(HEAD + PIECE, 0);
+        b
+    }
+
+    #[test]
+    fn wild_frame_numbers_and_unfinished_frames_cost_little() {
+        let mut i = VideoIn::default();
+        // Two frames as far apart as can be, the key frame last.
+        for (a, b) in [(2_000_000_000, 0), (0, 2_000_000_000), (900, 0), (0, 900)] {
+            i.start_over();
+            let t = std::time::Instant::now();
+            i.packet(5_000_000, &piece(a, false, 0, 2), Some(0));
+            i.packet(5_000_000, &piece(b, true, 0, 2), Some(0));
+            i.report(5_020_000, 10_000);
+            assert!(t.elapsed().as_millis() < 50, "{a} {b}: {:?}", t.elapsed());
+        }
+        // Many frames, all but whole, and no key frame ever.
+        let mut i = VideoIn::default();
+        for p in 0..600 {
+            for f in 0..MAX_WAITING as u32 {
+                i.packet(6_000_000, &piece(f, false, p, MAX_PIECES), Some(0));
+                assert!(i.waiting_bytes <= MAX_WAITING_BYTES);
+            }
+        }
+        assert!(i.waiting_bytes > 0);
+        i.report(9_000_000, 10_000);
+        assert_eq!((i.waiting.len(), i.waiting_bytes), (0, 0));
+    }
+
+    #[test]
+    fn a_watcher_that_keeps_asking_gets_no_more_than_its_share() {
+        let bps = 8_000_000;
+        let mut o = VideoOut::new(1, bps, bps);
+        let ask = Report {
+            stream: 1,
+            need_key: false,
+            expected: 0,
+            received: 0,
+            bytes: 0,
+            delay_ms: 0,
+            done: 0,
+            missing: (0..120).map(|k| (k % 60, ALL)).collect(),
+        };
+        let (mut sent, mut took) = (0, std::time::Duration::ZERO);
+        for ms in 0..10_000u64 {
+            let now = 1_000_000 + ms * 1000;
+            // One second of video, then nothing but asking.
+            if ms < 1000 && ms % 17 == 0 {
+                o.push(now, frame(ms, ms == 0, 16_000));
+            }
+            let t = std::time::Instant::now();
+            for _ in 0..20 {
+                o.report(now, &ask, 0);
+            }
+            took += t.elapsed();
+            sent += o.packets(now).iter().map(|p| p.len()).sum::<usize>();
+        }
+        // A second of video, and at most as much again and a half on top.
+        assert!(sent < bps as usize / 8 * 3, "{sent} bytes");
+        assert!(o.kept.is_empty(), "nothing is kept for ever");
+        assert!(took.as_millis() < 2500, "{took:?}");
     }
 
     #[test]

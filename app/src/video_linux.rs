@@ -24,6 +24,7 @@ unsafe extern "C" {
     fn ll_portal_video(handle: *mut c_void) -> *mut c_void;
     fn ll_portal_ended(handle: *mut c_void) -> i32;
     fn ll_portal_free(handle: *mut c_void);
+    fn ll_vcap_active(handle: *mut c_void, on: i32);
     fn ll_vcap_wait(
         handle: *mut c_void,
         n: *mut u64,
@@ -59,6 +60,25 @@ impl Drop for Shared {
 }
 
 impl Eye for Shared {
+    fn rest(&mut self, wait: Duration) -> bool {
+        // SAFETY: a live handle.
+        unsafe { ll_vcap_active(ll_portal_video(self.h), 0) };
+        std::thread::sleep(wait);
+        // SAFETY: a live handle; the last picture is only counted as seen.
+        unsafe {
+            ll_portal_ended(self.h) == 0
+                && ll_vcap_wait(
+                    ll_portal_video(self.h),
+                    &mut self.n,
+                    0,
+                    &mut 0,
+                    &mut 0,
+                    &mut 0,
+                    &mut 0,
+                ) >= 0
+        }
+    }
+
     fn look(&mut self, out: &mut Taken, wait: Duration) -> Look {
         let (mut w, mut h, mut stride, mut red) = (0, 0, 0, 0);
         // SAFETY: a live handle; the numbers are our own.
@@ -66,6 +86,7 @@ impl Eye for Shared {
             if ll_portal_ended(self.h) != 0 {
                 return Look::Gone;
             }
+            ll_vcap_active(ll_portal_video(self.h), 1);
             let ms = wait.as_micros().div_ceil(1000).min(1000) as i32;
             ll_vcap_wait(
                 ll_portal_video(self.h),
@@ -307,10 +328,15 @@ mod tests {
             n += (eye.look(&mut t, Duration::from_millis(50)) == Look::New) as i32;
         }
         assert!(n > 40, "moves smoothly: {n} pictures in a second");
+        // Nobody watches: paused, and then on again with a new picture.
+        for _ in 0..10 {
+            assert!(eye.rest(Duration::from_millis(50)));
+        }
+        assert!(first(eye.as_mut(), 3).is_some(), "it goes on after a rest");
         if how == "end" {
             // The person stops sharing from the desktop's own sign.
             let until = Instant::now() + Duration::from_secs(4);
-            while eye.look(&mut t, Duration::from_millis(50)) != Look::Gone {
+            while eye.rest(Duration::from_millis(50)) {
                 assert!(Instant::now() < until, "the end is noticed");
             }
         }

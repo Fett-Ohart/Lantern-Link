@@ -49,6 +49,11 @@ pub enum Look {
 pub trait Eye: Send {
     /// Wait up to `wait` for a new picture.
     fn look(&mut self, out: &mut Taken, wait: Duration) -> Look;
+
+    /// Nobody watches: take no pictures at all (stop the camera, pause the
+    /// screen) until the next `look`, wait about `wait`, and say whether
+    /// it's still there.
+    fn rest(&mut self, wait: Duration) -> bool;
 }
 
 /// Opens an [`Eye`]. Runs on the sending thread, so it may wait for the
@@ -239,12 +244,11 @@ fn send_loop(s: &SendShared, mut eye: Box<dyn Eye>, card: Option<Arc<Helper>>) -
     let mut failures = 0u32;
     while !s.stop.load(Relaxed) {
         if !s.wanted.load(Relaxed) {
-            // Nobody watches: keep an eye on whether it's still there.
-            if eye.look(&mut taken, Duration::from_millis(200)) == Look::Gone {
+            // Nobody watches: nothing is read, and what was is let go.
+            if !eye.rest(Duration::from_millis(50)) {
                 return gone();
             }
-            have |= taken.format.is_some();
-            std::thread::sleep(Duration::from_millis(100));
+            (taken, have, fresh) = (Taken::default(), false, false);
             planner = Planner::new(wish, s.bps.load(Relaxed).max(1));
             continue;
         }
@@ -426,6 +430,12 @@ struct ShowQueue {
 }
 
 impl ShowQueue {
+    /// Whether another picture may be unpacked.
+    fn room(&self) -> bool {
+        let bytes: usize = self.ready.iter().map(|(_, s)| s.pixels.len()).sum();
+        self.ready.len() < 2 || (self.ready.len() < MAX_AHEAD && bytes < MAX_READY_BYTES)
+    }
+
     /// Go on to the next picture if it's due by `now`.
     fn pass(&mut self, now: u64) -> bool {
         if self.ready.front().is_none_or(|(due, _)| *due > now) {
@@ -434,6 +444,7 @@ impl ShowQueue {
         let shot = self.ready.pop_front().map(|(_, s)| s);
         if let Some(old) = std::mem::replace(&mut self.current, shot)
             && self.spare.len() < 3
+            && old.pixels.capacity() <= MAX_SPARE_BYTES
         {
             self.spare.push(old);
         }
@@ -448,8 +459,12 @@ struct ShowShared {
     n: std::sync::atomic::AtomicU64,
 }
 
-/// Unpacked pictures kept ready ahead of time.
+/// Unpacked pictures kept ready ahead of time: this many, and no more than
+/// two once they take this much memory together (an 8K picture is 133 MB).
 const MAX_AHEAD: usize = 12;
+const MAX_READY_BYTES: usize = 200 << 20;
+/// Memory kept to use again, for each picture: 4K and smaller.
+const MAX_SPARE_BYTES: usize = 40 << 20;
 
 /// Video that comes from one PC, unpacked and ready to show. Dropping it
 /// stops it.
@@ -531,7 +546,7 @@ fn show_loop(s: &ShowShared) {
                 if q.stop {
                     return;
                 }
-                if q.ready.len() < MAX_AHEAD
+                if q.room()
                     && let Some((p, due)) = q.waiting.pop_front()
                 {
                     // One nobody holds any more.
@@ -642,6 +657,11 @@ impl Pretend {
 }
 
 impl Eye for Pretend {
+    fn rest(&mut self, wait: Duration) -> bool {
+        std::thread::sleep(wait);
+        true
+    }
+
     fn look(&mut self, out: &mut Taken, wait: Duration) -> Look {
         let due = self.begun + self.t * 1_000_000 / self.fps as u64;
         let now = now_us();
@@ -801,6 +821,11 @@ mod tests {
 
     struct Still(u32);
     impl Eye for Still {
+        fn rest(&mut self, wait: Duration) -> bool {
+            std::thread::sleep(wait);
+            self.0 = 0;
+            true
+        }
         fn look(&mut self, out: &mut Taken, wait: Duration) -> Look {
             std::thread::sleep(wait);
             self.0 += 1;
@@ -845,6 +870,9 @@ mod tests {
     fn it_stops_by_itself_when_the_source_goes_or_the_person_cancels() {
         struct Closes;
         impl Eye for Closes {
+            fn rest(&mut self, _: Duration) -> bool {
+                false
+            }
             fn look(&mut self, _: &mut Taken, _: Duration) -> Look {
                 Look::Gone
             }
@@ -916,6 +944,66 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         assert!(shown.count() > before);
         assert_eq!(shown.picture(now_us()).unwrap().w, 320);
+    }
+
+    #[test]
+    fn huge_pictures_dont_fill_the_memory() {
+        let mut q = ShowQueue::default();
+        let shot = |w: usize, h: usize| {
+            Arc::new(Shot {
+                n: 1,
+                w,
+                h,
+                pixels: vec![0; w * h * 4],
+            })
+        };
+        while q.room() {
+            q.ready.push_back((5, shot(1920, 1080)));
+        }
+        assert_eq!(q.ready.len(), 12, "plenty for a usual picture");
+        q.ready.clear();
+        while q.room() {
+            q.ready.push_back((5, shot(7680, 4320)));
+        }
+        assert_eq!(q.ready.len(), 2);
+        while q.pass(9) {}
+        assert!(q.spare.is_empty(), "big ones aren't kept to use again");
+    }
+
+    #[test]
+    fn nothing_is_read_while_nobody_watches() {
+        struct Counts(Arc<AtomicU32>, Pretend);
+        impl Eye for Counts {
+            fn look(&mut self, out: &mut Taken, wait: Duration) -> Look {
+                self.0.fetch_add(1, Relaxed);
+                self.1.look(out, wait)
+            }
+            fn rest(&mut self, wait: Duration) -> bool {
+                self.1.rest(wait)
+            }
+        }
+        let n = Arc::new(AtomicU32::new(0));
+        let c = n.clone();
+        let out = Sending::start(
+            Box::new(move |_| Ok(Box::new(Counts(c, Pretend::new(320, 180, 60))))),
+            HD,
+            None,
+        );
+        out.set_room(3_000_000, 0);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!((out.state(), n.load(Relaxed)), (SendState::On, 0));
+        out.set_wanted(true);
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(n.load(Relaxed) > 3);
+        out.set_wanted(false);
+        std::thread::sleep(Duration::from_millis(150));
+        let was = n.load(Relaxed);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(n.load(Relaxed), was);
+        out.set_wanted(true);
+        std::thread::sleep(Duration::from_millis(400));
+        while out.take().is_some_and(|p| !p.key) {}
+        assert!(n.load(Relaxed) > was);
     }
 
     #[test]

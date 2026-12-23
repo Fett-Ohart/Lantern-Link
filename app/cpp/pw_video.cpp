@@ -16,6 +16,7 @@
 #include <cstdint>
 
 extern "C" {
+void ll_vcap_active(void *handle, int on);
 void *ll_vcap_new(int fd, std::uint32_t node);
 int ll_vcap_wait(void *handle, std::uint64_t *n, int ms, std::uint32_t *w, std::uint32_t *h, std::uint32_t *stride, int *red_first);
 std::size_t ll_vcap_copy(void *handle, std::uint8_t *out, std::size_t room);
@@ -80,6 +81,7 @@ struct Video {
     std::uint32_t w = 0, h = 0, stride = 0;
     bool red_first = false;
     std::uint64_t n = 0;
+    bool active = true;  // only the reader's thread asks
 };
 
 void on_state(void *data, pw_stream_state, pw_stream_state state, const char *) {
@@ -301,6 +303,18 @@ void *ll_vcap_new(int fd, std::uint32_t node) {
         return nullptr;
     }
     return v;
+}
+
+// Pause the desktop's pictures while nobody watches, or go on. After a pause
+// the desktop starts with a whole picture.
+void ll_vcap_active(void *handle, int on) {
+    auto *v = static_cast<Video *>(handle);
+    if (!v || v->active == (on != 0)) return;
+    auto &a = api();
+    a.lock(v->loop);
+    a.stream_active(v->stream, on != 0);
+    a.unlock(v->loop);
+    v->active = on != 0;
 }
 
 // Wait for a picture newer than number *n: 1 when there is one, 0 when not

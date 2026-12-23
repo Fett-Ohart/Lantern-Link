@@ -1912,7 +1912,12 @@ impl Engine {
                     }
                 }
             });
-        let video = video::Video::new(opts.video, opts.dir.as_deref(), &mut settings);
+        let video = video::Video::new(
+            opts.video,
+            opts.dir.as_deref(),
+            &mut settings,
+            !blocked.settings,
+        );
         let state = Arc::new(Mutex::new(State {
             bind: opts.bind,
             find_at: opts.find_at,

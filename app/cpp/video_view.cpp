@@ -11,6 +11,10 @@
 #include "video_view.h"
 
 #include <QtCore/QByteArray>
+#include <QtDBus/QDBusConnection>
+#include <QtDBus/QDBusMessage>
+#include <QtDBus/QDBusPendingCallWatcher>
+#include <QtDBus/QDBusPendingReply>
 #include <QtQml/qqml.h>
 #include <QtQuick/QQuickWindow>
 #include <QtQuick/QSGSimpleTextureNode>
@@ -56,12 +60,52 @@ void LanternVideoView::setPc(const QString &pc) {
     m_picture = QImage();
     m_new = true;
     if (!m_size.isEmpty()) {
-        m_size = QSize();
+        m_size = QSize(0, 0);
         Q_EMIT pictureChanged();
     }
     pc.isEmpty() ? m_timer.stop() : m_timer.start();
     Q_EMIT pcChanged();
     update();
+}
+
+namespace {
+QDBusMessage saver(const char *method) {
+    return QDBusMessage::createMethodCall(QStringLiteral("org.freedesktop.ScreenSaver"), QStringLiteral("/org/freedesktop/ScreenSaver"), QStringLiteral("org.freedesktop.ScreenSaver"), QString::fromLatin1(method));
+}
+void let_go(quint32 cookie) {
+    auto m = saver("UnInhibit");
+    m << cookie;
+    QDBusConnection::sessionBus().asyncCall(m);
+}
+} // namespace
+
+LanternVideoView::~LanternVideoView() { setAwake(false); }
+
+// Every desktop has this; where one doesn't, nothing happens. The desktop
+// also lets go by itself when the app ends.
+void LanternVideoView::setAwake(bool on) {
+    if (on == m_awake) return;
+    m_awake = on;
+    if (on) {
+        auto m = saver("Inhibit");
+        m << QStringLiteral("Lantern Link") << QStringLiteral("Watching video");
+        // Kept by the answer, which may come after this view is gone.
+        auto mine = m_cookie = std::make_shared<quint32>(0);
+        auto *w = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(m));
+        std::weak_ptr<quint32> held = mine;
+        connect(w, &QDBusPendingCallWatcher::finished, w, [w, held] {
+            const QDBusPendingReply<quint32> r = *w;
+            if (!r.isError()) {
+                if (const auto c = held.lock()) *c = r.value();
+                else let_go(r.value());
+            }
+            w->deleteLater();
+        });
+    } else {
+        if (*m_cookie) let_go(*m_cookie);
+        m_cookie = std::make_shared<quint32>(0);
+    }
+    Q_EMIT awakeChanged();
 }
 
 void LanternVideoView::look() {

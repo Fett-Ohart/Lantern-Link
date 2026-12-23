@@ -385,6 +385,8 @@ struct Camera {
     h: usize,
     stride: usize,
     last: u64,
+    /// The camera gives pictures (its light is on).
+    on: bool,
 }
 
 // SAFETY: the maps belong to this camera alone and are only read through it.
@@ -392,8 +394,7 @@ unsafe impl Send for Camera {}
 
 impl Drop for Camera {
     fn drop(&mut self) {
-        let mut kind = CAPTURE;
-        let _ = ask(&self.f, STREAMOFF, &mut kind);
+        self.stop();
         for m in &self.maps {
             // SAFETY: mapped by `start`, unmapped once.
             unsafe { munmap(m.at, m.len) };
@@ -451,6 +452,7 @@ fn start(path: &str) -> std::io::Result<Camera> {
         h: fmt.height as usize,
         stride: (fmt.bytesperline as usize).max(least),
         last: now_us(),
+        on: false,
     };
     for index in 0..r.count.min(32) {
         let mut b = Buffer {
@@ -476,15 +478,25 @@ fn start(path: &str) -> std::io::Result<Camera> {
             return Err(std::io::Error::last_os_error());
         }
         cam.maps.push(Mapped { at, len });
-        ask(&cam.f, QBUF, &mut b)?;
     }
-    let mut kind = CAPTURE;
-    ask(&cam.f, STREAMON, &mut kind)?;
+    // Shows now that it works; it rests until someone watches.
+    cam.go()?;
     Ok(cam)
 }
 
 impl Eye for Camera {
+    fn rest(&mut self, wait: Duration) -> bool {
+        self.stop();
+        std::thread::sleep(wait);
+        // An unplugged camera doesn't answer any more.
+        let mut c: Capability = zero();
+        ask(&self.f, QUERYCAP, &mut c).is_ok()
+    }
+
     fn look(&mut self, out: &mut Taken, wait: Duration) -> Look {
+        if !self.on && self.go().is_err() {
+            return Look::Gone;
+        }
         let mut p = PollFd {
             fd: self.f.as_raw_fd(),
             events: 1,
@@ -542,6 +554,31 @@ impl Eye for Camera {
 }
 
 impl Camera {
+    /// Start giving pictures.
+    fn go(&mut self) -> std::io::Result<()> {
+        for index in 0..self.maps.len() as u32 {
+            let mut b = Buffer {
+                index,
+                kind: CAPTURE,
+                memory: MMAP,
+                ..zero()
+            };
+            ask(&self.f, QBUF, &mut b)?;
+        }
+        let mut kind = CAPTURE;
+        ask(&self.f, STREAMON, &mut kind)?;
+        (self.on, self.last) = (true, now_us());
+        Ok(())
+    }
+
+    /// Stop: the camera's light goes off, and every buffer is ours again.
+    fn stop(&mut self) {
+        if std::mem::take(&mut self.on) {
+            let mut kind = CAPTURE;
+            let _ = ask(&self.f, STREAMOFF, &mut kind);
+        }
+    }
+
     fn read(&self, m: &Mapped, used: usize, out: &mut Taken) -> bool {
         let used = used.min(m.len);
         // SAFETY: `used` bytes of a live map the kernel isn't writing to
