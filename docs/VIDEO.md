@@ -40,6 +40,11 @@ another, beside the sound. This is how it works and what it promises.
      server (`app/src/x11.rs`). A window is read on its own, so what covers
      it isn't shown.
    - Cameras: straight from the kernel, V4L2 (`app/src/camera.rs`).
+   On Windows (`crates/lantern-link-windows/src/video_win.rs`, no driver):
+   - Screens and windows: Windows.Graphics.Capture (Windows 10 version 1903
+     and newer, `cpp/video.cpp`), and the older GDI way where that's missing.
+     Windows may draw a yellow line around what's shown.
+   - Cameras: Media Foundation.
 2. **Packing it.** `crates/lantern-video` turns it into VP9 with our copy of
    libvpx, off the engine's thread. It makes the picture smaller or slower by
    itself when the PC or the network can't keep up: "Games and video" keeps
@@ -56,7 +61,9 @@ another, beside the sound. This is how it works and what it promises.
    slower, the sound waits for it, by 120 ms at most.
 5. **Other apps.** On Linux a watched picture is also a camera called
    "Lantern Link: video from ..." (PipeWire), for apps like OBS. It's only
-   fed while an app uses it.
+   fed while an app uses it. Windows lets only signed parts installed for
+   the whole PC add a camera, so there the video has a window of its own with
+   nothing but the picture in it, which OBS can capture as it is.
 
 ## AV1 on graphics cards
 
