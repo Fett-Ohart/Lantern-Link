@@ -21,11 +21,11 @@
 // - A capture of a chosen device keeps no sound while any other device feeds
 //   it, and ends when it isn't joined to its own within a few seconds, so
 //   the engine opens it again.
-// - Everything you hear follows the default output, but only takes what an
-//   output plays, never a microphone.
-// - An "apps" sink and a "from" source go quiet while they are the PC's
-//   default device only because there is no other one: then every app would
-//   use them without anyone picking them.
+// - Everything you hear takes what the default output plays, never another
+//   one and never a microphone.
+// - An "apps" sink and a "from" source go quiet while an app is joined to
+//   them that nobody pointed there, as happens when there is no other
+//   device left. A silent device then takes that app in.
 //
 // Each stream keeps a short store of samples (at most half a second; older
 // sound is dropped and counted). Nothing here touches the network.
@@ -79,6 +79,7 @@ int ll_sound_works(void) { return 0; }
 
 #include <atomic>
 #include <chrono>
+#include <thread>
 
 #include "pw_api.h"
 #include "pw_watch.h"
@@ -187,33 +188,38 @@ struct Stream {
     std::atomic<bool> off{true};
     Clock::time_point off_since = Clock::now();
     bool was_fed = false;
+    bool wrong = false; // joined to something it shouldn't be
     bool unsure = false; // it was open before the list was read again
 };
 
 // Look again at what a stream is joined to.
 void look(Stream *s) {
-    const Watch &w = s->watch;
-    std::uint32_t me = s->stream ? api().stream_node(s->stream) : PW_ID_ANY;
-    const bool known = me != PW_ID_ANY && w.synced;
-    // Nothing counts before its own device has fed it once: silence from
+    Watch &w = s->watch;
+    w.me = s->stream ? api().stream_node(s->stream) : PW_ID_ANY;
+    const bool known = w.me != PW_ID_ANY && w.synced;
+    bool any = false;
+    const Watch::Fit fit = known ? w.all(any) : Watch::Unsure;
+    // Nothing counts before a picked device has fed it once: silence from
     // before that isn't that device's.
-    const bool waits = w.kind == Watch::Named && !s->was_fed && !w.right(me);
-    const bool clean = known && w.sure() && !w.wrong(me) && !w.by_itself() && !waits;
-    // (Only reading the list of default devices again takes no extra time.)
-    if (!w.sure()) {
+    const bool waits = w.kind == Watch::Named && !s->was_fed && !any;
+    const bool unsure = !known || !w.sure() || fit == Watch::Unsure;
+    const bool clean = !unsure && fit == Watch::Yes && !waits;
+    // (Only asking again takes no extra time.)
+    if (unsure) {
         s->unsure = s->unsure || s->open.load();
     } else {
         if (clean && !s->open.load() && !s->unsure) s->clean_from = Clock::now() + kSettle;
+        if (!clean && (s->open.load() || s->unsure)) s->store.clear();
         s->unsure = false;
     }
-    if (!clean && w.sure() && s->open.load()) s->store.clear();
     s->open.store(clean);
-    // One device: it has to be fed by it. The others are fine unfed.
-    const bool fed = clean && (w.kind != Watch::Named || w.right(me));
-    if (!w.sure() && !s->off.load()) return;
+    s->wrong = known && fit == Watch::No;
+    if (s->wrong) w.follow_default();
+    // A capture has to be fed; a device of Link's own is fine unfed.
+    const bool fed = clean && (w.device() || any);
     if (!fed && !s->off.load()) s->off_since = Clock::now();
     s->off.store(!fed);
-    s->was_fed = s->was_fed || fed;
+    s->was_fed = s->was_fed || (fed && any);
     // The device was there and went away (unplugged, or PipeWire restarted).
     if (s->was_fed && !w.there()) s->dead.store(true);
 }
@@ -224,6 +230,15 @@ bool off_for(Stream *s, Clock::duration t) {
     auto &a = api();
     a.lock(s->loop);
     const bool yes = s->off.load() && Clock::now() - s->off_since > t;
+    a.unlock(s->loop);
+    return yes;
+}
+
+bool is_wrong(Stream *s) {
+    if (!s->loop) return false;
+    auto &a = api();
+    a.lock(s->loop);
+    const bool yes = s->wrong;
     a.unlock(s->loop);
     return yes;
 }
@@ -319,6 +334,13 @@ void free_stream(Stream *s) {
     auto &a = api();
     if (s->loop) {
         a.lock(s->loop);
+        // See `Watch::busy`. A few milliseconds, unless PipeWire hangs.
+        const auto until = Clock::now() + std::chrono::milliseconds(500);
+        while (s->watch.busy() && !s->dead.load() && Clock::now() < until) {
+            a.unlock(s->loop);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            a.lock(s->loop);
+        }
         s->watch.stop();
         if (s->stream) a.stream_destroy(s->stream);
         s->stream = nullptr;
@@ -330,13 +352,12 @@ void free_stream(Stream *s) {
 }
 
 // Start a stream on its own loop thread, or give back nullptr.
-Stream *open_stream(pw_properties *props, const pw_stream_events &events, pw_direction dir, pw_stream_flags flags, Watch::Kind kind, const char *target, const char *role = "", const char *stand_in = "") {
+Stream *open_stream(pw_properties *props, const pw_stream_events &events, pw_direction dir, pw_stream_flags flags, Watch::Kind kind, const char *target, const char *stand_in = "") {
     auto &a = api();
     if (!props) return nullptr;
     Stream *s = new Stream;
     s->watch.kind = kind;
     s->watch.target = target;
-    s->watch.role = role;
     s->watch.stand_in = stand_in;
     s->watch.changed = [s] { look(s); };
     s->loop = a.loop_new("lantern-link-sound", nullptr);
@@ -422,8 +443,12 @@ void *ll_capture_new(const char *target, int capture_sink) {
     pw_properties *props = a.props_new(
         PW_KEY_MEDIA_TYPE, "Audio",
         PW_KEY_MEDIA_CATEGORY, "Capture",
-        // No role: WirePlumber remembers which device a stream was moved to
-        // by its role, so another app's choice would count for this one.
+        // WirePlumber remembers which device a stream was moved to by its
+        // role, else by this: so neither another app's choice nor that for
+        // another kind of capture counts for this one.
+        PW_KEY_APP_ID, !capture_sink ? "lantern-link.microphone" : target && *target ? "lantern-link.mix" : "lantern-link.everything",
+        // What was picked here isn't moved elsewhere (WirePlumber 0.5).
+        "node.dont-move", "true",
         PW_KEY_STREAM_CAPTURE_SINK, capture_sink ? "true" : "false",
         PW_KEY_APP_NAME, "Lantern Link",
         PW_KEY_NODE_NAME, "lantern_link.send",
@@ -461,7 +486,7 @@ void *ll_sink_new(const char *node_name, const char *description, const char *st
         nullptr);
     auto flags = static_cast<pw_stream_flags>(PW_STREAM_FLAG_MAP_BUFFERS);
     if (props) a.props_set(props, PW_KEY_PRIORITY_SESSION, stand_in && *stand_in ? kLast : kBeforeLast);
-    return open_stream(props, in_events(), PW_DIRECTION_INPUT, flags, Watch::Device, node_name, "audio.sink", stand_in ? stand_in : "");
+    return open_stream(props, in_events(), PW_DIRECTION_INPUT, flags, Watch::Sink, node_name, stand_in ? stand_in : "");
 }
 
 void *ll_source_new(const char *node_name, const char *description, const char *stand_in) {
@@ -477,7 +502,7 @@ void *ll_source_new(const char *node_name, const char *description, const char *
         nullptr);
     auto flags = static_cast<pw_stream_flags>(PW_STREAM_FLAG_MAP_BUFFERS);
     if (props) a.props_set(props, PW_KEY_PRIORITY_SESSION, stand_in && *stand_in ? kLast : kBeforeLast);
-    return open_stream(props, out_events(), PW_DIRECTION_OUTPUT, flags, Watch::Device, node_name, "audio.source", stand_in ? stand_in : "");
+    return open_stream(props, out_events(), PW_DIRECTION_OUTPUT, flags, Watch::Source, node_name, stand_in ? stand_in : "");
 }
 
 std::size_t ll_take(void *handle, std::int16_t *out, std::size_t samples) {
@@ -504,30 +529,32 @@ int ll_alive(void *handle) {
     Stream *s = static_cast<Stream *>(handle);
     if (!s || s->dead.load()) return 0;
     // Not joined where it should be for too long: it's over, and the engine
-    // opens it again. (A device of Link's own has nowhere else to go.)
-    if (s->watch.kind != Watch::Device && off_for(s, kPatience)) {
+    // opens it again. (A device of Link's own has nowhere else to go, and
+    // everything you hear waits for speakers to come.)
+    if (!s->watch.device() && off_for(s, kPatience) && (s->watch.kind == Watch::Named || is_wrong(s))) {
         s->dead.store(true);
         return 0;
     }
     return 1;
 }
 
-// 1 while nothing passes, for long enough to tell the person, because it
-// isn't joined where it should be.
+// Why nothing passes, once that's for long enough to tell the person: 1, it
+// isn't joined where it should be; 2, there's nothing to join it to; else 0.
 int ll_held(void *handle) {
     Stream *s = static_cast<Stream *>(handle);
-    return s && off_for(s, kTell) ? 1 : 0;
+    if (!s || !off_for(s, kTell)) return 0;
+    return is_wrong(s) ? 1 : 2;
 }
 
-// 1 while this device needs its silent stand-in to be there: nothing else
-// is left to be the PC's default device.
+// 1 while this device needs its silent stand-in to be there, to take in what
+// would come here without anyone pointing it here.
 int ll_needs_stand_in(void *handle) {
     Stream *s = static_cast<Stream *>(handle);
     if (!s || !s->loop) return 0;
     auto &a = api();
     a.lock(s->loop);
     s->watch.turn();
-    const bool yes = s->watch.by_itself() || s->watch.now.stand_in;
+    const bool yes = s->watch.wants_stand_in();
     a.unlock(s->loop);
     return yes ? 1 : 0;
 }

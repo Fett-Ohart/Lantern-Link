@@ -382,6 +382,12 @@ class PairingOnRealLink(unittest.TestCase):
         # A pick says which one the window showed there.
         pick.activated.emit(1)
         self.assertIn(("setMic", [PEER["id"], 1, "Headset microphone"]), [(c[0], list(c[1])) for c in CORE.calls])
+        # The same for what comes in.
+        silent = "An app uses this sound as its microphone without being pointed at it, so it's kept silent."
+        CORE.state["peers"] = [dict(PEER, source="mic", mic=-1, playNote=silent)]
+        wait(300)
+        self.assertIn(silent, visible_texts(self.win.contentItem()))
+        self.assertNotIn(gone, visible_texts(self.win.contentItem()))
         CORE.state["mics"] = []
         wait(300)
         self.assertEqual(pick.property("displayText"), "No microphones found")

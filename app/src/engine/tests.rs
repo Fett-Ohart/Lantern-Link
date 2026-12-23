@@ -1671,6 +1671,7 @@ fn a_pc_that_plays_nothing_doesnt_get_this_pcs_microphone_opened() {
     let id_a = snap(&b)["peers"][0]["id"].as_str().unwrap().to_string();
     let id_b = snap(&a)["peers"][0]["id"].as_str().unwrap().to_string();
     a.e.call("setSource", &[json!(id_b), json!("mic")]);
+    a.e.call("setMic", &[json!(id_b), json!(0)]);
     wait_for("the microphone to open", 10, || {
         a.e.with(|s| !s.ins.is_empty())
     });
@@ -2582,14 +2583,14 @@ fn what_was_picked_is_sent_or_nothing_is() {
         ..Devices::default()
     }));
     let held = Arc::new(AtomicBool::new(false));
-    struct Held(FakeIn, Arc<AtomicBool>);
-    impl SoundIn for Held {
+    struct Quiet(FakeIn, Arc<AtomicBool>);
+    impl SoundIn for Quiet {
         fn take_block(&mut self) -> Option<Vec<i16>> {
             let b = self.0.take_block();
-            b.filter(|_| !self.held())
+            b.filter(|_| self.held().is_none())
         }
-        fn held(&self) -> bool {
-            self.1.load(Ordering::Relaxed)
+        fn held(&self) -> Option<Held> {
+            self.1.load(Ordering::Relaxed).then_some(Held::Wrong)
         }
     }
     let a = {
@@ -2602,7 +2603,7 @@ fn what_was_picked_is_sent_or_nothing_is() {
         sound.open_in = Box::new(move |k| {
             h.opened_in.lock().unwrap().push(k.clone());
             let (t, since) = (0, Instant::now());
-            Some(Box::new(Held(FakeIn { t, since }, quiet.clone())))
+            Some(Box::new(Quiet(FakeIn { t, since }, quiet.clone())))
         });
         let key = dir.join("link-key");
         let e = Engine::start(Options {
@@ -2635,15 +2636,21 @@ fn what_was_picked_is_sent_or_nothing_is() {
     let mic = |n: &str| vec![InKind::Mic(n.into())];
     wait_for("the list", 5, || snap(&a)["mics"][1] == "B mic");
 
-    // The first one is picked for good, not whichever is first later.
+    // Nobody picked one of the two yet, so neither is opened.
     a.e.call("setSource", &[json!(id), json!("mic")]);
-    wait_for("the first microphone", 10, || open() == mic("a_mic"));
+    assert_eq!(peer()["mic"].as_i64(), Some(-1));
+    assert!(note().starts_with("Pick a microphone."));
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!(a.heard.opened_in.lock().unwrap().iter()).any(|k| matches!(k, InKind::Mic(_))));
+    // The one picked stays picked, not whichever has its place later.
+    let pick = |i: usize, l: &str| a.e.call("setMic", &[json!(id), json!(i), json!(l)]);
+    assert_eq!(pick(0, "A mic"), json!(true));
+    wait_for("the microphone", 10, || open() == mic("a_mic"));
     assert_eq!((peer()["mic"].as_i64(), note().as_str()), (Some(0), ""));
     there.lock().unwrap().mics.insert(0, one("0_mic", "0 mic"));
     wait_for("the new list", 10, || snap(&a)["mics"][0] == "0 mic");
     assert_eq!((peer()["mic"].as_i64(), open()), (Some(1), mic("a_mic")));
     // A click on a list that has changed since picks nothing.
-    let pick = |i: usize, l: &str| a.e.call("setMic", &[json!(id), json!(i), json!(l)]);
     assert_eq!(pick(1, "B mic"), json!(false));
     assert_eq!(pick(2, "B mic"), json!(true));
     wait_for("the other microphone", 10, || open() == mic("b_mic"));
