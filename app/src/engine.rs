@@ -393,7 +393,10 @@ impl State {
             return;
         }
         // Made anew when it isn't there, which paired PCs don't know.
-        let gone = !self.saved.is_empty() && self.key_path().is_some_and(|p| !p.exists());
+        let gone = !self.saved.is_empty()
+            && self
+                .key_path()
+                .is_some_and(|p| matches!(p.try_exists(), Ok(false)));
         let made = (self.make_lock)();
         if gone && made.is_ok() && self.key_path().is_some_and(|p| p.exists()) {
             self.lost = KEY_LOST;
