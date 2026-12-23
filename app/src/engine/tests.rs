@@ -2352,6 +2352,32 @@ fn a_graphics_card_that_cannot_help_leaves_video_working() {
 }
 
 #[test]
+fn only_what_watch_was_pressed_for_is_watched_and_nothing_is_read_without_link() {
+    let (a, b, to_b, to_a) = two_with_video("videoother");
+    assert_eq!(start(&a, &to_b, "screen", "s1"), "");
+    wait_for("the offer", 8, || video(&b)["offered"] == "screen");
+    b.e.call("videoWatch", &[json!(to_a), json!(true)]);
+    pictures(&b, &to_a, 3);
+    // Another thing: it's offered, but not watched until someone presses.
+    assert_eq!(start(&a, &to_b, "camera", "c1"), "");
+    wait_for("the other offer", 8, || video(&b)["offered"] == "camera");
+    wait_for("watching to stop", 5, || video(&b)["watching"] == false);
+    wait_for("nobody to watch", 5, || video(&a)["out"] == "waiting");
+    let read = || a.e.with(|s| s.video.reads());
+    assert!(!read());
+    b.e.call("videoWatch", &[json!(to_a), json!(true)]);
+    pictures(&b, &to_a, 3);
+    assert!(read());
+    // Link itself stops and can't come back for a while.
+    a.e.with(|s| {
+        s.stop_link();
+        s.link_retry = u64::MAX;
+    });
+    wait_for("nothing to be read", 2, || !read());
+    assert_ne!(video(&a)["out"], "", "still offered for when it's back");
+}
+
+#[test]
 fn video_stays_off_after_a_long_break() {
     let (a, b, to_b, to_a) = two_with_video("videobreak");
     let begin = || {

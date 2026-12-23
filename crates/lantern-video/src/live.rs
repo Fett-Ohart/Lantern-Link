@@ -183,6 +183,11 @@ impl Sending {
         }
     }
 
+    /// Whether it's being read and packed now.
+    pub fn wanted(&self) -> bool {
+        self.s.wanted.load(Relaxed)
+    }
+
     /// The next picture starts afresh.
     pub fn want_key(&self) {
         self.s.key.store(true, Relaxed);
