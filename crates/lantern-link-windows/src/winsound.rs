@@ -100,6 +100,14 @@ fn record(sources: Vec<Source>, app: Option<(u32, String)>, shared: Arc<Shared>)
             shared.dead.store(true, Ordering::Relaxed);
             return;
         };
+        // It may have closed meanwhile, and its number be another's.
+        if app
+            .as_ref()
+            .is_some_and(|(pid, key)| !wasapi::is_app(*pid, key))
+        {
+            shared.dead.store(true, Ordering::Relaxed);
+            return;
+        }
         let mut conv = Converter::new(cap.format);
         let rate = u64::from(cap.format.rate);
         let start = Instant::now();
@@ -199,23 +207,28 @@ fn listed(list: Result<Vec<(String, String)>, String>) -> Option<Vec<Device>> {
         .into_iter()
         .map(|(label, name)| Device { name, label })
         .collect();
-    v.sort_by_key(|d| d.label.to_lowercase());
+    v.sort_by_key(|d| (d.label.to_lowercase(), d.name.clone()));
+    // Two with the same name: tell them apart, always the same way round.
+    for i in (1..v.len()).rev() {
+        let same = |j: &usize| v[*j].label == v[i].label;
+        let before = (0..i).filter(same).count();
+        if before > 0 {
+            v[i].label += &format!(" ({})", before + 1);
+        }
+    }
     Some(v)
 }
 
 fn list_devices() -> Option<Devices> {
     wasapi::com_init();
     let outputs = listed(wasapi::outputs())?;
-    let mics = listed(wasapi::mics()).unwrap_or_default();
+    // (No answer isn't the same as no microphones: then the last list counts.)
+    let mics = listed(wasapi::mics())?;
     let apps = wasapi::sound_apps()
         .into_iter()
-        .map(|exe| Device {
-            label: exe
-                .strip_suffix(".exe")
-                .or(exe.strip_suffix(".EXE"))
-                .unwrap_or(&exe)
-                .to_string(),
-            name: exe,
+        .map(|key| Device {
+            label: wasapi::file_name(&key).to_string(),
+            name: key,
         })
         .collect();
     Some(Devices {
@@ -236,10 +249,10 @@ impl SoundSystem {
                 let sources = match kind {
                     // Everything but Lantern Link itself; older Windows
                     // records the whole default output.
-                    InKind::All => vec![
-                        Source::AllBut(std::process::id()),
-                        Source::Output(String::new()),
-                    ],
+                    InKind::All if wasapi::leaves_apps_out() => {
+                        vec![Source::AllBut(std::process::id())]
+                    }
+                    InKind::All => vec![Source::Output(String::new())],
                     InKind::Mic(id) => vec![Source::Mic(id.clone())],
                     InKind::App(exe) => {
                         let pid = wasapi::find_app(exe)?;

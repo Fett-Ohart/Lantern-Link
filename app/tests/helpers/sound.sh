@@ -13,17 +13,18 @@ T=$1; shift
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 one() {
-    local r=$W/$1; mkdir -m700 "$r" "$r/run" "$r/cfg" "$r/state"
+    # (Short: a socket's whole path has to fit in 107 characters.)
+    local r; r=$(mktemp -d "$W/XXXX"); mkdir -m700 "$r/run" "$r/cfg" "$r/state"
     # WirePlumber's Bluetooth part stops it where there's no login manager.
     mkdir "$r/cfg/wireplumber"
     [ -f /usr/share/wireplumber/wireplumber.conf ] && sed '/bluetooth.lua, type/d' /usr/share/wireplumber/wireplumber.conf > "$r/cfg/wireplumber/wireplumber.conf"
     XDG_RUNTIME_DIR=$r/run XDG_CONFIG_HOME=$r/cfg XDG_STATE_HOME=$r/state HOME=$r \
     timeout 120 dbus-run-session -- bash -c '
         pipewire > /dev/null 2>&1 & a=$!
-        for _ in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/pipewire-0" ] && break; sleep .1; done
+        for _ in $(seq 150); do [ -S "$XDG_RUNTIME_DIR/pipewire-0" ] && break; sleep .1; done
         wireplumber > /dev/null 2>&1 & b=$!
         # Ready when it keeps the list of default devices.
-        for _ in $(seq 50); do pw-metadata 0 2> /dev/null | grep -q "Found" && break; sleep .1; done
+        for _ in $(seq 150); do pw-metadata 0 2> /dev/null | grep -q "Found" && break; sleep .1; done
         sleep .5
         "$0" --ignored --exact --nocapture "$1"; r=$?
         kill $b $a; exit $r' "$T" "$1" > "$W/$1.txt" 2>&1

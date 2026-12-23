@@ -29,13 +29,20 @@ pub enum InKind {
     App(String),
 }
 
+/// Why a stream has been silent for a while.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
+    /// The system joined it to something nobody picked for it.
+    Wrong,
+    /// What it's for isn't there.
+    Nothing,
+}
+
 /// Sound read in Link's 5 ms blocks.
 pub trait SoundIn: Send {
     fn take_block(&mut self) -> Option<Vec<i16>>;
-    /// True once it has been silent for a while because the system joined it
-    /// to something else than was picked (or to nothing).
-    fn held(&self) -> bool {
-        false
+    fn held(&self) -> Option<Held> {
+        None
     }
     /// False once the device went away (it's opened again later).
     fn alive(&self) -> bool {
@@ -48,9 +55,8 @@ pub trait SoundOut: Send {
     fn push(&mut self, samples: &[i16]);
     /// Called on every turn of the engine, also when nothing arrives.
     fn turn(&mut self) {}
-    /// The same as for `SoundIn`: nobody hears it for now.
-    fn held(&self) -> bool {
-        false
+    fn held(&self) -> Option<Held> {
+        None
     }
     fn alive(&self) -> bool {
         true
@@ -150,9 +156,13 @@ impl Pw {
         // SAFETY: a live handle.
         unsafe { ll_alive(self.0) != 0 }
     }
-    fn held(&self) -> bool {
+    fn held(&self) -> Option<Held> {
         // SAFETY: a live handle.
-        unsafe { ll_held(self.0) != 0 }
+        match unsafe { ll_held(self.0) } {
+            0 => None,
+            1 => Some(Held::Wrong),
+            _ => Some(Held::Nothing),
+        }
     }
     fn needs_stand_in(&self) -> bool {
         // SAFETY: a live handle.
@@ -174,11 +184,11 @@ const STAND_IN_FOR: Duration = Duration::from_secs(2);
 
 #[cfg(not(windows))]
 /// One of Lantern Link's own devices. Without other speakers (they were
-/// unplugged, say) the system makes "Lantern Link: to <PC>" the default,
-/// and every app would play into it without anyone picking it; the same
-/// goes for "from <PC>" on a PC without a microphone. The stream itself goes
-/// quiet then (cpp/pw_link_sound.cpp), and a silent device takes over as the
-/// default, so only the apps pointed at Lantern Link's are left on it.
+/// unplugged, say) the system plays everything into "Lantern Link: to <PC>"
+/// though nobody picked it; the same goes for "from <PC>" on a PC without a
+/// microphone. The stream itself goes quiet then (cpp/pw_link_sound.cpp),
+/// and a silent device takes those apps in, so only the ones pointed at
+/// Lantern Link's are left on it.
 struct Own {
     pw: Pw,
     make: fn() -> Option<Pw>,
@@ -249,7 +259,7 @@ impl SoundIn for Pw {
     fn take_block(&mut self) -> Option<Vec<i16>> {
         take_block(self)
     }
-    fn held(&self) -> bool {
+    fn held(&self) -> Option<Held> {
         Pw::held(self)
     }
     fn alive(&self) -> bool {
@@ -263,7 +273,7 @@ impl SoundIn for Own {
         self.turn();
         take_block(&self.pw)
     }
-    fn held(&self) -> bool {
+    fn held(&self) -> Option<Held> {
         self.pw.held()
     }
     fn alive(&self) -> bool {
@@ -280,7 +290,7 @@ impl SoundOut for Own {
     fn turn(&mut self) {
         Own::turn(self);
     }
-    fn held(&self) -> bool {
+    fn held(&self) -> Option<Held> {
         self.pw.held()
     }
     fn alive(&self) -> bool {
@@ -668,7 +678,7 @@ mod live {
     const RAW: [&str; 6] = ["--rate", "48000", "--channels", "2", "--format", "s16"];
     fn play(into: Option<&str>, peak: i16) -> Player {
         let mut c = Command::new("pw-cat");
-        c.arg("-p").args(RAW);
+        c.args(["-p", "--latency", "10ms"]).args(RAW);
         if let Some(t) = into {
             c.args(["--target", t]);
         }
@@ -715,7 +725,7 @@ mod live {
                 "create-node",
                 "adapter",
                 &format!(
-                    "{{ factory.name=support.null-audio-sink node.name={name} media.class=Audio/Sink priority.session=1000 object.linger=true audio.position=[FL FR] }}"
+                    "{{ factory.name=support.null-audio-sink node.name={name} media.class=Audio/Sink node.group=test priority.session=1000 object.linger=true audio.position=[FL FR] }}"
                 ),
             ],
         );
@@ -806,5 +816,201 @@ mod live {
             "LIVE an app with no choice made hears {stray}, one pointed at it {picked}\n{how}"
         );
         assert!(stray < 50 && (1_000..LIMIT).contains(&picked));
+    }
+
+    /// As the PC's sound settings do when the person picks a main device.
+    fn main_device(kind: &str, name: &str) {
+        let key = format!("default.configured.audio.{kind}");
+        let v = format!("{{\"name\":\"{name}\"}}");
+        run("pw-metadata", &["0", &key, &v, "Spa:String:JSON"]);
+    }
+
+    /// A virtual device, as noise removal and equalizers make.
+    struct Virtual(std::process::Child);
+    impl Drop for Virtual {
+        fn drop(&mut self) {
+            let _ = (self.0.kill(), self.0.wait());
+        }
+    }
+    fn through(ins: &str, outs: &str, name: &str) -> Virtual {
+        let c = Command::new("pw-loopback")
+            .args(["--capture-props", ins, "--playback-props", outs])
+            .spawn()
+            .expect("pw-loopback");
+        number(name);
+        Virtual(c)
+    }
+
+    /// A virtual device stays the main one when the real one behind it goes:
+    /// what it gives isn't sent, nor is what comes in every app's microphone.
+    #[test]
+    #[ignore]
+    fn a_virtual_main_device_passes_nothing_on() {
+        sink("test.speakers");
+        let headset = mic("test.headset", 0);
+        let _out = through(
+            "media.class=Audio/Sink node.name=test.virtual",
+            "node.name=test.virtual.out",
+            "test.virtual",
+        );
+        let _in = through(
+            "node.name=test.filter.in",
+            "media.class=Audio/Source node.name=test.filter",
+            "test.filter",
+        );
+        main_device("sink", "test.virtual");
+        main_device("source", "test.filter");
+        let (to, from) = ("lantern_link.to.test", "lantern_link.from.test");
+        let mut ear = Ear::new(InKind::Apps(to.into(), "to test".into()));
+        let _from = mic(from, WRONG);
+        let (_, _) = (number(to), number(from));
+        let _music = play(None, WRONG);
+        let (_, before) = ear.hear(1_500);
+        run("pw-cli", &["destroy", &number("test.speakers")]);
+        drop(headset);
+        let heard = std::thread::spawn(|| record(None, 4_000));
+        let (_, after) = ear.hear(4_000);
+        let heard = heard.join().unwrap();
+        // One app pointed at it is still sent.
+        let chosen = play(Some(to), RIGHT);
+        let (_, picked) = ear.hear(2_500);
+        drop(chosen);
+        println!(
+            "LIVE there {before}, unplugged {after}, an app's microphone {heard}, one app pointed at it {picked}"
+        );
+        assert!(before < 50 && after < 50 && heard < 50);
+        assert!((1_000..LIMIT).contains(&picked));
+    }
+
+    /// Lantern Link was the main output once, and the system goes back to it
+    /// though there are speakers: only the app pointed at it is ever sent.
+    #[test]
+    #[ignore]
+    fn an_earlier_main_output_isnt_picked_again_by_itself() {
+        sink("test.speakers");
+        sink("test.headset");
+        let own = "lantern_link.to.test";
+        let mut ear = Ear::new(InKind::Apps(own.into(), "to test".into()));
+        number(own);
+        ear.hear(500);
+        main_device("sink", own);
+        ear.hear(1_000);
+        main_device("sink", "test.headset");
+        ear.hear(1_000);
+        let _chosen = play(Some(own), RIGHT);
+        let (_, before) = ear.hear(1_500);
+        run("pw-cli", &["destroy", &number("test.headset")]);
+        ear.hear(1_000);
+        let (_, after) = ear.hear(2_000);
+        let music = play(None, WRONG);
+        let (_, both) = ear.hear(3_000);
+        drop(music);
+        println!("LIVE one app {before}, the headset gone {after}, music too {both}");
+        assert!((1_000..LIMIT).contains(&before) && (1_000..LIMIT).contains(&after));
+        assert!(both < LIMIT, "everything was sent");
+    }
+
+    /// What sound settings remember of another capture, or an app that moves
+    /// this one, doesn't change what "Everything you hear" is.
+    #[test]
+    #[ignore]
+    fn everything_you_hear_is_the_main_output_and_no_other() {
+        sink("test.speakers");
+        sink("test.mix");
+        sink("test.private");
+        main_device("sink", "test.speakers");
+        let _mic = mic("test.mic", WRONG);
+        // (Steadier than an app here: pw-cat stalls when outputs that shared
+        // a clock are parted.)
+        let _tones = [
+            ("test.tone", RIGHT, "test.speakers"),
+            ("test.noise", WRONG, "test.private"),
+        ]
+        .map(|(name, peak, to)| {
+            let m = mic(name, peak);
+            number(name);
+            join(name, to, true);
+            m
+        });
+        // Another capture was moved to the private one, and that's kept.
+        let mut mix = Ear::new(InKind::Mix("test.mix".into()));
+        mix.hear(1_000);
+        let private = number("test.private");
+        run(
+            "pw-metadata",
+            &[&number("lantern_link.send"), "target.node", &private],
+        );
+        let (_, moved) = mix.hear(1_000);
+        drop(mix);
+        std::thread::sleep(ms(1_300));
+        let mut all = Ear::new(InKind::All);
+        assert!(all.until_loud(4_000).is_some());
+        let (_, first) = all.hear(1_000);
+        // Moved itself, to another output and to a microphone: it goes back.
+        let mut worst = 0;
+        for to in ["test.private", "test.mic"] {
+            run(
+                "pw-metadata",
+                &[&number("lantern_link.send"), "target.node", &number(to)],
+            );
+            worst = worst.max(all.hear(1_500).1);
+            let (n, back) = all.hear(1_500);
+            assert!(
+                n > 200 && back > 1_000,
+                "{to}: it doesn't come back: {n} {back}"
+            );
+            worst = worst.max(back);
+        }
+        // The main output changes: it follows.
+        main_device("sink", "test.private");
+        let follows = all.until_loud(4_000);
+        let (_, other) = all.hear(1_500);
+        // No output at all, and one again.
+        for n in ["test.private", "test.mix", "test.speakers"] {
+            run("pw-cli", &["destroy", &number(n)]);
+        }
+        let (_, none) = all.hear(3_000);
+        println!(
+            "LIVE mix {moved}, everything {first}, moved {worst}, another main output {follows:?} {other}, none {none} {:?}",
+            all.s.as_ref().and_then(|s| s.held())
+        );
+        assert!(moved < 50 && first < LIMIT && worst < LIMIT && other > LIMIT);
+    }
+
+    /// A picked microphone may come through noise removal, as long as that
+    /// hears nothing else. And what a person joins with a patch bay goes.
+    #[test]
+    #[ignore]
+    fn a_filter_on_the_picked_mic_passes_until_it_hears_another() {
+        let _picked = mic("test.picked", RIGHT);
+        let _other = mic("test.other", WRONG);
+        main_device("source", "test.picked");
+        let _filter = through(
+            "node.name=test.clean.in target.object=test.picked",
+            "media.class=Audio/Source node.name=test.clean",
+            "test.clean",
+        );
+        let mut ear = Ear::new(InKind::Mic("test.picked".into()));
+        assert!(ear.until_loud(5_000).is_some());
+        join("test.clean", "lantern_link.send", true);
+        join("test.picked", "lantern_link.send", false);
+        ear.hear(300);
+        let (n, clean) = ear.hear(1_500);
+        assert_eq!(ear.opened, 1);
+        join("test.other", "test.clean.in", true);
+        ear.hear(20);
+        let (_, dirty) = ear.hear(1_500);
+        let mut to = Ear::new(InKind::Apps(
+            "lantern_link.to.test".into(),
+            "to test".into(),
+        ));
+        number("lantern_link.to.test");
+        to.hear(300);
+        join("test.picked", "lantern_link.to.test", true);
+        let hand = to.until_loud(3_000);
+        println!(
+            "LIVE through the filter {clean}, hearing another too {dirty}, joined by hand {hand:?}"
+        );
+        assert!(n > 200 && (1_000..LIMIT).contains(&clean) && dirty < 50 && hand.is_some());
     }
 }

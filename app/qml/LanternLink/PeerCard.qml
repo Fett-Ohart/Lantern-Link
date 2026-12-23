@@ -189,6 +189,12 @@ Card {
                 }
             }
             Note {
+                visible: !!pc.peer.playNote && !pc.peer.paused
+                objectName: "playNote:" + pc.pid
+                x: pc.labelW + 8; width: Math.min(600, parent.width - x)
+                tone: "warn"; text: pc.peer.playNote || ""
+            }
+            Note {
                 x: pc.labelW + 8; width: Math.min(600, parent.width - x)
                 text: pc.windows ? "Pick where this PC plays the sound. For OBS, pick a virtual cable. Lantern Link can't add its own sound device on Windows yet."
                                  : "Pick that device in any app, such as OBS, the way you'd pick a microphone."

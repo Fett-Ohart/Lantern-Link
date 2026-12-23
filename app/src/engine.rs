@@ -25,7 +25,7 @@ use crate::router::{RouterInfo, RouterLook, RouterRun};
 use crate::settings::*;
 // The app's own: the core's cleaning plus the default name.
 use crate::settings::clean_name;
-use crate::sound::{Devices, InKind, SoundIn, SoundOut, SoundSystem, lantern_mix_node};
+use crate::sound::{Devices, Held, InKind, SoundIn, SoundOut, SoundSystem, lantern_mix_node};
 use crate::video::{Quality, VideoSystem};
 use lantern_link::link_api::*;
 use lantern_link::link_udp::UdpLink;
@@ -218,8 +218,9 @@ struct State {
     /// engine looks every millisecond (otherwise less often, to save power).
     sound_live: bool,
     retry: HashMap<String, u64>,
-    /// When a stream (named as in `retry`) last couldn't get its sound.
-    silent: HashMap<String, u64>,
+    /// When a stream (named as in `retry`) last couldn't get its sound, and
+    /// why; `None` when it couldn't be opened.
+    silent: HashMap<String, (u64, Option<Held>)>,
     seq: HashMap<LinkId, u32>,
     meters: HashMap<LinkId, Meter>,
     devices: Devices,
@@ -1095,19 +1096,22 @@ impl State {
         self.retry.get(key).is_none_or(|t| now >= *t)
     }
 
-    /// A sound stream isn't getting (or giving) what it's for.
-    fn silent_now(&mut self, key: String) {
-        let now = self.now();
-        self.silent.insert(key, now);
+    /// Whether a sound stream isn't getting (or giving) what it's for, and
+    /// why.
+    fn silent(&self, key: &str) -> Option<Option<Held>> {
+        let (at, why) = self.silent.get(key)?;
+        (self.now().saturating_sub(*at) < SILENT_FOR_US).then_some(*why)
     }
 
-    fn is_silent(&self, key: &str) -> bool {
-        let at = self.silent.get(key);
-        at.is_some_and(|t| self.now().saturating_sub(*t) < SILENT_FOR_US)
+    fn silent_now(&mut self, key: String, why: Option<Held>) {
+        // One that ends because of a reason keeps it.
+        let why = why.or(self.silent(&key).flatten());
+        let now = self.now();
+        self.silent.insert(key, (now, why));
     }
 
     fn failed_to_open(&mut self, key: String) {
-        self.silent_now(key.clone());
+        self.silent_now(key.clone(), None);
         let at = self.now() + RETRY_US;
         self.retry.insert(key, at);
         self.last_problem = "a sound device couldn't be opened";
@@ -1159,36 +1163,56 @@ impl State {
                 "lantern" => "Pick what to send. Nothing is sent until you do.",
                 _ => "",
             },
-            Some(k) if self.is_silent(&format!("in:{k:?}")) => match k {
-                InKind::All if windows => {
-                    "Windows isn't giving Lantern Link this PC's sound, so none is sent. It keeps trying."
+            Some(k) => match (self.silent(&format!("in:{k:?}")), k) {
+                (None, _) => "",
+                (Some(Some(Held::Nothing)), InKind::All) => {
+                    "This PC has no speakers or headphones right now, so there's no sound to send."
                 }
-                InKind::All => {
+                (Some(Some(Held::Wrong)), InKind::All) => {
                     "This PC's sound settings point Lantern Link at something other than your speakers, so no sound is sent. Point \"Lantern Link (sending)\" back at your speakers there."
                 }
-                InKind::Mic(_) => {
+                (_, InKind::All) => {
+                    "Lantern Link can't get this PC's sound right now, so none is sent. It keeps trying."
+                }
+                (_, InKind::Mic(_)) => {
                     "Lantern Link can't get that microphone's sound, so none is sent. It keeps trying. If it stays like this, pick it again."
                 }
-                InKind::Mix(_) => {
+                (_, InKind::Mix(_)) => {
                     "Lantern Link can't get that mix from Lantern Audio, so no sound is sent. It keeps trying."
                 }
                 // The card says itself when the app isn't playing.
-                InKind::App(_) => "",
-                InKind::Apps(..) => {
-                    "This PC has no other speakers or headphones right now, so no sound is sent: every app would play into Lantern Link. Plug some in."
+                (_, InKind::App(app)) if self.devices.apps.iter().any(|a| a.name == app) => {
+                    "Lantern Link can't get that app's sound, so none is sent. Two copies of it may be playing: close one. It keeps trying."
+                }
+                (_, InKind::App(_)) => "",
+                (Some(Some(_)), InKind::Apps(..)) => {
+                    "Other apps play into Lantern Link's device without being pointed at it, so no sound is sent. Pick your speakers as this PC's main output in its sound settings."
+                }
+                (_, InKind::Apps(..)) => {
+                    "Lantern Link can't make its sound device right now, so no sound is sent. It keeps trying."
                 }
             },
-            _ => "",
         }
     }
 
-    /// Windows: why this PC doesn't play what one sends. "" when all is well.
+    /// Why this PC doesn't play what one sends. "" when all is well.
     fn play_note(&self, pc: &SavedPc) -> &'static str {
-        let picked = !pc.output.is_empty() && pc.mode.receives() && self.devices_known;
-        if picked && !self.devices.outputs.iter().any(|o| o.name == pc.output) {
-            "The speakers you picked aren't there right now, so nothing plays. Plug them in, or pick others."
-        } else {
-            ""
+        if !pc.mode.receives() || !self.devices_known {
+            return "";
+        }
+        let gone =
+            !pc.output.is_empty() && !self.devices.outputs.iter().any(|o| o.name == pc.output);
+        match self.silent(&format!("out:{}", hex(&pc.id().0))) {
+            _ if self.plat == "windows" && gone => {
+                "The speakers you picked aren't there right now, so nothing plays. Plug them in, or pick others."
+            }
+            Some(Some(Held::Wrong)) => {
+                "An app uses this sound as its microphone without being pointed at it, so it's kept silent. Pick your microphone in this PC's sound settings."
+            }
+            Some(_) if self.plat == "windows" => {
+                "Lantern Link can't open these speakers right now, so nothing plays. It keeps trying."
+            }
+            _ => "",
         }
     }
 
@@ -1351,12 +1375,15 @@ impl State {
         }
         // A stream that died (PipeWire restarted, a mic was unplugged) waits
         // like a failed open before it's opened again.
-        let held: Vec<String> = (self.ins.iter())
-            .filter(|(_, s)| s.held())
-            .map(|(k, _)| format!("in:{k:?}"))
+        let held: Vec<_> = (self.ins.iter())
+            .filter_map(|(k, s)| Some((format!("in:{k:?}"), s.held()?)))
+            .chain(
+                (self.outs.iter())
+                    .filter_map(|(id, o)| Some((format!("out:{}", hex(&id.0)), o.held()?))),
+            )
             .collect();
-        for k in held {
-            self.silent_now(k);
+        for (k, why) in held {
+            self.silent_now(k, Some(why));
         }
         let dead: Vec<String> = self
             .ins
@@ -1578,7 +1605,7 @@ impl State {
         // Windows: 0 is the default output, then each output listed. -1: the
         // one picked isn't there.
         let output_index = |name: &str| {
-            if name.is_empty() || !self.devices_known {
+            if name.is_empty() {
                 return 0;
             }
             let at = self.devices.outputs.iter().position(|o| o.name == name);
@@ -1651,6 +1678,8 @@ impl State {
             } else {
                 Vec::new()
             },
+            // False for the first moment: nothing is known to be missing yet.
+            "listed": self.devices_known,
             "apps": self.devices.apps.iter().map(|a| a.name.clone()).collect::<Vec<_>>(),
             "pairState": self.pair.key(),
             "shownCode": if reaching { String::new() } else { self.pair.code.clone() },
@@ -2343,10 +2372,11 @@ impl Engine {
                     }
                     change(s, &|p, d| {
                         p.source = src.clone();
-                        // The one the window shows first, and that one only.
+                        // With only one there's nothing to pick; else the
+                        // person does, before anything is sent.
                         if src == "mic"
                             && p.mic.is_empty()
-                            && let Some(m) = d.mics.first()
+                            && let [m] = &d.mics[..]
                         {
                             p.mic = m.name.clone();
                         }
@@ -2402,7 +2432,7 @@ impl Engine {
                 "setApp" if s.plat != "windows" => json!(false),
                 "setApp" => {
                     let app = arg_str(args, 1);
-                    let app: String = app.chars().filter(|c| !c.is_control()).take(200).collect();
+                    let app: String = app.chars().filter(|c| !c.is_control()).take(1000).collect();
                     if app.is_empty() {
                         return json!(false);
                     }

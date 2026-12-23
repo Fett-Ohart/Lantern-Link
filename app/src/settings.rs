@@ -247,7 +247,8 @@ fn device_name(v: &Value) -> String {
         .unwrap_or("")
         .chars()
         .filter(|c| !c.is_control())
-        .take(200)
+        // Enough for the whole path of a program (Windows).
+        .take(1000)
         .collect()
 }
 

@@ -200,11 +200,16 @@ fn screens() -> Vec<Thing> {
     };
     let list: Vec<_> = all.iter().map(|(_, i)| (at(i), i.flags & 1 != 0)).collect();
     let names = lantern_video::live::screen_names(&list);
+    let ids = layout();
     all.iter()
         .zip(names)
-        .map(|((_, i), label)| Thing {
-            id: format!("m:{}", text(&i.device)),
-            label,
+        .filter_map(|((_, i), label)| {
+            // With the monitor's own id: Windows may give its name to
+            // another one before Start is pressed.
+            let name = text(&i.device);
+            let (_, id) = ids.iter().find(|(n, _)| *n == name)?;
+            let id = format!("m:{name}|{id}");
+            Some(Thing { id, label })
         })
         .collect()
 }
@@ -305,8 +310,8 @@ fn cameras() -> Vec<Thing> {
 /// What's being read.
 #[derive(Clone)]
 enum Target {
-    /// A screen, by Windows' name for it.
-    Screen(String),
+    /// A screen, by Windows' name for it and the monitor's own id.
+    Screen(String, String),
     Window {
         h: usize,
         pid: u32,
@@ -315,8 +320,9 @@ enum Target {
 
 impl Target {
     fn from_id(id: &str) -> Option<Target> {
-        if let Some(name) = id.strip_prefix("m:") {
-            return Some(Target::Screen(name.into()));
+        if let Some(screen) = id.strip_prefix("m:") {
+            let (name, id) = screen.split_once('|')?;
+            return Some(Target::Screen(name.into(), id.into()));
         }
         let (h, pid) = id.strip_prefix("w:")?.split_once(':')?;
         Some(Target::Window {
@@ -330,7 +336,12 @@ impl Target {
     /// belongs to is checked every time.
     fn place(&self) -> Option<Rect> {
         match self {
-            Target::Screen(name) => monitors()
+            Target::Screen(name, id)
+                if !(layout().iter()).any(|(n, i)| n == name && same_monitor(id, i)) =>
+            {
+                None
+            }
+            Target::Screen(name, _) => monitors()
                 .into_iter()
                 .find(|(_, i)| text(&i.device) == *name)
                 .map(|(_, i)| i.monitor),
@@ -347,6 +358,13 @@ impl Target {
         }
     }
 }
+
+/// Whether two ids are the same monitor's. One without an id of its own has
+/// its place there, which changes with its size.
+fn same_monitor(a: &str, b: &str) -> bool {
+    a == b || (a.starts_with(PLACE) && b.starts_with(PLACE))
+}
+const PLACE: &str = "at ";
 
 /// The screens there are: Windows' name for each, and which monitor it is.
 fn layout() -> Vec<(String, String)> {
@@ -367,7 +385,7 @@ fn layout() -> Vec<(String, String)> {
             let id = if ok { text(&d.id) } else { String::new() };
             // Without one, its place has to do.
             let id = if id.is_empty() {
-                format!("{:?}", i.monitor)
+                format!("{PLACE}{:?}", i.monitor)
             } else {
                 id
             };
@@ -383,7 +401,7 @@ fn layout() -> Vec<(String, String)> {
 /// comes or goes, so then nothing is guessed. Another size, as games ask
 /// for, changes nothing here.
 fn same_screen(before: &[(String, String)], now: &[(String, String)]) -> bool {
-    before == now || matches!((before, now), ([a], [b]) if a.0 == b.0)
+    before == now || matches!((before, now), ([a], [b]) if a.0 == b.0 && same_monitor(&a.1, &b.1))
 }
 
 /// Is `t` still there? Asked a few times a second, not for every picture.
@@ -407,7 +425,7 @@ impl Watch {
 
     /// Where it is now, unless the screens were changed around.
     fn place(&mut self) -> Option<Rect> {
-        if matches!(self.t, Target::Screen(_)) && !same_screen(&self.layout, &layout()) {
+        if matches!(self.t, Target::Screen(..)) && !same_screen(&self.layout, &layout()) {
             self.changed = true;
             return None;
         }
@@ -461,7 +479,7 @@ impl Drop for Modern {
 
 /// Windows' own number for a screen, now.
 fn monitor_of(t: &Target) -> H {
-    let Target::Screen(name) = t else {
+    let Target::Screen(name, _) = t else {
         return null_mut();
     };
     monitors()
@@ -483,8 +501,8 @@ impl Modern {
         let monitor = monitor_of(t);
         let window = match t {
             Target::Window { h, .. } => *h as H,
-            Target::Screen(_) if monitor.is_null() => return None,
-            Target::Screen(_) => null_mut(),
+            Target::Screen(..) if monitor.is_null() => return None,
+            Target::Screen(..) => null_mut(),
         };
         // SAFETY: a window or a screen of Windows' own; a bad one is refused.
         let h = unsafe { ll_wgc_new(window, monitor) };
@@ -724,7 +742,7 @@ impl Eye for Older {
         // SAFETY: our own picture, big enough; every DC is given back.
         let ok = unsafe {
             match &self.watch.t {
-                Target::Screen(_) => {
+                Target::Screen(..) => {
                     let s = GetDC(null_mut());
                     // With layered windows (menus, see-through ones) too.
                     let ok = BitBlt(self.dc, 0, 0, w, h, s, r.left, r.top, 0x40CC_0020);
@@ -748,7 +766,7 @@ impl Eye for Older {
         // may be another one's, and is dropped.
         match self.watch.place() {
             None => return Look::Gone,
-            Some(now) if matches!(self.watch.t, Target::Screen(_)) && now != r => {
+            Some(now) if matches!(self.watch.t, Target::Screen(..)) && now != r => {
                 return Look::Same;
             }
             Some(_) => {}
@@ -1119,9 +1137,25 @@ mod tests {
         let one = [s("1", "left")];
         assert!(!same_screen(&one, &two));
         assert!(!same_screen(&one, &[s("2", "left")]));
+        // Another monitor under the same name; the same one, only smaller.
+        assert!(!same_screen(&one, &[s("1", "tv")]));
+        assert!(same_screen(
+            &[s("1", "at 0,0,9,9")],
+            &[s("1", "at 0,0,5,5")]
+        ));
         // On this PC: every screen is told apart, the same way each time.
         let here = layout();
         assert!(!here.is_empty() && here.iter().all(|(n, id)| !n.is_empty() && !id.is_empty()));
         assert_eq!(here, layout());
+        // What was picked is shown only while that monitor has the name.
+        let id = &screens()[0].id;
+        let t = Target::from_id(id).unwrap();
+        assert!(t.place().is_some());
+        let Target::Screen(name, _) = &t else {
+            panic!("{id}")
+        };
+        let other = Target::from_id(&format!("m:{name}|another monitor")).unwrap();
+        assert!(other.place().is_none());
+        assert!(Target::from_id(&format!("m:{name}")).is_none());
     }
 }

@@ -170,6 +170,13 @@ unsafe extern "system" {
     fn LoadLibraryW(name: *const u16) -> *mut c_void;
     fn GetProcAddress(module: *mut c_void, name: *const u8) -> *const c_void;
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+    fn GetProcessTimes(
+        h: *mut c_void,
+        made: *mut u64,
+        ended: *mut u64,
+        kernel: *mut u64,
+        user: *mut u64,
+    ) -> i32;
     fn QueryFullProcessImageNameW(
         p: *mut c_void,
         flags: u32,
@@ -314,7 +321,11 @@ fn devices(flow: u32) -> Result<Vec<(String, String)>, String> {
             let mut d = null_mut();
             if item_f(col.0, i, &mut d) >= 0 && !d.is_null() {
                 let d = Com(d);
-                out.push((device_name(&d), device_id(&d)));
+                let id = device_id(&d);
+                // Without one it can't be told from the default.
+                if !id.is_empty() {
+                    out.push((device_name(&d), id));
+                }
             }
         }
         Ok(out)
@@ -326,7 +337,7 @@ fn devices(flow: u32) -> Result<Vec<(String, String)>, String> {
 pub enum Source {
     /// A copy of what an output plays: its Windows id, or "" for the default.
     Output(String),
-    /// A microphone, by its Windows id ("" for the default).
+    /// A microphone, by its Windows id.
     Mic(String),
     /// One app, and the programs it started.
     App(u32),
@@ -474,6 +485,9 @@ impl Capture {
         };
         match src {
             Source::Output(id) => endpoint(E_RENDER, id, AUDCLNT_STREAMFLAGS_LOOPBACK),
+            // Never the default one, which nobody picked.
+            #[cfg(not(feature = "wine-check"))]
+            Source::Mic(id) if id.is_empty() => Err("No microphone was picked".into()),
             Source::Mic(id) => endpoint(E_CAPTURE, id, 0),
             Source::App(pid) => process_loopback(*pid, true),
             Source::AllBut(pid) => process_loopback(*pid, false),
@@ -600,6 +614,20 @@ type ActivateFn = unsafe extern "system" fn(
     *mut c_void,
     *mut *mut c_void,
 ) -> i32;
+
+/// Whether this Windows can record everything but one app (Windows 10 May
+/// 2020 update, build 19041, and newer).
+pub fn leaves_apps_out() -> bool {
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn RtlGetNtVersionNumbers(major: *mut u32, minor: *mut u32, build: *mut u32);
+    }
+    let (mut major, mut minor, mut build) = (0, 0, 0);
+    // SAFETY: three numbers to fill in.
+    unsafe { RtlGetNtVersionNumbers(&mut major, &mut minor, &mut build) };
+    // The top bits say what kind of build it is.
+    (major, build & 0xffff) >= (10, 19041) && activate_async().is_some()
+}
 
 /// Windows 10's ActivateAudioInterfaceAsync, looked up while running so
 /// older Windows just says per-app sound isn't there.
@@ -913,8 +941,8 @@ struct ProcessEntry {
     exe: [u16; 260],
 }
 
-/// A program's file name ("Spotify.exe"), or None if it can't be read.
-pub fn process_exe(pid: u32) -> Option<String> {
+/// The whole path of a program's file, or None if it can't be read.
+fn program_path(pid: u32) -> Option<String> {
     // SAFETY: plain calls; the handle is closed once.
     unsafe {
         let h = OpenProcess(0x1000, 0, pid);
@@ -925,15 +953,36 @@ pub fn process_exe(pid: u32) -> Option<String> {
         let mut n = buf.len() as u32;
         let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut n);
         CloseHandle(h);
-        if ok == 0 {
+        (ok != 0 && n > 0).then(|| String::from_utf16_lossy(&buf[..n as usize]))
+    }
+}
+
+/// When a program started, to tell a parent from another program that got
+/// its number later.
+fn started(pid: u32) -> Option<u64> {
+    // SAFETY: plain calls; the handle is closed once.
+    unsafe {
+        let h = OpenProcess(0x1000, 0, pid);
+        if h.is_null() {
             return None;
         }
-        let full = String::from_utf16_lossy(&buf[..n as usize]);
-        full.rsplit(['\\', '/'])
-            .next()
-            .map(str::to_string)
-            .filter(|s| !s.is_empty())
+        let mut t = [0u64; 4];
+        let p = t.as_mut_ptr();
+        let ok = GetProcessTimes(h, p, p.add(1), p.add(2), p.add(3));
+        CloseHandle(h);
+        (ok != 0).then_some(t[0])
     }
+}
+
+/// The file's name in a path ("Spotify.exe").
+pub fn file_name(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or(path)
+}
+
+/// A program's file name, or None if it can't be read.
+pub fn process_exe(pid: u32) -> Option<String> {
+    let path = program_path(pid)?;
+    Some(file_name(&path).to_string()).filter(|s| !s.is_empty())
 }
 
 /// Every running program: (id, parent's id, file name).
@@ -958,33 +1007,124 @@ fn processes() -> Vec<(u32, u32, String)> {
     out
 }
 
-/// The running copy of a program to record: the one its other copies came
-/// from (a browser's first window, say), so all of its sound is included.
-pub fn find_app(exe: &str) -> Option<u32> {
+/// Programs that play sound for the app that started them, which is the one
+/// a person knows.
+const HELPERS: [&str; 1] = ["msedgewebview2.exe"];
+
+/// The program a person would call the app: the first copy of it (a
+/// browser's window, say, not the part of it that plays), or the app that
+/// started a helper. None for a helper whose app isn't known.
+fn app_of(
+    all: &[(u32, u32, String)],
+    pid: u32,
+    started: &dyn Fn(u32) -> Option<u64>,
+) -> Option<u32> {
+    let find = |pid: u32| all.iter().find(|p| p.0 == pid);
+    let helper = |exe: &str| HELPERS.iter().any(|h| h.eq_ignore_ascii_case(exe));
+    let mut at = find(pid)?;
+    for _ in 0..32 {
+        let up = find(at.1).filter(|p| {
+            p.0 != at.0
+                && match (started(p.0), started(at.0)) {
+                    (Some(up), Some(it)) => up <= it,
+                    _ => false,
+                }
+        });
+        match up {
+            Some(p) if helper(&at.2) || p.2.eq_ignore_ascii_case(&at.2) => at = p,
+            _ => break,
+        }
+    }
+    (!helper(&at.2)).then_some(at.0)
+}
+
+/// What an app is remembered by: its file's whole path, so that another
+/// program with the same file name is never taken for it.
+fn key_of(all: &[(u32, u32, String)], pid: u32) -> Option<String> {
+    program_path(pid).or_else(|| all.iter().find(|p| p.0 == pid).map(|p| p.2.clone()))
+}
+
+/// Of the running copies `(number, plays sound)`, the one to record: the
+/// only one, else the only one that plays. With two that play it isn't
+/// known which is meant.
+fn which(copies: &[(u32, bool)]) -> Option<u32> {
+    if let [(one, _)] = copies {
+        return Some(*one);
+    }
+    let mut playing = copies.iter().filter(|c| c.1);
+    let one = playing.next()?.0;
+    playing.next().is_none().then_some(one)
+}
+
+/// The running copy of an app to record. `key` is from [`sound_apps`], or
+/// only a file name, as the first version saved it: then all programs with
+/// that name have to be the same one.
+pub fn find_app(key: &str) -> Option<u32> {
     let all = processes();
-    let name_of = |pid: u32| all.iter().find(|p| p.0 == pid).map(|p| p.2.as_str());
-    let mine: Vec<&(u32, u32, String)> = all
-        .iter()
-        .filter(|p| p.2.eq_ignore_ascii_case(exe))
-        .collect();
-    mine.iter()
-        .find(|p| !name_of(p.1).is_some_and(|n| n.eq_ignore_ascii_case(exe)))
-        .or(mine.first())
-        .map(|p| p.0)
+    let name = file_name(key);
+    let whole = name.len() < key.len();
+    let mut paths: Vec<String> = Vec::new();
+    let mut copies: Vec<u32> = Vec::new();
+    for p in all.iter().filter(|p| p.2.eq_ignore_ascii_case(name)) {
+        if app_of(&all, p.0, &started) != Some(p.0) {
+            continue;
+        }
+        let Some(k) = key_of(&all, p.0) else { continue };
+        if whole && !k.eq_ignore_ascii_case(key) {
+            continue;
+        }
+        if !paths.iter().any(|o| o.eq_ignore_ascii_case(&k)) {
+            paths.push(k);
+        }
+        copies.push(p.0);
+    }
+    if paths.len() != 1 {
+        return None;
+    }
+    let playing: Vec<u32> = if copies.len() > 1 {
+        (sound_programs().into_iter())
+            .filter_map(|pid| app_of(&all, pid, &started))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let copies: Vec<_> = copies.iter().map(|c| (*c, playing.contains(c))).collect();
+    which(&copies)
 }
 
-/// Whether the program with this number is (still) `exe`.
-pub fn is_app(pid: u32, exe: &str) -> bool {
-    processes()
+/// Whether the program with this number is (still) the app `key`.
+pub fn is_app(pid: u32, key: &str) -> bool {
+    let name = file_name(key);
+    let there = processes()
         .iter()
-        .any(|p| p.0 == pid && p.2.eq_ignore_ascii_case(exe))
+        .any(|p| p.0 == pid && p.2.eq_ignore_ascii_case(name));
+    there
+        && (name.len() == key.len()
+            || program_path(pid).is_none_or(|p| p.eq_ignore_ascii_case(key)))
 }
 
-/// The apps with sound open on any output right now, by file name, not
-/// counting Windows' own sounds or Lantern Link.
+/// The apps with sound open on any output right now, as [`find_app`] takes
+/// them, not counting Windows' own sounds, its desktop (most apps are
+/// started from there) or Lantern Link.
 pub fn sound_apps() -> Vec<String> {
-    let me = std::process::id();
+    let all = processes();
     let mut out: Vec<String> = Vec::new();
+    for pid in sound_programs() {
+        if let Some(key) = app_of(&all, pid, &started).and_then(|p| key_of(&all, p))
+            && !file_name(&key).eq_ignore_ascii_case("explorer.exe")
+            && !out.iter().any(|o| o.eq_ignore_ascii_case(&key))
+        {
+            out.push(key);
+        }
+    }
+    out.sort_by_key(|a| (file_name(a).to_lowercase(), a.to_lowercase()));
+    out
+}
+
+/// The programs with sound open on any output, by number.
+fn sound_programs() -> Vec<u32> {
+    let me = std::process::id();
+    let mut out: Vec<u32> = Vec::new();
     let Ok(en) = enumerator() else { return out };
     let ids: Vec<String> = devices(E_RENDER)
         .unwrap_or_default()
@@ -1052,15 +1192,12 @@ pub fn sound_apps() -> Vec<String> {
                 if pid_f(c2.0, &mut pid) < 0 || pid == 0 || pid == me {
                     continue;
                 }
-                if let Some(exe) = process_exe(pid)
-                    && !out.iter().any(|o| o.eq_ignore_ascii_case(&exe))
-                {
-                    out.push(exe);
+                if !out.contains(&pid) {
+                    out.push(pid);
                 }
             }
         }
     }
-    out.sort_by_key(|a| a.to_lowercase());
     out
 }
 
@@ -1135,5 +1272,86 @@ mod tests {
         assert!(is_app(pid, "cmd.exe"));
         let _ = (other.kill(), other.wait());
         assert!(!is_app(pid, "cmd.exe"));
+    }
+
+    /// The app is the one a person knows: a browser's window, not the part
+    /// of it that plays, and the app that shows a web page inside itself.
+    #[test]
+    fn a_programs_app_is_found_and_never_guessed() {
+        let p = |pid, parent, exe: &str| (pid, parent, exe.to_string());
+        let all = [
+            p(1, 0, "explorer.exe"),
+            p(10, 1, "browser.exe"),
+            p(11, 10, "Browser.exe"),
+            p(12, 11, "browser.exe"),
+            p(20, 1, "chat.exe"),
+            p(21, 20, "msedgewebview2.exe"),
+            p(22, 21, "msedgewebview2.exe"),
+            // Its app has gone, and its number is a later program's now.
+            p(30, 31, "msedgewebview2.exe"),
+            p(31, 1, "other.exe"),
+            p(40, 99, "msedgewebview2.exe"),
+        ];
+        let started = |pid: u32| Some(if pid == 31 { 500 } else { u64::from(pid) });
+        let app = |pid| app_of(&all, pid, &started);
+        assert_eq!((app(12), app(10)), (Some(10), Some(10)));
+        assert_eq!((app(22), app(20)), (Some(20), Some(20)));
+        assert_eq!((app(30), app(40), app(77)), (None, None, None));
+        assert_eq!(app_of(&all, 12, &|_| None), Some(12));
+        // One copy, or the only one that plays; else it isn't guessed.
+        assert_eq!(which(&[(5, false)]), Some(5));
+        assert_eq!(which(&[(5, false), (6, true)]), Some(6));
+        assert_eq!(which(&[(5, true), (6, true)]), None);
+        assert_eq!(which(&[(5, false), (6, false)]), None);
+        assert_eq!(which(&[]), None);
+    }
+
+    /// Two different programs with the same file name are two apps.
+    #[test]
+    fn a_program_elsewhere_with_the_same_name_is_another_app() {
+        let system = std::env::var("ComSpec").expect("cmd");
+        let folder = std::env::temp_dir().join(format!("link-app-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let copy = folder.join("linktest.exe");
+        std::fs::copy(&system, &copy).unwrap();
+        let folder2 = folder.join("two");
+        std::fs::create_dir_all(&folder2).unwrap();
+        let copy2 = folder2.join("linktest.exe");
+        std::fs::copy(&system, &copy2).unwrap();
+        let run = |p: &std::path::Path| {
+            std::process::Command::new(p)
+                .args(["/c", "pause"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .expect("a copy of cmd")
+        };
+        let mut a = run(&copy);
+        let key = program_path(a.id()).expect("its path");
+        assert_eq!(find_app(&key), Some(a.id()));
+        assert_eq!(find_app("LINKTEST.exe"), Some(a.id()));
+        let mut b = run(&copy2);
+        let other = program_path(b.id()).expect("its path");
+        assert_ne!(key, other);
+        assert_eq!(
+            (find_app(&key), find_app(&other)),
+            (Some(a.id()), Some(b.id()))
+        );
+        assert!(is_app(a.id(), &key) && !is_app(b.id(), &key));
+        // Only a name, from an earlier version: not known which.
+        assert_eq!(find_app("linktest.exe"), None);
+        let _ = (a.kill(), a.wait());
+        // Closed: the other one isn't taken for it.
+        assert_eq!(find_app(&key), None);
+        let _ = (b.kill(), b.wait());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// The default microphone is never recorded for one nobody picked.
+    #[cfg(not(feature = "wine-check"))]
+    #[test]
+    fn no_microphone_picked_opens_none() {
+        com_init();
+        assert!(Capture::start(&Source::Mic(String::new())).is_err_and(|e| e.contains("picked")));
     }
 }

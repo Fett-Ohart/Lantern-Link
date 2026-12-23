@@ -96,10 +96,15 @@ struct Video {
 
 // Look again at where a capture's pictures come from.
 void look(Video *v) {
-    const std::uint32_t me = v->stream ? api().stream_node(v->stream) : PW_ID_ANY;
-    const bool known = me != PW_ID_ANY && v->watch.synced;
-    v->right.store(known && v->watch.right(me));
-    if (known && v->watch.wrong(me)) v->dead.store(true);
+    auto &w = v->watch;
+    w.me = v->stream ? api().stream_node(v->stream) : PW_ID_ANY;
+    const bool known = w.me != PW_ID_ANY && w.synced;
+    bool any = false;
+    const auto fit = known ? w.all(any) : lantern_pw::Watch::Unsure;
+    v->right.store(fit == lantern_pw::Watch::Yes && any);
+    // Something else feeds it, or what was picked has gone (its number may
+    // be another's soon).
+    if (fit == lantern_pw::Watch::No || (known && !w.there())) v->dead.store(true);
     if (v->dead.load()) {
         std::lock_guard<std::mutex> g(v->m);
         v->data.clear();
@@ -174,6 +179,10 @@ void take_picture(void *data) {
         b = next;
     }
     if (!b) return;
+    if (v->dead.load()) {
+        api().queue(v->stream, b);
+        return;
+    }
     spa_buffer *buf = b->buffer;
     const bool ok = buf->n_datas > 0 && buf->datas[0].data && buf->datas[0].chunk && v->format.size.width > 0;
     if (ok && buf->datas[0].chunk->size > 0 && !(buf->datas[0].chunk->flags & SPA_CHUNK_FLAG_CORRUPTED)) {
@@ -381,6 +390,8 @@ std::size_t ll_vcap_copy(void *handle, std::uint8_t *out, std::size_t room) {
     auto *v = static_cast<Video *>(handle);
     if (!v) return 0;
     std::lock_guard<std::mutex> g(v->m);
+    // It may have changed since the wait.
+    if (v->dead.load() || !v->right.load()) return 0;
     if (v->data.size() <= room) std::memcpy(out, v->data.data(), v->data.size());
     return v->data.size();
 }

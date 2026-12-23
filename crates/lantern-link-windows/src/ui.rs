@@ -458,7 +458,28 @@ fn clock(secs: i64) -> String {
 }
 
 /// "Spotify.exe" shows as "Spotify".
-fn app_label(exe: &str) -> String {
+/// How a text shows in a menu or on a button, where one & marks a letter.
+fn menu_text(t: &str) -> String {
+    t.replace('&', "&&")
+}
+
+/// The apps by the names people know them by; with the folder where two are
+/// called the same.
+fn app_labels(keys: &[String]) -> Vec<String> {
+    let names: Vec<_> = keys.iter().map(|k| app_label(k)).collect();
+    (keys.iter().zip(&names))
+        .map(|(k, n)| {
+            let same = names.iter().filter(|o| o.eq_ignore_ascii_case(n)).count();
+            match k.rsplit(['\\', '/']).nth(1) {
+                Some(folder) if same > 1 => format!("{n} (in {folder})"),
+                _ => n.clone(),
+            }
+        })
+        .collect()
+}
+
+fn app_label(key: &str) -> String {
+    let exe = crate::wasapi::file_name(key);
     let l = exe.len();
     if l > 4 && exe[l - 4..].eq_ignore_ascii_case(".exe") {
         exe[..l - 4].to_string()
@@ -1024,7 +1045,7 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
                 c.info(&format!("source:{id}"), "Everything you hear sends what plays on your speakers. One app sends only the app you pick. A microphone sends one input, like a mic or a capture card.", ex + 8.0, cy + h - 27.0);
                 cy += h + 10.0;
                 let note = match source.as_str() {
-                    "apps" => "Sends only the app you pick, like a game or a music player. Lantern Link remembers it and sends it whenever it plays. Needs Windows 10 (version 2004) or newer.",
+                    "apps" => "Sends the app you pick and what it starts, like a launcher and its games. Lantern Link remembers it and sends it whenever it plays. Needs Windows 10 (version 2004) or newer.",
                     "mic" => "Sends one input, such as a microphone or a capture card.",
                     "all" => "Sends whatever plays on this PC's speakers or headphones.",
                     _ => "",
@@ -1041,6 +1062,7 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
                     let mics = s["mics"].as_array().cloned().unwrap_or_default();
                     let label = match p["mic"].as_u64().and_then(|i| mics.get(i as usize)).and_then(|m| m.as_str()) {
                         Some(m) => m.to_string(),
+                        None if !b(s, "listed") => "Looking for microphones...".into(),
                         None if mics.is_empty() => "No microphones found".into(),
                         None => "Pick a microphone".into(),
                     };
@@ -1069,6 +1091,7 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
                 let i = p["output"].as_i64().unwrap_or(0);
                 let label = match usize::try_from(i) {
                     Ok(i) => outs.get(i).and_then(|m| m.as_str()).unwrap_or("Default speakers"),
+                    Err(_) if !b(s, "listed") => "Looking for speakers...",
                     Err(_) => "Pick speakers",
                 }
                 .to_string();
@@ -2315,7 +2338,7 @@ impl App {
         unsafe {
             let m = CreatePopupMenu();
             for (i, (label, checked, enabled)) in items.iter().enumerate() {
-                let w = wide(label);
+                let w = wide(&menu_text(label));
                 let flags = MF_STRING
                     | if *checked { MF_CHECKED } else { 0 }
                     | if *enabled { 0 } else { MF_GRAYED };
@@ -2449,9 +2472,10 @@ impl App {
                             .collect()
                     })
                     .unwrap_or_default();
-                let mut items: Vec<_> = apps
-                    .iter()
-                    .map(|a| (app_label(a), *a == cur, true))
+                let mut items: Vec<_> = app_labels(&apps)
+                    .into_iter()
+                    .zip(&apps)
+                    .map(|(l, a)| (l, *a == cur, true))
                     .collect();
                 if items.is_empty() {
                     items.push((
