@@ -19,6 +19,7 @@
 // Include only when LANTERN_HAVE_PIPEWIRE is defined.
 #pragma once
 
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
@@ -108,7 +109,6 @@ struct Watch {
     bool read_next = false; // once this reading is done
     int again = 0;
     Clock::time_point again_at{};
-    int resets = 0;
     bool astray = false; // to be told to follow the default again
     Clock::time_point astray_at{};
 
@@ -422,6 +422,9 @@ inline Watch::Fit Watch::pointed(std::uint32_t id) {
     if (n != now.node.end() && told(n->second)) return n->second == number ? Yes : No;
     const Node *i = info(id);
     if (!i) return nodes.count(id) ? Unsure : No;
+    // A device that plays on every output there is ("combined") asks for this
+    // one by itself.
+    if (i->group.rfind("combine-", 0) == 0) return No;
     const std::string &w = i->wants.empty() ? i->wants_old : i->wants;
     return !w.empty() && (w == own->second.name || w == (i->wants.empty() ? number : own->second.serial)) ? Yes : No;
 }
@@ -506,7 +509,7 @@ inline bool Watch::wants_stand_in() {
     // then which apps were pointed at it.
     int others = 0;
     for (auto &n : nodes)
-        if (n.second.type.rfind(kind == Sink ? "Audio/Sink" : "Audio/Source", 0) == 0 && n.second.name.rfind("lantern_link.", 0) != 0) others++;
+        if ((kind == Sink ? n.second.type == "Audio/Sink" : n.second.type == "Audio/Source" || n.second.type == "Audio/Source/Virtual") && n.second.name.rfind("lantern_link.", 0) != 0) others++;
     if (others < 2) return true;
     const std::string &def = kind == Sink ? now.out : now.in, &picked = kind == Sink ? now.picked_out : now.picked_in;
     if (def == stand_in || (def == target && picked != target)) return true;
@@ -519,18 +522,23 @@ inline bool Watch::wants_stand_in() {
 }
 
 // Everything you hear follows the default output, also when sound settings
-// (or what they remember) moved it. Not for ever, should another program
-// keep moving it. And not at once: with the session manager still at work on
+// (or what they remember) moved it. At most a few times a minute, should
+// another program keep moving it. And not at once: with the session manager still at work on
 // the first move, other apps could stop playing.
 inline void Watch::follow_default() {
-    if (kind != Speakers || !settings || me == PW_ID_ANY || !read || resets >= 5) return;
+    if (kind != Speakers || !settings || me == PW_ID_ANY || !read) return;
     auto moved = [&](const std::map<std::uint32_t, std::string> &m) {
         auto at = m.find(me);
         return at != m.end() && !at->second.empty() && at->second != "-1";
     };
     const bool o = moved(now.object), n = moved(now.node);
     if (!o && !n) return;
-    resets++;
+    // For all streams together, since one that stays astray is opened anew.
+    static std::atomic<std::int64_t> from{0};
+    static std::atomic<int> times{0};
+    const std::int64_t minute = std::chrono::duration_cast<std::chrono::minutes>(Clock::now().time_since_epoch()).count();
+    if (from.exchange(minute) != minute) times.store(0);
+    if (times.fetch_add(1) >= 5) return;
     auto *m = reinterpret_cast<pw_metadata *>(settings);
     if (o) pw_metadata_set_property(m, me, "target.object", "Spa:Id", "-1");
     if (n) pw_metadata_set_property(m, me, "target.node", "Spa:Id", "-1");

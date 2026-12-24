@@ -942,6 +942,36 @@ mod live {
         assert!(most < 50 && held == Some(Held::Nothing));
     }
 
+    /// A device that plays on all outputs at once takes in new ones by
+    /// itself: nobody picked Lantern Link's for that.
+    #[test]
+    #[ignore]
+    fn a_combined_output_doesnt_pick_it() {
+        sink("test.speakers");
+        let conf = "{ combine.mode=sink node.name=test.all node.description=all combine.props={ audio.position=[FL FR] } stream.rules=[ { matches=[ { media.class=\"Audio/Sink\" } ] actions={ create-stream={ } } } ] }";
+        let mut c = Command::new("pw-cli")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("pw-cli");
+        let mut say = c.stdin.take().unwrap();
+        let _ = writeln!(say, "load-module libpipewire-module-combine-stream {conf}");
+        number("test.all");
+        let _music = play(Some("test.all"), WRONG);
+        std::thread::sleep(ms(500));
+        let own = "lantern_link.to.test";
+        let mut ear = Ear::new(InKind::Apps(own.into(), "to test".into()));
+        number(own);
+        let (_, most) = ear.hear(3_000);
+        let links = run("pw-link", &["-l"]);
+        let joined = links.split("lantern_link.to.test:").count() > 1 && links.contains("test.all");
+        let held = ear.s.as_ref().and_then(|s| s.held());
+        drop(say);
+        let _ = (c.kill(), c.wait());
+        println!("LIVE a combined output: {most}, joined {joined}, {held:?}");
+        assert!(joined && most < 50 && held == Some(Held::Wrong));
+    }
+
     /// An app that joins itself to whatever is the main output, as some sound
     /// effects do, isn't a person's choice.
     #[test]
