@@ -717,7 +717,7 @@ version = "0.1.0"
 
 [[package]]
 name = "lantern-link-app"
-version = "0.1.0"
+version = "0.2.0-test5"
 dependencies = [
  "cxx",
  "cxx-qt",
@@ -739,7 +739,7 @@ dependencies = [
 
 [[package]]
 name = "lantern-link-windows"
-version = "0.1.0"
+version = "0.2.0-test5"
 dependencies = [
  "lantern-link",
  "lantern-lock",
