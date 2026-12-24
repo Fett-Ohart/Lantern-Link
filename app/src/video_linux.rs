@@ -154,7 +154,8 @@ fn says_yes(look: &mut Command) -> bool {
         }
     }
     let _ = look.kill();
-    let _ = look.wait();
+    // A driver stuck in the kernel can't be stopped: nobody waits for that.
+    let _ = std::thread::Builder::new().spawn(move || look.wait());
     false
 }
 

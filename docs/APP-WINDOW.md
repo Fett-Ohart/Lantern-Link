@@ -23,8 +23,8 @@ fit it:
 
 ## Try it
 
-The app (needs Rust, Qt 6 with its development files, and PipeWire's
-development files to build; PipeWire is only opened when it runs):
+The app (needs Rust and the development files of Qt 6, PipeWire and VA-API
+to build; PipeWire and VA-API are only opened when it runs):
 
     cargo build --release -p lantern-link-app   # makes target/release/lantern-link
     cargo test -p lantern-link-app           # two pretend PCs pairing and sending sound

@@ -302,7 +302,7 @@ static VAStatus end(VADisplay d, VAContextID c) {
   MUST(q && tiles == 1);
   if (!q) return VA_STATUS_ERROR_INVALID_PARAMETER;
   const bool key = q->picture_flags.bits.frame_type == 0;
-  MUST(key == (s != NULL));
+  MUST(key == (s != NULL) && (!s || (s->intra_period > 0 && s->intra_period < 65536)));
   MUST(q->frame_width_minus_1 == 319 && q->frame_height_minus_1 == 191 && q->coded_buf < 64 && bufs[q->coded_buf].type == VAEncCodedBufferType);
   MUST(q->tile_cols == 1 && q->tile_rows == 1 && q->width_in_sbs_minus_1[0] == 4 && q->height_in_sbs_minus_1[0] == 2);
   MUST(q->reconstructed_frame != held);
@@ -342,7 +342,7 @@ static VAStatus end(VADisplay d, VAContextID c) {
     MUST(get(pic, q->bit_offset_cdef_params, 2) == q->cdef_damping_minus_3 && get(pic, q->bit_offset_cdef_params + 2, 2) == q->cdef_bits);
     MUST(q->size_in_bits_cdef_params == 4 + (12u << q->cdef_bits));
     const uint32_t front = 1 + (how & LOW_POWER ? 2 : 4);
-    MUST(q->byte_offset_frame_hdr_obu_size == 1 && pic[0] == 0x1a);
+    MUST(q->byte_offset_frame_hdr_obu_size == (key ? seq_len : 0) + 1 && pic[0] == 0x1a);
     // Its own values, and strengths that take more room than ours.
     uint8_t mine[128] = {0};
     MUST(pic_len < 100);
@@ -375,9 +375,14 @@ static VAStatus end(VADisplay d, VAContextID c) {
 static VAStatus sync2(VADisplay d, VASurfaceID s, uint64_t ns) {
   (void)d;
   MUST(s >= 100 && ns < 2000000000 && !begun);
+  if (how & VARIES) return VA_STATUS_ERROR_UNIMPLEMENTED;
   return how & HANGS ? VA_STATUS_ERROR_TIMEDOUT : VA_STATUS_SUCCESS;
 }
-static VAStatus sync1(VADisplay d, VASurfaceID s) { return sync2(d, s, 1); }
+static VAStatus sync1(VADisplay d, VASurfaceID s) {
+  (void)d;
+  MUST(s >= 100 && how & VARIES);
+  return VA_STATUS_SUCCESS;
+}
 
 // Null to go back to the PC's own library.
 void lv_pretend_va(const uint8_t *data, size_t len, int which) {

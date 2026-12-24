@@ -19,6 +19,8 @@ id=io.github.fett_ohart.LanternLink
 
 # Without PipeWire's development files the app can't move sound.
 pkg-config --exists libpipewire-0.3 || { echo "build: install libpipewire-0.3-dev first (Lantern Link's sound needs it)" >&2; exit 1; }
+# Without VA-API's the app would never use a graphics card for AV1.
+pkg-config --exists 'libva >= 1.20' || { echo "build: install libva-dev first (2.20 or newer)" >&2; exit 1; }
 cargo build --release --locked -p lantern-link-app --manifest-path "$here/Cargo.toml"
 
 work=$(mktemp -d)
@@ -69,6 +71,7 @@ Maintainer: Joshua C <107557387+Fett-Ohart@users.noreply.github.com>
 Installed-Size: $size
 Depends: $shlibs, $qml
 Recommends: pipewire, wireplumber, qt6-wayland, xdg-desktop-portal
+Suggests: libva-drm2
 Section: sound
 Priority: optional
 Homepage: https://github.com/Fett-Ohart/Lantern-Link

@@ -343,8 +343,9 @@ static void add_sequence(LvCard *c, Parts *p) {
   VAEncSequenceParameterBufferAV1 s;
   memset(&s, 0, sizeof s);
   s.seq_level_idx = c->v.level;
-  // Only when asked, which nobody can know before.
-  s.intra_period = 1 << 20;
+  // Only when asked, which nobody can know before. (Some drivers keep 16
+  // bits of it.)
+  s.intra_period = 65535;
   s.ip_period = 1;
   s.bits_per_second = c->bps;
   s.seq_fields.bits.use_128x128_superblock = c->v.big_blocks;
@@ -377,7 +378,7 @@ static void add_speed(LvCard *c, Parts *p) {
   add_misc(c, p, VAEncMiscParameterTypeFrameRate, &f, sizeof f);
 }
 
-static void add_picture(LvCard *c, Parts *p, const LvFrame *f, const LvPlaces *at, VASurfaceID to, VASurfaceID from) {
+static void add_picture(LvCard *c, Parts *p, const LvFrame *f, const LvPlaces *at, size_t before, VASurfaceID to, VASurfaceID from) {
   VAEncPictureParameterBufferAV1 q;
   memset(&q, 0, sizeof q);
   q.frame_width_minus_1 = c->v.w - 1;
@@ -423,7 +424,9 @@ static void add_picture(LvCard *c, Parts *p, const LvFrame *f, const LvPlaces *a
   q.bit_offset_loopfilter_params = at->smoothing;
   q.bit_offset_cdef_params = at->strengths;
   q.size_in_bits_cdef_params = at->strengths_len;
-  q.byte_offset_frame_hdr_obu_size = at->size;
+  // Counted from the first header sent with this picture, as Intel's driver
+  // does; the ones in bits are from this header's own start.
+  q.byte_offset_frame_hdr_obu_size = before + at->size;
   q.size_in_bits_frame_hdr_obu = at->all;
   q.tile_group_obu_hdr_info.bits.obu_has_size_field = 1;
   add(c, p, VAEncPictureParameterBufferType, &q, sizeof q);
@@ -463,7 +466,7 @@ size_t lv_va_pack(LvCard *c, const uint8_t *y, const uint8_t *u, const uint8_t *
   if (f->key) add_sequence(c, &p);
   if (f->key || !c->told) add_speed(c, &p);
   if (f->key && c->headers) add_header(c, &p, VAEncPackedHeaderAV1_SPS, seq, seq_len, seq_len * 8);
-  add_picture(c, &p, f, at, c->kept[to], c->kept[c->last]);
+  add_picture(c, &p, f, at, f->key && c->headers ? seq_len : 0, c->kept[to], c->kept[c->last]);
   if (c->headers) add_header(c, &p, VAEncPackedHeaderAV1_PPS, head, head_len, at->all);
   const VAEncTileGroupBufferAV1 tile = {0};
   add(c, &p, VAEncSliceParameterBufferType, &tile, sizeof tile);
@@ -477,7 +480,10 @@ size_t lv_va_pack(LvCard *c, const uint8_t *y, const uint8_t *u, const uint8_t *
   if (!ok) return 0;
   c->told = true;
   // Half a second is ages for one picture: a card that hangs is given up.
-  const VAStatus done = c->va.vaSyncSurface2 ? c->va.vaSyncSurface2(c->d, c->in, 500000000) : c->va.vaSyncSurface(c->d, c->in);
+  VAStatus done = VA_STATUS_ERROR_UNIMPLEMENTED;
+  if (c->va.vaSyncSurface2) done = c->va.vaSyncSurface2(c->d, c->in, 500000000);
+  // The driver may not have that, even when the library does.
+  if (done == VA_STATUS_ERROR_UNIMPLEMENTED) done = c->va.vaSyncSurface(c->d, c->in);
   if (done != VA_STATUS_SUCCESS || !collect(c)) return 0;
   c->last = to;
   *out = c->out;

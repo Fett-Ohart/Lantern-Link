@@ -45,6 +45,10 @@ static void rows(uint8_t *to, int w, int h, const uint8_t *from, ptrdiff_t strid
   for (int y = 0; y < h; y++) memcpy(to + (size_t)y * w, from + y * stride, w);
 }
 
+// Forget all of it: after an error it may hold data that would be in the way
+// of the next picture.
+void ld_forget(void *h) { dav1d_flush(h); }
+
 // The top left part of the next picture. y has room for w x h bytes, u and v
 // for a quarter of that. 1: there it is; 0: none yet; -1: damaged, or not
 // the kind Lantern Link makes.

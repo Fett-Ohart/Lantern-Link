@@ -35,6 +35,8 @@ above. It also uses:
   get its source must go with it.
 - **PipeWire**, under the MIT license, also not copied in: the app uses the
   PipeWire already on the PC to move sound and pictures.
+- **libva** (VA-API), under the MIT license, also not copied in: the app uses
+  the one already on the PC, if any, to pack AV1 on the graphics card.
 - **dav1d** 1.5.5 (VideoLAN, BSD-2-Clause), for AV1 video, copied into
   `crates/dav1d/` (see [crates/THIRD_PARTY_NOTICES.md](crates/THIRD_PARTY_NOTICES.md)).
 - **libvpx** 1.17.0 (The WebM Project, BSD-3-Clause), for video, copied into

@@ -92,8 +92,8 @@ The other looks:
 | --- | --- | --- |
 | <img src="assets/app/your-pcs-ember.png" alt="Your PCs in the Ember look"> | <img src="assets/app/your-pcs-daylight.png" alt="Your PCs in the Daylight look"> | <img src="assets/app/your-pcs-console.png" alt="Your PCs in the Console look"> |
 
-To build the app (needs Rust, Qt 6 and PipeWire's development files, a C
-compiler, make, perl and nasm):
+To build the app (needs Rust, the development files of Qt 6, PipeWire and
+VA-API (libva), a C compiler, make, perl and nasm):
 
 ```
 cargo build --release -p lantern-link-app
@@ -271,7 +271,7 @@ To build and test it you need Rust 1.88 or newer:
 ```
 cargo test --release --workspace
 cargo build --release -p lantern-link-tester
-cargo build --release -p lantern-link-app   # also needs Qt 6 and PipeWire's development files
+cargo build --release -p lantern-link-app   # also needs the development files of Qt 6, PipeWire and libva
 ```
 
 ## Works great with Lantern Audio
