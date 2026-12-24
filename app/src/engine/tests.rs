@@ -2617,6 +2617,19 @@ fn what_was_picked_is_sent_or_nothing_is() {
         ..Devices::default()
     }));
     let held = Arc::new(AtomicBool::new(false));
+    // What becomes of the sound that's played: 0, all is well; 1, it's held
+    // back; 2, the device can't be opened.
+    let play = Arc::new(AtomicUsize::new(0));
+    struct Out(Arc<AtomicUsize>);
+    impl SoundOut for Out {
+        fn push(&mut self, _: &[i16]) {}
+        fn held(&self) -> Option<Held> {
+            (self.0.load(Ordering::Relaxed) == 1).then_some(Held::Wrong)
+        }
+        fn alive(&self) -> bool {
+            self.0.load(Ordering::Relaxed) != 2
+        }
+    }
     struct Quiet(FakeIn, Arc<AtomicBool>);
     impl SoundIn for Quiet {
         fn take_block(&mut self) -> Option<Vec<i16>> {
@@ -2638,6 +2651,11 @@ fn what_was_picked_is_sent_or_nothing_is() {
             h.opened_in.lock().unwrap().push(k.clone());
             let (t, since) = (0, Instant::now());
             Some(Box::new(Quiet(FakeIn { t, since }, quiet.clone())))
+        });
+        let p = play.clone();
+        sound.open_out = Box::new(move |_, _| {
+            let o = Out(p.clone());
+            o.alive().then(|| Box::new(o) as Box<dyn SoundOut>)
         });
         let key = dir.join("link-key");
         let e = Engine::start(Options {
@@ -2721,4 +2739,16 @@ fn what_was_picked_is_sent_or_nothing_is() {
     assert_eq!(peer()["source"], "lantern");
     there.lock().unwrap().lantern = true;
     wait_for("the mix again", 10, || open() == mix && note().is_empty());
+
+    // What it receives can't be heard for a while: said, and no longer than
+    // that's so.
+    let played = || peer()["playNote"].as_str().unwrap().to_string();
+    assert_eq!(played(), "");
+    for (what, why) in [(1, "kept silent"), (2, "isn't ready")] {
+        play.store(what, Ordering::Relaxed);
+        wait_for(why, 5, || played().contains(why));
+        play.store(0, Ordering::Relaxed);
+        // (One that couldn't be opened is tried again after three seconds.)
+        wait_for("it to play", 7, || played().is_empty());
+    }
 }
