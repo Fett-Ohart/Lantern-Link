@@ -15,6 +15,7 @@ use crate::pixels::{Format, Picture, Source, Turner};
 use crate::{Packer, Unpacker, threads};
 use lantern_link::link_api::now_us;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
@@ -40,8 +41,8 @@ pub trait Card: Send + Sync {
         true
     }
 
-    /// Told before the first try and once the check is over, so an app can
-    /// notice next time that a driver took it down.
+    /// Told before the card is started and once that and its check are over,
+    /// so an app can notice next time that a driver took it down.
     fn trying(&self, _begins: bool) {}
 }
 
@@ -51,7 +52,9 @@ type Size = (usize, usize);
 struct Known {
     /// Why the card isn't used at all any more.
     off: Option<String>,
-    sizes: HashMap<Size, Result<(), String>>,
+    /// How many us a picture took, for each size and with or without sharp
+    /// text (a card packs those in other ways), or why it isn't used.
+    sizes: HashMap<(Size, bool), Result<u64, String>>,
     failures: u32,
 }
 
@@ -89,29 +92,32 @@ impl Helper {
     }
 
     /// A packer that is known to work at this size, or `None` to use VP9.
-    /// The first time for each size takes a moment: see the top.
+    /// The first time for each size takes a moment: see the top. Asked only
+    /// once [`Helper::there`] says so, or it may wait for that.
     pub fn packer(&self, size: Size, fps: u32, bps: u32, text: bool) -> Option<Box<dyn Packer>> {
         let mut k = self.known();
         if k.off.is_some() {
             return None;
         }
-        let new = || self.make(size, fps, bps, text);
-        let known = k.sizes.entry(size).or_insert_with(|| {
-            self.card.trying(true);
-            let r = new().and_then(|p| check(p, size, fps));
-            self.card.trying(false);
-            r
-        });
-        if known.is_err() {
+        let in_time = |us: u64| us <= 1_000_000 / fps.max(1) as u64;
+        let known = k.sizes.entry((size, text));
+        if let Entry::Occupied(o) = &known
+            && !o.get().as_ref().is_ok_and(|us| in_time(*us))
+        {
             return None;
         }
-        match new() {
-            Ok(p) => Some(p),
-            Err(e) => {
-                *known = Err(e);
-                None
+        self.card.trying(true);
+        let new = || self.make(size, fps, bps, text);
+        let known = known.or_insert_with(|| new().and_then(|p| check(p, size)));
+        let mut packer = None;
+        if known.as_ref().is_ok_and(|us| in_time(*us)) {
+            match new() {
+                Ok(p) => packer = Some(p),
+                Err(e) => *known = Err(e),
             }
         }
+        self.card.trying(false);
+        packer
     }
 
     fn make(
@@ -157,9 +163,15 @@ impl Helper {
         sizes.sort_by_key(|(s, _)| **s);
         sizes
             .iter()
-            .map(|((w, h), r)| match r {
-                Ok(()) => format!("{w} x {h} works"),
-                Err(e) => format!("{w} x {h} not used: {e}"),
+            .map(|(((w, h), text), r)| {
+                let sharp = if *text { " sharp" } else { "" };
+                match r {
+                    Ok(us) if *us > 1_000_000 / 60 => {
+                        format!("{w} x {h}{sharp} is slow, {} ms a picture", us / 1000)
+                    }
+                    Ok(_) => format!("{w} x {h}{sharp} works"),
+                    Err(e) => format!("{w} x {h}{sharp} not used: {e}"),
+                }
             })
             .collect::<Vec<_>>()
             .join("; ")
@@ -202,8 +214,9 @@ impl Packer for CardPacker {
 const ALIKE: f64 = 6.0;
 const CHECKED: u64 = 12;
 
-/// Pack a few pictures and see whether they come back right.
-fn check(mut p: Box<dyn Packer>, size: Size, fps: u32) -> Result<(), String> {
+/// Pack a few pictures and see whether they come back right. Gives the us
+/// it usually took for one.
+fn check(mut p: Box<dyn Packer>, size: Size) -> Result<u64, String> {
     let mut reader = Av1Unpacker::new(threads()).ok_or("this PC can't read AV1 itself")?;
     let made = Pretend::new(size.0, size.1, 60);
     let (mut turner, mut bgrx) = (Turner::default(), Vec::new());
@@ -242,11 +255,7 @@ fn check(mut p: Box<dyn Packer>, size: Size, fps: u32) -> Result<(), String> {
         }
     }
     took.sort_unstable();
-    let usual = took[took.len() / 2];
-    if usual > 1_000_000 / fps.max(1) as u64 {
-        return Err(format!("too slow, {} ms a picture", usual / 1000));
-    }
-    Ok(())
+    Ok(took[took.len() / 2])
 }
 
 pub(crate) fn unlike(a: &Picture, b: &Picture) -> f64 {
@@ -334,7 +343,11 @@ mod tests {
 
     fn helper(f: Fake) -> (Arc<Helper>, Arc<AtomicU32>) {
         let n = Arc::new(AtomicU32::new(0));
-        (Helper::new(Box::new(FakeCard(f, n.clone()))), n)
+        let h = Helper::new(Box::new(FakeCard(f, n.clone())));
+        while !h.there() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        (h, n)
     }
 
     const SIZE: Size = (320, 180);
@@ -349,6 +362,21 @@ mod tests {
         assert_eq!(n.load(Relaxed), 2);
         assert!(good.packer(SIZE, 60, 1_000_000, false).is_some());
         assert_eq!(n.load(Relaxed), 3);
+        // Sharp text is packed another way, so it's checked for itself.
+        assert!(good.packer(SIZE, 60, 1_000_000, true).is_some());
+        assert_eq!(n.load(Relaxed), 5);
+        assert!(good.packer(SIZE, 60, 1_000_000, true).is_some());
+        assert_eq!(n.load(Relaxed), 6);
+        assert_eq!(good.report(), "320 x 180 works; 320 x 180 sharp works");
+        // Too slow for a high speed, but not for a lower one.
+        let (slow, n) = helper(Fake {
+            slow_ms: 25,
+            ..Fake::default()
+        });
+        assert!(slow.packer(SIZE, 60, 1_000_000, false).is_none());
+        assert!(slow.packer(SIZE, 15, 1_000_000, false).is_some());
+        assert!(slow.packer(SIZE, 60, 1_000_000, false).is_none());
+        assert_eq!(n.load(Relaxed), 2);
 
         let bad = [
             (
@@ -379,7 +407,7 @@ mod tests {
                     slow_ms: 25,
                     ..Fake::default()
                 },
-                "too slow",
+                "is slow, ",
             ),
             (
                 Fake {

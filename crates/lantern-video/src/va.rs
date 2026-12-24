@@ -264,7 +264,7 @@ mod tests {
             let h = Helper::new(Box::new(LinuxCard));
             let p = h.packer(SIZE, 60, 1_000_000, true);
             assert_eq!(said(), "", "{how}");
-            assert_eq!(h.report(), "320 x 180 works", "{how}");
+            assert_eq!(h.report(), "320 x 180 sharp works", "{how}");
             let mut p = p.unwrap();
             let pic = Picture::new(320, 180);
             assert!(p.pack(&pic, 1, false).unwrap().1, "it starts afresh");

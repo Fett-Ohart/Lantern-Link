@@ -35,7 +35,13 @@ Item {
     // A bubble opened from the keyboard closes when Tab moves on.
     onActiveFocusChanged: { dismissed = false; if (!activeFocus) { pinned = false; byMouse = false } }
 
-    onShownChanged: shown ? bubble.open() : bubble.close()
+    onShownChanged: if (shown) { place(); bubble.open() } else bubble.close()
+    // Above the (?) where there's no room below. Pushed over it, the bubble
+    // would take the pointer away, close, and open again without end.
+    property bool above: false
+    function place() {
+        above = info.mapToItem(null, 0, info.height + 3).y + bubble.height + bubble.margins > info.Window.height
+    }
     // A click gives the (?) the keyboard too, so Escape closes a bubble
     // opened by a click (the bubble itself never takes the keyboard). The
     // focus ring shows only when the keyboard brought it there.
@@ -91,7 +97,8 @@ Item {
     Popup {
         id: bubble
         objectName: info.name !== "" ? "infotext:" + info.name : ""
-        y: info.height + 3; x: -5
+        y: info.above ? -height - 3 : info.height + 3; x: -5
+        onHeightChanged: if (visible) info.place()
         margins: 8
         padding: 10
         width: Math.min(300, tm.advanceWidth + 2 * padding + 2)
