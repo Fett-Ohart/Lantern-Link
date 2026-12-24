@@ -236,8 +236,13 @@ fn ask(
             && upnp::shared_address(ip)
         {
             // Nobody outside can reach this address, so nothing is opened.
+            // Asked again in a while: a router says so too while its
+            // internet is out.
             set(RouterInfo::new("shared"));
-            return None;
+            if !wait(ASK_AGAIN) {
+                return None;
+            }
+            continue;
         }
         let outside_text = outside.map(|ip| ip.to_string()).unwrap_or_default();
         let mut opened = false;
