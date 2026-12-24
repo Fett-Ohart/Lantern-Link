@@ -163,8 +163,9 @@ static LvCard *open_any(void) {
 
 int lv_va_there(void) {
   LvCard *c = open_any();
+  const int there = c != NULL;
   lv_va_free(c);
-  return c != NULL;
+  return there;
 }
 
 // Look at what it can do. A plain reason when it doesn't suit.

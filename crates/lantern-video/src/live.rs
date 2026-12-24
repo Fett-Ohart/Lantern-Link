@@ -380,7 +380,8 @@ fn send_loop(s: &SendShared, mut eye: Box<dyn Eye>, card: Option<Arc<Helper>>) -
         let bps = s.bps.load(Relaxed).max(100_000);
         let mut begun = now_us();
         let text = wish.sharp;
-        let av1 = s.codecs.load(Relaxed) & AV1 != 0;
+        // VP9 goes on while the card is still looked for.
+        let av1 = s.codecs.load(Relaxed) & AV1 != 0 && card.as_ref().is_some_and(|c| c.there());
         if packer
             .as_ref()
             .is_none_or(|u| u.size != size || u.text != text || u.av1 != av1)
