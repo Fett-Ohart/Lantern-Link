@@ -234,23 +234,17 @@ void look(Stream *s) {
     if (s->was_fed && !w.there()) s->dead.store(true);
 }
 
-// Whether it has been as it shouldn't for this long.
-bool off_for(Stream *s, Clock::duration t) {
-    if (!s->off.load() || !s->loop) return false;
+// Whether it has been as it shouldn't for this long: 1, it isn't joined where
+// it should be; 2, there's nothing to join it to; else 0. `then` is called
+// with that before anything can change.
+template <typename Then> int off_for(Stream *s, Clock::duration t, Then then) {
+    if (!s->off.load() || !s->loop) return 0;
     auto &a = api();
     a.lock(s->loop);
-    const bool yes = s->off.load() && Clock::now() - s->off_since > t;
+    const int why = !s->off.load() || Clock::now() - s->off_since <= t ? 0 : s->wrong ? 1 : 2;
+    then(why);
     a.unlock(s->loop);
-    return yes;
-}
-
-bool is_wrong(Stream *s) {
-    if (!s->loop) return false;
-    auto &a = api();
-    a.lock(s->loop);
-    const bool yes = s->wrong;
-    a.unlock(s->loop);
-    return yes;
+    return why;
 }
 
 bool may_pass(Stream *s) { return s->open.load() && Clock::now() >= s->clean_from; }
@@ -551,19 +545,19 @@ int ll_alive(void *handle) {
     // Not joined where it should be for too long: it's over, and the engine
     // opens it again. (A device of Link's own has nowhere else to go, and
     // everything you hear waits for speakers to come.)
-    if (!s->watch.device() && off_for(s, kPatience) && (s->watch.kind == Watch::Named || is_wrong(s))) {
-        s->dead.store(true);
-        return 0;
+    if (!s->watch.device()) {
+        off_for(s, kPatience, [&](int why) {
+            if (why == 1 || (why == 2 && s->watch.kind == Watch::Named)) s->dead.store(true);
+        });
     }
-    return 1;
+    return s->dead.load() ? 0 : 1;
 }
 
 // Why nothing passes, once that's for long enough to tell the person: 1, it
 // isn't joined where it should be; 2, there's nothing to join it to; else 0.
 int ll_held(void *handle) {
     Stream *s = static_cast<Stream *>(handle);
-    if (!s || !off_for(s, kTell)) return 0;
-    return is_wrong(s) ? 1 : 2;
+    return s ? off_for(s, kTell, [](int) {}) : 0;
 }
 
 // 1 while this device needs its silent stand-in to be there, to take in what

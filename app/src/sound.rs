@@ -762,7 +762,16 @@ mod live {
                 .map(String::from)
                 .collect()
         };
-        let (outs, ins) = (of("-o", from), of("-i", to));
+        // On a busy PC a program just started has its ports a moment later.
+        let mut ends = (of("-o", from), of("-i", to));
+        for _ in 0..50 {
+            if ends.0.len() == 2 && ends.1.len() == 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            ends = (of("-o", from), of("-i", to));
+        }
+        let (outs, ins) = ends;
         assert!(
             outs.len() == 2 && ins.len() == 2,
             "{from} {outs:?}, {to} {ins:?}"

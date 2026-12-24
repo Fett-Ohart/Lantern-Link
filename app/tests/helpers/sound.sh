@@ -20,6 +20,8 @@ one() {
     # WirePlumber's Bluetooth part stops it where there's no login manager.
     mkdir "$r/cfg/wireplumber"
     [ -f /usr/share/wireplumber/wireplumber.conf ] && sed '/bluetooth.lua, type/d' /usr/share/wireplumber/wireplumber.conf > "$r/cfg/wireplumber/wireplumber.conf"
+    # (These two would lead to the PC's own PipeWire.)
+    env -u PIPEWIRE_REMOTE -u PIPEWIRE_RUNTIME_DIR \
     XDG_RUNTIME_DIR=$r/run XDG_CONFIG_HOME=$r/cfg XDG_STATE_HOME=$r/state HOME=$r \
     timeout 120 dbus-run-session -- bash -c '
         pipewire > /dev/null 2>&1 & a=$!
