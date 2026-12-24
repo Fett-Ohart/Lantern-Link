@@ -1757,11 +1757,12 @@ fn add_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
         "code" => {
             y += c.card(x, y, w, &mut |c, x, y, w| {
                 let mut cy = y;
-                cy += c.text(&format!("{with} wants to pair with this PC"), x, cy, w, 15.0, Weight::Bold, TEXT) + 14.0;
+                let who = if with == "the other PC" { "The other PC" } else { &with };
+                cy += c.text(&format!("{who} wants to pair with this PC"), x, cy, w, 15.0, Weight::Bold, TEXT) + 14.0;
                 cy += c.text(&format!("Type the code shown on {with}:"), x, cy, w, 13.0, Weight::Regular, DIM) + 14.0;
                 c.field(Field::Code, x, cy, 240.0_f32.min(w), 54.0);
                 cy += 54.0 + 14.0;
-                cy += c.note(&format!("If you didn't start pairing on that PC, press Not now. Three wrong tries and the code stops working. It works for {left} more."), "", Tone::Plain, x, cy, w, 13.0) + 14.0;
+                cy += c.note(&format!("If you didn't start pairing on that PC, press Not now. Type only the code Lantern Link shows on your other PC's own screen. It's good for one try and works for {left} more."), "", Tone::Plain, x, cy, w, 13.0) + 14.0;
                 if !err.is_empty() {
                     cy += c.note(&err, "warn", Tone::Warn, x, cy, w, 13.0) + 14.0;
                 }
@@ -2079,7 +2080,6 @@ struct App {
     addr_err: String,
     away_err: String,
     last_pair: String,
-    last_tries: i64,
     /// The text box that had the typing when it was hidden for a moment.
     refocus: Option<Field>,
     /// The window's icon, also shown in the tray.
@@ -3172,7 +3172,6 @@ impl App {
                 self.look_for_things();
             }
             let st = sv(&self.snap, "pairState").to_string();
-            let tries = self.snap["triesLeft"].as_i64().unwrap_or(3);
             // Another PC asked to pair: show where to type its code, and
             // ask for attention.
             if st == "code" && self.last_pair != "code" {
@@ -3190,15 +3189,7 @@ impl App {
                 self.paint_now();
                 self.focus(Field::Code);
             }
-            // A try was used up: the box empties for the next one.
-            if st == "code" && tries < self.last_tries {
-                self.set_text(Field::Code, "");
-                if self.page == Page::Add {
-                    self.focus(Field::Code);
-                }
-            }
             self.last_pair = st;
-            self.last_tries = tries;
             // Names shown in the boxes follow the saved one, but never
             // while being typed in.
             let name = sv(&self.snap, "name").to_string();
@@ -3681,7 +3672,6 @@ pub fn run() -> i32 {
             addr_err: String::new(),
             away_err: String::new(),
             last_pair: "idle".into(),
-            last_tries: 3,
             refocus: None,
             icon: tray_icon,
             tray_on: false,

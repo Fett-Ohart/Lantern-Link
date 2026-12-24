@@ -23,7 +23,7 @@ which receives test sounds (see `LINK-TEST.md`).
 | Part | State |
 | --- | --- |
 | Shared Link code (`crates/lantern-link`) | Done. Plain Rust with no outside libraries; Lantern Audio and the test app both build on it, and so will the Windows receiver. The lock is plugged in through the `Lock` trait (`lock.rs`); the pretend lock there is for its own tests only. |
-| The lock (`crates/lantern-lock`) | Done: SPAKE2 turns the six-digit code into a shared secret without sending the code; Noise (XXpsk0) then swaps and pins the two PCs' keys; every later session uses Noise IK, and every packet after that is sealed (ChaCha20-Poly1305) and checked against replays. A PC's id is the first 16 bytes of its public key, so an id can't be borrowed. Three wrong codes end a pairing. Libraries: snow 0.10.3 and spake2 0.4.0, copied into `crates/`. |
+| The lock (`crates/lantern-lock`) | Done: SPAKE2 turns the six-digit code into a shared secret without sending the code; Noise (XXpsk0) then swaps and pins the two PCs' keys; every later session uses Noise IK, and every packet after that is sealed (ChaCha20-Poly1305) and checked against replays. A PC's id is the first 16 bytes of its public key, so an id can't be borrowed. A code is good for one try. Libraries: snow 0.10.3 and spake2 0.4.0, copied into `crates/`. |
 | Key file | Done: `~/.config/lantern-audio/link-key`, readable by the user only (0600), wiped from memory after use, never logged or reported. A damaged file stops Link with a plain message; it is never silently replaced (that would undo every pairing): the window offers "Make a new key", which asks first. |
 | Home-network switch | Done: "Lock the sound (recommended)" on the Link page, on by default (owner, Dec 16 2026). Off lets the sound go unlocked only to a paired PC on the home network whose switch is off too. Pairing, keys and every other message stay locked, and over the internet the sound is always locked. |
 | When the lock fails | Link never falls back to unlocked. It stops with a plain message and offers a bug report that holds versions, the failed step, the kind of error, the lock's library versions and packet counts; never addresses, keys, codes, PC names or ids. |
@@ -157,8 +157,8 @@ themselves, on both screens, and nothing on the network can listen in.
    pattern: each side proves it holds its own key, and every packet is
    encrypted and checked). Packets from an unknown key are dropped unread.
    A changed key means pairing again, never a silent switch.
-5. **Limits:** three wrong codes end a pairing; a code is good for five
-   minutes and one use; pairing only works while both screens show it.
+5. **Limits:** a code is good for one try, on both PCs, and for five
+   minutes; pairing only works while both screens show it.
 6. **Home first; the internet only when asked.** Lantern Link answers on
    this PC, home network addresses and private networks. Only when the user
    turns on "Link with a PC in another home" (or the test with a PC

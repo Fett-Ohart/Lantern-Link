@@ -193,6 +193,8 @@ pub enum LinkError {
     NotPaired,
     /// The code typed doesn't match the one the other PC shows.
     WrongCode,
+    /// This code was typed here before: each is good for one try.
+    CodeUsed,
     /// Typing a code needs the other PC to have asked to pair first.
     NoPairingStarted,
     /// A block must hold exactly `BLOCK_SAMPLES` numbers.
@@ -207,6 +209,10 @@ impl fmt::Display for LinkError {
             LinkError::UnknownPeer => write!(f, "That PC isn't around any more."),
             LinkError::NotPaired => write!(f, "That PC isn't paired yet."),
             LinkError::WrongCode => write!(f, "That code doesn't match the one on the other PC."),
+            LinkError::CodeUsed => write!(
+                f,
+                "That code was tried already. Start pairing again on the other PC to get a new one."
+            ),
             LinkError::NoPairingStarted => write!(f, "The other PC hasn't asked to pair yet."),
             LinkError::BadBlock => write!(f, "A sound block has the wrong size."),
             LinkError::Io(why) => write!(f, "Network problem: {}", sentence(why)),
@@ -239,6 +245,7 @@ pub fn clean_name(name: &str) -> String {
         c.is_control()
             || matches!(c,
                 '\u{00AD}' | '\u{061C}' | '\u{180E}'
+                | '\u{115F}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{FFA0}'
                 | '\u{200B}'..='\u{200F}'
                 | '\u{2028}'..='\u{202E}'
                 | '\u{2060}'..='\u{206F}'
@@ -279,9 +286,8 @@ pub enum LinkEvent {
     /// Another PC asked to pair; it shows a code to type here.
     PairingAsked(LinkId),
     Paired(LinkId),
-    /// The code typed here was wrong; the other PC still shows its code.
-    WrongCode(LinkId),
-    /// Pairing with this PC failed or was cancelled.
+    /// Pairing with this PC failed or was cancelled. A code that was shown
+    /// or typed is used up: trying again takes a new one.
     PairingFailed(LinkId),
     Forgotten(LinkId),
 }
@@ -338,7 +344,7 @@ pub struct LinkTotals {
 /// Rules every transport must follow (checked by [`contract`]):
 /// - sound only goes to, and is only accepted from, paired PCs;
 /// - pairing needs the code the other PC shows, typed here; a wrong code
-///   pairs nothing, and three wrong codes stop that pairing;
+///   pairs nothing, and each code is good for one try;
 /// - blocks are played in order; a missing block becomes silence and is
 ///   counted, never skipped silently;
 /// - junk and stray packets are dropped and counted, and never stop the
@@ -369,7 +375,9 @@ pub trait LinkTransport: Send {
     /// types it on the other PC.
     fn start_pairing(&mut self, peer: LinkId) -> Result<String, LinkError>;
 
-    /// Type the code that the other PC shows.
+    /// Type the code that the other PC shows. Each code is good for one try,
+    /// here and there; typed again while its answer is on the way, nothing
+    /// more is sent.
     fn enter_code(&mut self, peer: LinkId, code: &str) -> Result<(), LinkError>;
 
     /// Unpair a PC. Sound from it is refused from now on.
@@ -573,8 +581,8 @@ pub mod contract {
         events.extend(pump(a, b, 150));
         assert_eq!(
             events,
-            vec![LinkEvent::WrongCode(bi)],
-            "{}: a wrong code must be reported",
+            vec![LinkEvent::PairingFailed(bi)],
+            "{}: a wrong code must end the pairing",
             a.name()
         );
         assert_ne!(
@@ -587,6 +595,15 @@ pub mod contract {
             PeerState::Paired,
             "a wrong code must not pair"
         );
+        assert_eq!(
+            a.enter_code(bi, &code),
+            Err(LinkError::NoPairingStarted),
+            "a code is good for one try"
+        );
+        let code = b.start_pairing(ai).unwrap();
+        assert!(settle(a, b, |a, _| a
+            .peer(bi)
+            .is_some_and(|p| p.state == PeerState::WaitingForCode)));
         a.enter_code(bi, &code).unwrap();
         assert!(
             settle(a, b, |a, b| a.peer(bi).unwrap().state == PeerState::Paired
@@ -744,6 +761,7 @@ mod plain_tests {
             LinkError::UnknownPeer,
             LinkError::NotPaired,
             LinkError::WrongCode,
+            LinkError::CodeUsed,
             LinkError::NoPairingStarted,
             LinkError::BadBlock,
         ] {

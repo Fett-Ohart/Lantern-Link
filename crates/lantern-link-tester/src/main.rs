@@ -452,10 +452,10 @@ fn send(o: &Opts, lines: &Receiver<Option<String>>) -> i32 {
                     peer = Some(id);
                     pacer = Some(Pacer::new(o.sound, link.clock()));
                 }
-                LinkEvent::WrongCode(id) => {
-                    println!("That code was wrong.");
-                    // The test app still shows the same code: type it again.
-                    type_code(o, lines, &mut link, id);
+                LinkEvent::PairingFailed(_) => {
+                    println!(
+                        "That code was wrong, or the test app stopped. Start again there to get a new code."
+                    );
                 }
                 LinkEvent::Forgotten(id) if Some(id) == peer => {
                     println!("The test app finished the test.");
