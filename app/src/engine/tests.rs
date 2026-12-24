@@ -12,9 +12,9 @@ use std::time::Instant;
 
 /// What one pretend PC has played, and how many blocks it was asked for.
 #[derive(Default)]
-struct Heard {
+pub(super) struct Heard {
     played: AtomicUsize,
-    loudest: Mutex<i16>,
+    pub loudest: Mutex<i16>,
     opened_in: Mutex<Vec<InKind>>,
     opened_out: Mutex<Vec<(String, String)>>,
 }
@@ -92,7 +92,7 @@ fn pretend_sound(heard: Arc<Heard>) -> SoundSystem {
     }
 }
 
-fn folder(tag: &str) -> PathBuf {
+pub(super) fn folder(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("lantern-link-engine-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
@@ -160,13 +160,13 @@ fn engine_full(
 }
 
 /// A pretend PC, named, with the welcome page done.
-struct Pc {
-    e: Engine,
-    heard: Arc<Heard>,
-    dir: PathBuf,
+pub(super) struct Pc {
+    pub e: Engine,
+    pub heard: Arc<Heard>,
+    pub dir: PathBuf,
 }
 
-fn pc(tag: &str, name: &str) -> Pc {
+pub(super) fn pc(tag: &str, name: &str) -> Pc {
     let dir = folder(tag);
     let heard = Arc::new(Heard::default());
     let e = engine_in(&dir, heard.clone());
@@ -178,7 +178,7 @@ fn pc(tag: &str, name: &str) -> Pc {
     Pc { e, heard, dir }
 }
 
-fn wait_for(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
+pub(super) fn wait_for(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
     let until = Instant::now() + Duration::from_secs(secs);
     while Instant::now() < until {
         if ok() {
@@ -189,7 +189,7 @@ fn wait_for(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
     panic!("timed out waiting for {what}");
 }
 
-fn addr(p: &Pc) -> SocketAddr {
+pub(super) fn addr(p: &Pc) -> SocketAddr {
     let mut a = None;
     wait_for("Link to start", 5, || {
         a = p.e.my_addr();
@@ -208,7 +208,7 @@ fn two(tag: &str) -> (Pc, Pc) {
     (a, b)
 }
 
-fn snap(p: &Pc) -> Value {
+pub(super) fn snap(p: &Pc) -> Value {
     p.e.snapshot()
 }
 
@@ -234,7 +234,7 @@ fn state(p: &Pc) -> String {
 }
 
 /// Pair a with b: a presses Pair and shows the code, b types it.
-fn pair(a: &Pc, b: &Pc) -> String {
+pub(super) fn pair(a: &Pc, b: &Pc) -> String {
     let id = found_id(a, "Stream PC");
     assert_eq!(a.e.call("startPair", &[json!(id)]), json!(true));
     let s = snap(a);
@@ -1599,6 +1599,7 @@ fn a_pc_that_plays_nothing_doesnt_get_this_pcs_microphone_opened() {
     let id_a = snap(&b)["peers"][0]["id"].as_str().unwrap().to_string();
     let id_b = snap(&a)["peers"][0]["id"].as_str().unwrap().to_string();
     a.e.call("setSource", &[json!(id_b), json!("mic")]);
+    a.e.call("setMic", &[json!(id_b), json!(0)]);
     wait_for("the microphone to open", 10, || {
         a.e.with(|s| !s.ins.is_empty())
     });
@@ -1813,7 +1814,7 @@ fn windows_sound(heard: Arc<Heard>) -> SoundSystem {
                 label: "Headphones".into(),
             }],
             apps: vec![Device {
-                name: "Spotify.exe".into(),
+                name: APP.into(),
                 label: "Spotify".into(),
             }],
             ..Default::default()
@@ -1865,7 +1866,7 @@ fn on_windows_sound_plays_on_the_output_picked_and_one_app_can_be_sent() {
     });
     let s = snap(&a);
     assert_eq!(s["outputs"], json!(["Default speakers", "Headphones"]));
-    assert_eq!(s["apps"], json!(["Spotify.exe"]));
+    assert_eq!(s["apps"], json!([APP]));
     assert_eq!(s["peers"][0]["output"], 0);
     // Picking an output opens it there.
     assert_eq!(a.e.call("setOutput", &[json!(id), json!(1)]), json!(true));
@@ -1887,18 +1888,37 @@ fn on_windows_sound_plays_on_the_output_picked_and_one_app_can_be_sent() {
             .any(|k| matches!(k, InKind::App(_)))
     };
     assert!(!app_opened(), "no app is opened before one is picked");
-    assert_eq!(
-        a.e.call("setApp", &[json!(id), json!("Spotify.exe")]),
-        json!(true)
-    );
+    assert_eq!(a.e.call("setApp", &[json!(id), json!(APP)]), json!(true));
     wait_for("the app to open", 10, || {
         a.heard
             .opened_in
             .lock()
             .unwrap()
-            .contains(&InKind::App("Spotify.exe".into()))
+            .contains(&InKind::App(APP.into()))
     });
-    assert_eq!(snap(&a)["peers"][0]["app"], "Spotify.exe");
+    assert_eq!(snap(&a)["peers"][0]["app"], APP);
+    assert_eq!(snap(&a)["peers"][0]["appThere"], true);
+    // Only a file name, as the first version kept it: not sent, and said.
+    assert_eq!(
+        a.e.call("setApp", &[json!(id), json!("Spotify.exe")]),
+        json!(false)
+    );
+    a.e.with(|s| s.saved[0].app = "Spotify.exe".into());
+    wait_for("the app to close", 10, || {
+        a.e.with(|s| !s.ins.keys().any(|k| matches!(k, InKind::App(_))))
+    });
+    let note = snap(&a)["peers"][0]["sendNote"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(note.starts_with("Pick the app again"), "{note}");
+    // Known by its path, while another with its name plays.
+    let other = r"D:\Other\Spotify.exe";
+    assert_eq!(a.e.call("setApp", &[json!(id), json!(other)]), json!(true));
+    assert_eq!(snap(&a)["peers"][0]["appThere"], false);
+    let note = snap(&a)["peers"][0]["sendNote"].to_string();
+    assert!(note.contains("isn't the one that was picked"), "{note}");
+    a.e.call("setApp", &[json!(id), json!(APP)]);
     assert_eq!(
         a.e.call("setSource", &[json!(id), json!("lantern")]),
         json!(false)
@@ -1914,4 +1934,167 @@ fn on_windows_sound_plays_on_the_output_picked_and_one_app_can_be_sent() {
         json!(false)
     );
     assert_eq!(b.e.call("setOutput", &[json!(bid), json!(0)]), json!(false));
+}
+
+/// The app the Windows tests pick.
+const APP: &str = r"C:\Users\someone\AppData\Roaming\Spotify\Spotify.exe";
+
+/// Both people press Pair at the same moment: one PC shows its code and the
+/// other asks for it, never both or neither, and the code works.
+#[test]
+fn both_pressing_pair_at_once_shows_one_code() {
+    for round in 0..6 {
+        let (a, b) = two(&format!("bothpress{round}"));
+        let (on_a, on_b) = (found_id(&a, "Stream PC"), found_id(&b, "Desk PC"));
+        std::thread::scope(|s| {
+            s.spawn(|| a.e.call("startPair", &[json!(on_a)]));
+            std::thread::sleep(Duration::from_micros(round * 1_300));
+            b.e.call("startPair", &[json!(on_b)]);
+        });
+        let mut last = String::new();
+        let right = || {
+            let (x, y) = (state(&a), state(&b));
+            (x == "showing" && y == "code") || (x == "code" && y == "showing")
+        };
+        wait_for("one code", 5, right);
+        for _ in 0..25 {
+            std::thread::sleep(Duration::from_millis(20));
+            last = format!("{} {}", state(&a), state(&b));
+            assert!(right(), "round {round}: {last}");
+        }
+        let (shows, types) = if last.starts_with("showing") {
+            (&a, &b)
+        } else {
+            (&b, &a)
+        };
+        assert_eq!(snap(types)["shownCode"], "");
+        types
+            .e
+            .call("submitCode", &[snap(shows)["shownCode"].clone()]);
+        wait_for("both PCs to be paired", 10, || {
+            state(&a) == "done" && state(&b) == "done"
+        });
+    }
+}
+
+/// What was picked, or nothing: an unplugged microphone never becomes
+/// another one, a stopped Lantern Audio never becomes everything you hear,
+/// and the window says why nothing is sent.
+#[test]
+#[allow(clippy::needless_update)] // Windows' list has more in it.
+fn what_was_picked_is_sent_or_nothing_is() {
+    let one = |n: &str, l: &str| Device {
+        name: n.into(),
+        label: l.into(),
+    };
+    let there = Arc::new(Mutex::new(Devices {
+        mics: vec![one("a_mic", "A mic"), one("b_mic", "B mic")],
+        lantern: true,
+        handles_sound: true,
+        ..Devices::default()
+    }));
+    let held = Arc::new(AtomicBool::new(false));
+    struct Quiet(FakeIn, Arc<AtomicBool>);
+    impl SoundIn for Quiet {
+        fn take_block(&mut self) -> Option<Vec<i16>> {
+            let b = self.0.take_block();
+            b.filter(|_| self.held().is_none())
+        }
+        fn held(&self) -> Option<Held> {
+            self.1.load(Ordering::Relaxed).then_some(Held::Wrong)
+        }
+    }
+    let a = {
+        let dir = folder("picked-a");
+        let heard = Arc::new(Heard::default());
+        let mut sound = pretend_sound(heard.clone());
+        let t = there.clone();
+        sound.list = Box::new(move || Some(t.lock().unwrap().clone()));
+        let (h, quiet) = (heard.clone(), held.clone());
+        sound.open_in = Box::new(move |k| {
+            h.opened_in.lock().unwrap().push(k.clone());
+            let (t, since) = (0, Instant::now());
+            Some(Box::new(Quiet(FakeIn { t, since }, quiet.clone())))
+        });
+        let key = dir.join("link-key");
+        let e = Engine::start(Options {
+            bind: "127.0.0.1:0".into(),
+            find_at: vec![],
+            dir: Some(dir.clone()),
+            make_lock: Box::new(move || {
+                lantern_lock::key_file::load_or_make(&key)
+                    .map(|l| Box::new(l) as Box<dyn Lock>)
+                    .map_err(|e| e.to_string())
+            }),
+            sound,
+            router: RouterLook::Off,
+            router_port: 0,
+            plat: "linux",
+        });
+        e.call("rename", &[json!("Desk PC")]);
+        e.call("set", &[json!("firstRun"), json!(false)]);
+        Pc { e, heard, dir }
+    };
+    let b = pc("picked-b", "Stream PC");
+    a.e.set_find_at(vec![addr(&b)]);
+    b.e.set_find_at(vec![addr(&a)]);
+    pair(&a, &b);
+    let id = snap(&a)["peers"][0]["id"].as_str().unwrap().to_string();
+    let peer = || snap(&a)["peers"][0].clone();
+    let note = || peer()["sendNote"].as_str().unwrap().to_string();
+    let open = || a.e.with(|s| s.ins.keys().cloned().collect::<Vec<_>>());
+    let mic = |n: &str| vec![InKind::Mic(n.into())];
+    wait_for("the list", 5, || snap(&a)["mics"][1] == "B mic");
+
+    // Nobody picked one of the two yet, so neither is opened.
+    a.e.call("setSource", &[json!(id), json!("mic")]);
+    assert_eq!(peer()["mic"].as_i64(), Some(-1));
+    assert!(note().starts_with("Pick a microphone."));
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!(a.heard.opened_in.lock().unwrap().iter()).any(|k| matches!(k, InKind::Mic(_))));
+    // The one picked stays picked, not whichever has its place later.
+    let pick = |i: usize, l: &str| a.e.call("setMic", &[json!(id), json!(i), json!(l)]);
+    assert_eq!(pick(0, "a_mic"), json!(true));
+    wait_for("the microphone", 10, || open() == mic("a_mic"));
+    assert_eq!((peer()["mic"].as_i64(), note().as_str()), (Some(0), ""));
+    there.lock().unwrap().mics.insert(0, one("0_mic", "0 mic"));
+    wait_for("the new list", 10, || snap(&a)["mics"][0] == "0 mic");
+    assert_eq!((peer()["mic"].as_i64(), open()), (Some(1), mic("a_mic")));
+    // A click on a list that has changed since picks nothing.
+    assert_eq!(pick(1, "b_mic"), json!(false));
+    assert_eq!(pick(2, "b_mic"), json!(true));
+    wait_for("the other microphone", 10, || open() == mic("b_mic"));
+
+    // Unplugged: nothing is opened in its place.
+    a.heard.opened_in.lock().unwrap().clear();
+    there.lock().unwrap().mics.pop();
+    wait_for("the note", 10, || note().contains("isn't there right now"));
+    assert_eq!(peer()["mic"].as_i64(), Some(-1));
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(open().is_empty() && a.heard.opened_in.lock().unwrap().is_empty());
+    there.lock().unwrap().mics.push(one("b_mic", "B mic"));
+    wait_for("it to go on", 10, || {
+        open() == mic("b_mic") && note().is_empty()
+    });
+
+    // The system joins it to something else: said too, until it's right.
+    held.store(true, Ordering::Relaxed);
+    wait_for("that it's silent", 5, || {
+        note().contains("can't get that mic")
+    });
+    held.store(false, Ordering::Relaxed);
+    wait_for("it to be heard", 5, || note().is_empty());
+
+    // Lantern Audio stops: its mix isn't everything you hear.
+    a.e.call("setSource", &[json!(id), json!("lantern")]);
+    let mix = vec![InKind::Mix(lantern_mix_node("stream").into())];
+    wait_for("the mix", 10, || open() == mix);
+    a.heard.opened_in.lock().unwrap().clear();
+    there.lock().unwrap().lantern = false;
+    wait_for("the note", 10, || note().contains("isn't running"));
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(open().is_empty() && a.heard.opened_in.lock().unwrap().is_empty());
+    assert_eq!(peer()["source"], "lantern");
+    there.lock().unwrap().lantern = true;
+    wait_for("the mix again", 10, || open() == mix && note().is_empty());
 }

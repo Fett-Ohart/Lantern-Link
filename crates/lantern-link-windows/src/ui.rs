@@ -439,14 +439,74 @@ fn clock(secs: i64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-/// "Spotify.exe" shows as "Spotify".
-fn app_label(exe: &str) -> String {
-    let l = exe.len();
-    if l > 4 && exe[l - 4..].eq_ignore_ascii_case(".exe") {
-        exe[..l - 4].to_string()
-    } else {
-        exe.to_string()
+/// How a text shows in a menu or on a button, where one & marks a letter.
+fn menu_text(t: &str) -> String {
+    t.replace('&', "&&")
+}
+
+/// The apps by the names people know them by; with the folder where two are
+/// called the same.
+fn app_labels(keys: &[String]) -> Vec<String> {
+    let names: Vec<_> = keys.iter().map(|k| app_label(k)).collect();
+    (keys.iter().zip(&names))
+        .map(|(k, n)| {
+            let same = names.iter().filter(|o| o.eq_ignore_ascii_case(n)).count();
+            let k = &crate::sound::app_path(k).to_string();
+            let folder = |k: &'_ str| {
+                crate::sound::app_path(k)
+                    .rsplit(['\\', '/'])
+                    .nth(1)
+                    .unwrap_or("")
+                    .to_lowercase()
+            };
+            let twins = keys
+                .iter()
+                .zip(&names)
+                .filter(|(_, o)| o.eq_ignore_ascii_case(n));
+            let twice = twins.filter(|(o, _)| folder(o) == folder(k)).count() > 1;
+            match k.rfind(['\\', '/']) {
+                Some(end) if same > 1 && twice => format!("{n} (in {})", &k[..end]),
+                Some(_) if same > 1 => {
+                    format!("{n} (in {})", k.rsplit(['\\', '/']).nth(1).unwrap_or(""))
+                }
+                _ => n.clone(),
+            }
+        })
+        .collect()
+}
+
+/// "C:\\...\\Spotify.exe" shows as "Spotify".
+fn app_label(key: &str) -> String {
+    let exe = crate::wasapi::file_name(key);
+    let end = exe.len().saturating_sub(4);
+    match (exe.get(..end), exe.get(end..)) {
+        (Some(name), Some(e)) if end > 0 && e.eq_ignore_ascii_case(".exe") => name.to_string(),
+        _ => exe.to_string(),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn apps_are_called_by_their_names() {
+    let l = |k: &[&str]| app_labels(&k.iter().map(|k| k.to_string()).collect::<Vec<_>>());
+    assert_eq!(app_label(r"C:\a\Spotify.EXE"), "Spotify");
+    assert_eq!(app_label(r"C:\a\javaw.exe|1332"), "javaw");
+    assert_eq!(
+        (app_label("音乐"), app_label("音乐.exe")),
+        ("音乐".into(), "音乐".into())
+    );
+    assert_eq!(
+        (app_label(".exe"), app_label("")),
+        (".exe".into(), String::new())
+    );
+    assert_eq!(
+        l(&[r"C:\a\x.exe", r"C:\b\X.exe", r"C:\b\y.exe"]),
+        ["x (in a)", "X (in b)", "y"]
+    );
+    assert_eq!(
+        l(&[r"C:\a\b\x.exe", r"C:\c\b\x.exe"]),
+        [r"x (in C:\a\b)", r"x (in C:\c\b)"]
+    );
 }
 
 fn sv<'v>(v: &'v Value, k: &str) -> &'v str {
@@ -938,9 +998,11 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
     let away = b(p, "away");
     let sending = mode == "send" || mode == "both";
     let receiving = mode == "receive" || mode == "both";
+    // Something Windows doesn't have (a mix, from a copied file) shows as
+    // nothing picked, and nothing is sent.
     let source = match s_of(p, "source") {
-        m @ ("all" | "apps" | "mic") => m.to_string(),
-        _ => "all".into(),
+        "" => "all".to_string(),
+        m => m.to_string(),
     };
     let kind_off = if away {
         !b(s, "awayOn")
@@ -995,30 +1057,45 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
                 c.line("Send", x, cy, LABEL_W, 36.0, 13.0, Weight::Regular, DIM, Align::Left);
                 let sources = [("all", "Everything you hear"), ("apps", "One app"), ("mic", "A microphone")];
                 let (h, ex) = c.choice(&sources, &source, lx, cy, w - LABEL_W - 8.0 - 32.0, &|k| Act::Source(pid.clone(), k.into()));
-                c.info(&format!("source:{id}"), "Everything you hear sends what plays on your speakers. One app sends only the app you pick. A microphone sends one input, like a mic or a capture card.", ex + 8.0, cy + h - 27.0);
+                c.info(&format!("source:{id}"), "Everything you hear sends all the sound this PC plays. One app sends the app you pick and what it starts, and nothing else. A microphone sends one input, like a mic or a capture card.", ex + 8.0, cy + h - 27.0);
                 cy += h + 10.0;
                 let note = match source.as_str() {
-                    "apps" => "Sends only the app you pick, like a game or a music player. Lantern Link remembers it and sends it whenever it plays. Needs Windows 10 (version 2004) or newer.",
+                    "apps" => "Sends the app you pick and what it starts, like a launcher and its games. Lantern Link remembers it and sends it whenever it plays. Needs Windows 10 (version 2004) or newer.",
                     "mic" => "Sends one input, such as a microphone or a capture card.",
-                    _ => "Sends whatever plays on this PC's speakers or headphones.",
+                    "all" => "Sends all the sound this PC plays.",
+                    _ => "",
                 };
-                cy += c.note(note, "", Tone::Plain, lx, cy, (w - LABEL_W - 8.0).min(600.0), 13.0) + 10.0;
+                if !note.is_empty() {
+                    cy += c.note(note, "", Tone::Plain, lx, cy, (w - LABEL_W - 8.0).min(600.0), 13.0) + 10.0;
+                }
+                // No sound is sent, and why.
+                let why = s_of(p, "sendNote");
+                if !why.is_empty() && !paused {
+                    cy += c.note(why, "", Tone::Warn, lx, cy, (w - LABEL_W - 8.0).min(600.0), 13.0) + 10.0;
+                }
                 if source == "mic" {
                     let mics = s["mics"].as_array().cloned().unwrap_or_default();
-                    let i = p["mic"].as_u64().unwrap_or(0) as usize;
-                    let label = mics.get(i).and_then(|m| m.as_str()).map(str::to_string).unwrap_or_else(|| "No microphones found".into());
+                    let label = match p["mic"].as_u64().and_then(|i| mics.get(i as usize)).and_then(|m| m.as_str()) {
+                        Some(m) => m.to_string(),
+                        None if !b(s, "listed") => "Looking for microphones...".into(),
+                        None if mics.is_empty() => "No microphones found".into(),
+                        None => "Pick a microphone".into(),
+                    };
                     c.pick(&label, lx, cy, w - LABEL_W - 8.0, Act::Mic(pid.clone()));
                     cy += 34.0 + 10.0;
                 }
                 if source == "apps" {
                     let app = s_of(p, "app");
-                    let playing = s["apps"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(app)));
+                    let mut all: Vec<String> = s["apps"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
+                    all.retain(|a| !crate::sound::same_app(a, app));
+                    all.push(app.to_string());
+                    let name = app_labels(&all).pop().unwrap_or_default();
                     let label = if app.is_empty() {
                         "Pick an app".to_string()
-                    } else if playing {
-                        app_label(app)
+                    } else if b(p, "appThere") {
+                        name
                     } else {
-                        format!("{} (not playing right now)", app_label(app))
+                        format!("{name} (not playing right now)")
                     };
                     c.pick(&label, lx, cy, w - LABEL_W - 8.0, Act::App(pid.clone()));
                     cy += 34.0 + 10.0;
@@ -1028,10 +1105,20 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
             if receiving {
                 c.line("Plays on", x, cy, LABEL_W, 34.0, 13.0, Weight::Regular, DIM, Align::Left);
                 let outs = s["outputs"].as_array().cloned().unwrap_or_default();
-                let i = p["output"].as_u64().unwrap_or(0) as usize;
-                let label = outs.get(i).and_then(|m| m.as_str()).unwrap_or("Default speakers").to_string();
+                // -1: the ones picked aren't there.
+                let i = p["output"].as_i64().unwrap_or(0);
+                let label = match usize::try_from(i) {
+                    Ok(i) => outs.get(i).and_then(|m| m.as_str()).unwrap_or("Default speakers"),
+                    Err(_) if !b(s, "listed") => "Looking for speakers...",
+                    Err(_) => "Pick speakers",
+                }
+                .to_string();
                 c.pick(&label, lx, cy, w - LABEL_W - 8.0, Act::Output(pid.clone()));
                 cy += 34.0 + 8.0;
+                let why = s_of(p, "playNote");
+                if !why.is_empty() && !paused {
+                    cy += c.note(why, "", Tone::Warn, lx, cy, (w - LABEL_W - 8.0).min(600.0), 13.0) + 8.0;
+                }
                 cy += c.note("Pick where this PC plays the sound. For OBS, pick a virtual cable.", "", Tone::Plain, lx, cy, (w - LABEL_W - 8.0).min(600.0), 13.0) + 14.0;
             }
         }
@@ -1804,7 +1891,7 @@ impl App {
         unsafe {
             let m = CreatePopupMenu();
             for (i, (label, checked, enabled)) in items.iter().enumerate() {
-                let w = wide(label);
+                let w = wide(&menu_text(label));
                 let flags = MF_STRING
                     | if *checked { MF_CHECKED } else { 0 }
                     | if *enabled { 0 } else { MF_GRAYED };
@@ -1885,13 +1972,17 @@ impl App {
                 self.call("setSource", json!([id, k]));
             }
             Act::Mic(id) => {
-                let cur = self.peer(&id)["mic"].as_u64().unwrap_or(0) as usize;
+                let cur = self.peer(&id)["mic"].as_i64().unwrap_or(0);
+                // The list may change while the menu is open.
+                let ids = self.snap["micIds"].clone();
                 let items: Vec<_> = self.snap["mics"]
                     .as_array()
                     .map(|a| {
                         a.iter()
                             .enumerate()
-                            .map(|(i, m)| (m.as_str().unwrap_or("").to_string(), i == cur, true))
+                            .map(|(i, m)| {
+                                (m.as_str().unwrap_or("").to_string(), i as i64 == cur, true)
+                            })
                             .collect()
                     })
                     .unwrap_or_default();
@@ -1901,22 +1992,25 @@ impl App {
                     items
                 };
                 if let Some(i) = self.menu(r, &items) {
-                    self.call("setMic", json!([id, i]));
+                    self.call("setMic", json!([id, i, ids[i]]));
                 }
             }
             Act::Output(id) => {
-                let cur = self.peer(&id)["output"].as_u64().unwrap_or(0) as usize;
+                let cur = self.peer(&id)["output"].as_i64().unwrap_or(0);
+                let ids = self.snap["outputIds"].clone();
                 let items: Vec<_> = self.snap["outputs"]
                     .as_array()
                     .map(|a| {
                         a.iter()
                             .enumerate()
-                            .map(|(i, m)| (m.as_str().unwrap_or("").to_string(), i == cur, true))
+                            .map(|(i, m)| {
+                                (m.as_str().unwrap_or("").to_string(), i as i64 == cur, true)
+                            })
                             .collect()
                     })
                     .unwrap_or_default();
                 if let Some(i) = self.menu(r, &items) {
-                    self.call("setOutput", json!([id, i]));
+                    self.call("setOutput", json!([id, i, ids[i]]));
                 }
             }
             Act::App(id) => {
@@ -1929,9 +2023,10 @@ impl App {
                             .collect()
                     })
                     .unwrap_or_default();
-                let mut items: Vec<_> = apps
-                    .iter()
-                    .map(|a| (app_label(a), *a == cur, true))
+                let mut items: Vec<_> = app_labels(&apps)
+                    .into_iter()
+                    .zip(&apps)
+                    .map(|(l, a)| (l, crate::sound::same_app(a, &cur), true))
                     .collect();
                 if items.is_empty() {
                     items.push((

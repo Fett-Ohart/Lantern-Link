@@ -79,22 +79,32 @@ impl Drop for WinOut {
     }
 }
 
+/// What to record: a source, or an app by its path.
+enum What {
+    Source(Source),
+    App(String),
+}
+
 /// Record on a thread of its own until told to stop. A device that can't
 /// be opened, or goes away, marks the stream dead; the engine opens it
 /// again a few seconds later.
-fn record(sources: Vec<Source>, shared: Arc<Shared>) {
+fn record(what: What, shared: Arc<Shared>) {
     std::thread::spawn(move || {
         wasapi::com_init();
-        let mut cap = None;
-        for s in &sources {
-            match wasapi::Capture::start(s) {
-                Ok(c) => {
-                    cap = Some(c);
-                    break;
-                }
-                Err(e) => eprintln!("Lantern Link: {e}"),
-            }
-        }
+        // (Looked for here: that can take a moment.)
+        let app = match &what {
+            What::App(key) => wasapi::Running::find(key).map(|r| (r, key.clone())),
+            What::Source(_) => None,
+        };
+        let source = match what {
+            What::Source(s) => Some(s),
+            What::App(_) => app.as_ref().map(|(a, _)| Source::App(a.pid)),
+        };
+        let cap = source.and_then(|s| {
+            wasapi::Capture::start(&s)
+                .map_err(|e| eprintln!("Lantern Link: {e}"))
+                .ok()
+        });
         let Some(mut cap) = cap else {
             shared.dead.store(true, Ordering::Relaxed);
             return;
@@ -104,6 +114,7 @@ fn record(sources: Vec<Source>, shared: Arc<Shared>) {
         let start = Instant::now();
         let mut got: u64 = 0;
         let mut last_packet = Instant::now();
+        let mut looked = Instant::now();
         while !shared.stop.load(Ordering::Relaxed) {
             let r = cap.read(|bytes, frames, silent| {
                 if silent {
@@ -116,6 +127,16 @@ fn record(sources: Vec<Source>, shared: Arc<Shared>) {
             });
             if let Err(e) = r {
                 eprintln!("Lantern Link: {e}");
+                shared.dead.store(true, Ordering::Relaxed);
+                return;
+            }
+            // The app closed, or another copy of it plays now: looked for
+            // again.
+            let look = looked.elapsed() > Duration::from_secs(4);
+            if look {
+                looked = Instant::now();
+            }
+            if (app.as_ref()).is_some_and(|(a, key)| !a.runs() || (look && a.replaced(key))) {
                 shared.dead.store(true, Ordering::Relaxed);
                 return;
             }
@@ -152,9 +173,24 @@ fn play(output: String, shared: Arc<Shared>) {
             }
         };
         let mut sp = Spreader::new(out.format);
-        let ahead = (u64::from(out.format.rate) * PLAY_AHEAD_MS / 1000) as u32;
-        let ahead = ahead.min(out.buffer_frames);
+        let ahead_of = |out: &wasapi::Render| {
+            let ahead = (u64::from(out.format.rate) * PLAY_AHEAD_MS / 1000) as u32;
+            ahead.min(out.buffer_frames)
+        };
+        let mut ahead = ahead_of(&out);
+        let mut looked = Instant::now();
         while !shared.stop.load(Ordering::Relaxed) {
+            // The default one follows Windows' choice, as other apps do.
+            if output.is_empty() && looked.elapsed() > Duration::from_secs(1) {
+                looked = Instant::now();
+                if out.moved()
+                    && let Ok(o) = wasapi::Render::open("")
+                {
+                    out = o;
+                    sp = Spreader::new(out.format);
+                    ahead = ahead_of(&out);
+                }
+            }
             let new: Vec<i16> = std::mem::take(&mut *lock(&shared.pending));
             sp.push(&new);
             sp.keep_newest(MAX_WAITING_FRAMES);
@@ -186,23 +222,52 @@ fn listed(list: Result<Vec<(String, String)>, String>) -> Option<Vec<Device>> {
         .into_iter()
         .map(|(label, name)| Device { name, label })
         .collect();
-    v.sort_by_key(|d| d.label.to_lowercase());
+    v.sort_by_key(|d| (d.label.to_lowercase(), d.name.clone()));
+    // Two with the same name: tell them apart, always the same way round.
+    for i in (1..v.len()).rev() {
+        let same = |j: &usize| v[*j].label == v[i].label;
+        let before = (0..i).filter(same).count();
+        if before > 0 {
+            v[i].label += &format!(" ({})", before + 1);
+        }
+    }
     Some(v)
+}
+
+#[cfg(test)]
+#[test]
+fn devices_with_the_same_name_are_told_apart() {
+    let d = |label: &str, id: &str| (label.to_string(), id.to_string());
+    let v = listed(Ok(vec![
+        d("Mic", "{c}"),
+        d("Line", "{x}"),
+        d("Mic", "{a}"),
+        d("Mic", "{b}"),
+    ]))
+    .unwrap();
+    let v: Vec<_> = v.iter().map(|d| (&d.label[..], &d.name[..])).collect();
+    assert_eq!(
+        v,
+        [
+            ("Line", "{x}"),
+            ("Mic", "{a}"),
+            ("Mic (2)", "{b}"),
+            ("Mic (3)", "{c}")
+        ]
+    );
+    assert_eq!(listed(Err("no answer".into())), None);
 }
 
 fn list_devices() -> Option<Devices> {
     wasapi::com_init();
     let outputs = listed(wasapi::outputs())?;
-    let mics = listed(wasapi::mics()).unwrap_or_default();
+    // (No answer isn't the same as no microphones: then the last list counts.)
+    let mics = listed(wasapi::mics())?;
     let apps = wasapi::sound_apps()
         .into_iter()
-        .map(|exe| Device {
-            label: exe
-                .strip_suffix(".exe")
-                .or(exe.strip_suffix(".EXE"))
-                .unwrap_or(&exe)
-                .to_string(),
-            name: exe,
+        .map(|key| Device {
+            label: wasapi::file_name(&key).to_string(),
+            name: key,
         })
         .collect();
     Some(Devices {
@@ -219,20 +284,20 @@ impl SoundSystem {
     pub fn windows() -> SoundSystem {
         SoundSystem {
             open_in: Box::new(|kind| {
-                let sources = match kind {
+                let what = match kind {
                     // Everything but Lantern Link itself; older Windows
                     // records the whole default output.
-                    InKind::All => vec![
-                        Source::AllBut(std::process::id()),
-                        Source::Output(String::new()),
-                    ],
-                    InKind::Mic(id) => vec![Source::Mic(id.clone())],
-                    InKind::App(exe) => vec![Source::App(wasapi::find_app(exe)?)],
+                    InKind::All if wasapi::leaves_apps_out() => {
+                        What::Source(Source::AllBut(std::process::id()))
+                    }
+                    InKind::All => What::Source(Source::Output(String::new())),
+                    InKind::Mic(id) => What::Source(Source::Mic(id.clone())),
+                    InKind::App(key) => What::App(key.clone()),
                     // Lantern Audio's mixes and Link's own devices are Linux only.
                     InKind::Mix(_) | InKind::Apps(..) => return None,
                 };
                 let shared = Arc::new(Shared::default());
-                record(sources, shared.clone());
+                record(what, shared.clone());
                 Some(Box::new(WinIn(shared)) as Box<dyn SoundIn>)
             }),
             open_out: Box::new(|output, _label| {

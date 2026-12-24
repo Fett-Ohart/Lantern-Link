@@ -191,8 +191,7 @@ pub struct SavedPc {
     pub mix: String,
     /// Windows only: the output's name.
     pub output: String,
-    /// Windows only: the one app to send (its program file, like
-    /// "Spotify.exe"), when the source is "apps".
+    /// Windows only: the one app to send (the whole path of its file), when the source is "apps".
     pub app: String,
     pub paused: bool,
 }
@@ -239,7 +238,8 @@ fn device_name(v: &Value) -> String {
         .unwrap_or("")
         .chars()
         .filter(|c| !c.is_control())
-        .take(200)
+        // Enough for the whole path of a program (Windows).
+        .take(1000)
         .collect()
 }
 
