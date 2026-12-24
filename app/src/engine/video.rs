@@ -277,6 +277,9 @@ impl Video {
     /// Everything stops, and is waited for, but not forever: a camera that
     /// hangs must not keep the app from closing.
     pub(super) fn finish(&mut self) {
+        if let Some(c) = &self.card {
+            c.leave();
+        }
         for id in self.out.keys().copied().collect::<Vec<_>>() {
             self.stop_out(id);
         }
@@ -293,7 +296,7 @@ impl Video {
             }
         }
         if let Some(c) = &self.card {
-            c.leave(until);
+            c.left(until);
         }
     }
 

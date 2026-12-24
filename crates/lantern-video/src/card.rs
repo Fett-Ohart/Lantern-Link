@@ -108,7 +108,9 @@ impl Helper {
     /// checked, on a thread of its own: the answer is no until that's over,
     /// so video goes on as VP9 meanwhile. Quick, to be asked every picture.
     pub fn ready(self: &Arc<Self>, size: Size, fps: u32, bps: u32, text: bool) -> bool {
-        if !self.there() || self.leaving.load(Relaxed) {
+        // Cards have a smallest size too, and VP9 does small ones with ease.
+        let tiny = size.0 < 320 || size.1 < 180;
+        if tiny || !self.there() || self.leaving.load(Relaxed) {
             return false;
         }
         let kind = (packed_size(size.0, size.1), text);
@@ -130,7 +132,10 @@ impl Helper {
     }
 
     fn check_kind(&self, kind: Kind, size: Size, fps: u32, bps: u32) {
-        self.try_it(true);
+        if !self.try_it(true) {
+            self.known().checking = false;
+            return;
+        }
         let r = self
             .make(size, fps, bps, kind.1)
             .and_then(|p| check(p, size, &self.leaving));
@@ -148,9 +153,13 @@ impl Helper {
     }
 
     /// The card is told when the first one begins and the last one ends.
-    fn try_it(&self, begins: bool) {
+    /// None begin once the app closes: then it says no.
+    fn try_it(&self, begins: bool) -> bool {
         let mut k = self.known();
         if begins {
+            if self.leaving.load(Relaxed) {
+                return false;
+            }
             k.trying += 1;
             if k.trying == 1 {
                 self.card.trying(true);
@@ -161,11 +170,14 @@ impl Helper {
                 self.card.trying(false);
             }
         }
+        true
     }
 
     /// A packer, once [`Helper::ready`] said yes. `None`: use VP9.
     pub fn packer(&self, size: Size, fps: u32, bps: u32, text: bool) -> Option<Box<dyn Packer>> {
-        self.try_it(true);
+        if !self.try_it(true) {
+            return None;
+        }
         let r = self.make(size, fps, bps, text);
         self.try_it(false);
         let kind = (packed_size(size.0, size.1), text);
@@ -188,10 +200,17 @@ impl Helper {
         }))
     }
 
-    /// The app closes: a check that's going on ends, and is waited for until
-    /// then. One that hangs is no crash, so nothing is left to say it was.
-    pub fn leave(&self, until: Instant) {
+    /// The app closes: nothing more is tried, and a check that's going on
+    /// ends soon.
+    pub fn leave(&self) {
+        // Under the lock, so nothing begins that didn't see it.
+        let _k = self.known();
         self.leaving.store(true, Relaxed);
+    }
+
+    /// Wait for that until then. One that hangs is no crash, so nothing is
+    /// left to say it was.
+    pub fn left(&self, until: Instant) {
         while self.known().trying > 0 {
             if Instant::now() >= until {
                 self.card.trying(false);
@@ -634,7 +653,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         let from = Instant::now();
-        h.leave(from + Duration::from_secs(3));
+        h.leave();
+        h.left(from + Duration::from_secs(3));
         assert!(from.elapsed() < Duration::from_secs(1));
         assert_eq!(told.load(Relaxed), 0);
         assert!(!h.ready(SIZE, 60, 1_000_000, false));
