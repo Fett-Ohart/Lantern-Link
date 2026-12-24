@@ -2211,11 +2211,9 @@ fn a_graphics_card_that_cannot_help_leaves_video_working() {
         Pc { e, heard, dir }
     };
     let a = restart(a);
-    if lantern_video::av1::readable() {
-        wait_for("the card to be seen", 5, || {
-            snap(&a)["videoCardThere"] == true
-        });
-    }
+    wait_for("the card to be seen", 5, || {
+        snap(&a)["videoCardThere"] == true
+    });
     assert_eq!(snap(&a)["videoCard"], true);
     assert_eq!(snap(&a)["videoCardNote"], "");
     wait_for("both to be online again", 15, || {
@@ -2229,11 +2227,9 @@ fn a_graphics_card_that_cannot_help_leaves_video_working() {
     b.e.call("videoWatch", &[json!(to_a), json!(true)]);
     pictures(&b, &to_a, 10);
     assert_eq!(video(&a)["card"], false);
-    if lantern_video::av1::readable() {
-        let r = report(&a);
-        assert!(r.contains("Graphics card for video: on"), "{r}");
-        assert!(r.contains("this card can't pack AV1"), "{r}");
-    }
+    let r = report(&a);
+    assert!(r.contains("Graphics card for video: on"), "{r}");
+    assert!(r.contains("this card can't pack AV1"), "{r}");
     let file = a.dir.join("trying-graphics-card");
     assert!(!file.exists(), "nothing is left behind");
     // The app went down in the middle of trying it.

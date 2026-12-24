@@ -474,11 +474,7 @@ fn send_loop(s: &SendShared, mut eye: Box<dyn Eye>, card: Option<Arc<Helper>>) -
 
 /// The video formats this PC can show, to tell the others.
 pub fn readable() -> u8 {
-    if crate::av1::readable() {
-        VP9 | AV1
-    } else {
-        VP9
-    }
+    VP9 | AV1
 }
 
 /// The top speed to allow for a wish.

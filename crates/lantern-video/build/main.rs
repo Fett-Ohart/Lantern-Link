@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Lantern Link contributors
 //! Builds our copy of libvpx (crates/libvpx) with its own configure and
-//! make, and the small C file that joins it to Rust. Both stay in Cargo's
-//! output folder and are only built again when their files change.
+//! make, our copy of dav1d (dav1d.rs), and the small C files that join them
+//! to Rust. All stay in Cargo's output folder and are only built again when
+//! their files change.
+mod dav1d;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -23,13 +25,17 @@ fn have(tool: &str) -> bool {
     Command::new(tool).arg("--version").output().is_ok()
 }
 
+fn env(name: &str) -> String {
+    std::env::var(name).unwrap_or_default()
+}
+
 fn main() {
-    let env = |k: &str| std::env::var(k).unwrap_or_default();
     let here = PathBuf::from(env("CARGO_MANIFEST_DIR"));
     let vpx = here
         .join("../libvpx")
         .canonicalize()
         .expect("crates/libvpx");
+    println!("cargo::rerun-if-changed=build");
     println!("cargo::rerun-if-changed=c/vpx_join.c");
     println!("cargo::rerun-if-changed={}", vpx.display());
     let (arch, os) = (env("CARGO_CFG_TARGET_ARCH"), env("CARGO_CFG_TARGET_OS"));
@@ -49,6 +55,7 @@ fn main() {
         arch != "x86_64" || have("nasm"),
         "Building Lantern Link's video needs nasm. Install the nasm package, then build again."
     );
+    dav1d::build(&here, &PathBuf::from(env("OUT_DIR")).join("dav1d"), cross);
     let out = PathBuf::from(env("OUT_DIR")).join("vpx");
     // From nothing each time: its make doesn't notice changed files when
     // `libvpx.a` is there already. This only runs when something changed.

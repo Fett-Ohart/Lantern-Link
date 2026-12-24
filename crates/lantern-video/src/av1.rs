@@ -3,17 +3,13 @@
 //! AV1: packed by a graphics card (see card.rs) and unpacked by dav1d, a
 //! well-known AV1 reader (BSD licence, VideoLAN).
 //!
-//! dav1d is the copy most Linux PCs already have; where there's none, this
-//! copy of Lantern Link simply doesn't offer AV1 and VP9 is used.
-//!
 //! A graphics card packs only sizes it likes (often multiples of 64 x 16),
 //! so each packed picture starts with the size to show, four bytes, and the
 //! rest at the right and bottom is cut off after unpacking.
 
 use crate::pixels::{MAX_H, MAX_W, Picture};
 use crate::{Damaged, Unpacker};
-use std::ffi::{c_char, c_int, c_uint, c_void};
-use std::sync::OnceLock;
+use std::ffi::{c_int, c_uint, c_void};
 
 /// The sizes every AV1 graphics card takes are multiples of these.
 pub const STEP_W: usize = 64;
@@ -102,129 +98,24 @@ pub fn plain_head(head: &[u8]) -> &[u8] {
 
 // ---- dav1d ----------------------------------------------------------------
 //
-// The parts of dav1d's public interface used here (dav1d 1.3 and later, whose
-// library is called libdav1d.so.7). Each of its structs has room to spare
-// behind the fields named, so a field added at the end does no harm.
+// Our own copy (crates/dav1d), called through c/dav1d_join.c.
 
-#[repr(C)]
-struct Settings {
-    n_threads: c_int,
-    max_frame_delay: c_int,
-    apply_grain: c_int,
-    operating_point: c_int,
-    all_layers: c_int,
-    frame_size_limit: c_uint,
-    allocator: [*mut c_void; 3],
-    log_cookie: *mut c_void,
-    log: *mut c_void,
-    room: [u64; 32],
-}
-
-#[repr(C)]
-struct Data {
-    data: *const u8,
-    size: usize,
-    room: [u64; 32],
-}
-
-#[repr(C)]
-struct Pic {
-    sequence: *mut c_void,
-    frame: *mut c_void,
-    planes: [*const u8; 3],
-    /// For brightness, and for both colors.
-    strides: [isize; 2],
-    w: c_int,
-    h: c_int,
-    /// 1 is color at half size, the only kind Lantern Link makes.
-    layout: c_int,
-    bits: c_int,
-    room: [u64; 64],
-}
-
-struct Dav1d {
-    default_settings: unsafe extern "C" fn(*mut Settings),
-    open: unsafe extern "C" fn(*mut *mut c_void, *const Settings) -> c_int,
-    close: unsafe extern "C" fn(*mut *mut c_void),
-    create: unsafe extern "C" fn(*mut Data, usize) -> *mut u8,
-    unref: unsafe extern "C" fn(*mut Data),
-    send: unsafe extern "C" fn(*mut c_void, *mut Data) -> c_int,
-    get: unsafe extern "C" fn(*mut c_void, *mut Pic) -> c_int,
-    pic_unref: unsafe extern "C" fn(*mut Pic),
-}
-
-/// "Try again" and "that data is damaged", as dav1d says them.
-const AGAIN: c_int = -11;
-
-#[cfg(target_os = "linux")]
-fn load() -> Option<Dav1d> {
-    unsafe extern "C" {
-        fn dlopen(name: *const c_char, flags: c_int) -> *mut c_void;
-        fn dlsym(lib: *mut c_void, name: *const c_char) -> *mut c_void;
-    }
-    // SAFETY: dlopen and dlsym get names ending in 0; each function found has
-    // the type dav1d's public header gives it. The library stays loaded.
-    unsafe {
-        let lib = dlopen(c"libdav1d.so.7".as_ptr(), 2);
-        if lib.is_null() {
-            return None;
-        }
-        macro_rules! get {
-            ($name:literal, $f:ty) => {{
-                let f = dlsym(lib, $name.as_ptr());
-                if f.is_null() {
-                    return None;
-                }
-                std::mem::transmute::<*mut c_void, $f>(f)
-            }};
-        }
-        Some(Dav1d {
-            default_settings: get!(
-                c"dav1d_default_settings",
-                unsafe extern "C" fn(*mut Settings)
-            ),
-            open: get!(
-                c"dav1d_open",
-                unsafe extern "C" fn(*mut *mut c_void, *const Settings) -> c_int
-            ),
-            close: get!(c"dav1d_close", unsafe extern "C" fn(*mut *mut c_void)),
-            create: get!(
-                c"dav1d_data_create",
-                unsafe extern "C" fn(*mut Data, usize) -> *mut u8
-            ),
-            unref: get!(c"dav1d_data_unref", unsafe extern "C" fn(*mut Data)),
-            send: get!(
-                c"dav1d_send_data",
-                unsafe extern "C" fn(*mut c_void, *mut Data) -> c_int
-            ),
-            get: get!(
-                c"dav1d_get_picture",
-                unsafe extern "C" fn(*mut c_void, *mut Pic) -> c_int
-            ),
-            pic_unref: get!(c"dav1d_picture_unref", unsafe extern "C" fn(*mut Pic)),
-        })
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn load() -> Option<Dav1d> {
-    let _: Option<*const c_char> = None;
-    None
-}
-
-fn dav1d() -> Option<&'static Dav1d> {
-    static LIB: OnceLock<Option<Dav1d>> = OnceLock::new();
-    LIB.get_or_init(load).as_ref()
-}
-
-/// Whether this PC can show AV1.
-pub fn readable() -> bool {
-    dav1d().is_some()
+unsafe extern "C" {
+    fn ld_new(threads: c_int, max_pixels: c_uint) -> *mut c_void;
+    fn ld_free(h: *mut c_void);
+    fn ld_give(h: *mut c_void, data: *const u8, len: usize) -> c_int;
+    fn ld_picture(
+        h: *mut c_void,
+        w: c_int,
+        height: c_int,
+        y: *mut u8,
+        u: *mut u8,
+        v: *mut u8,
+    ) -> c_int;
 }
 
 /// Unpacks AV1.
 pub struct Av1Unpacker {
-    lib: &'static Dav1d,
     h: *mut c_void,
     started: bool,
 }
@@ -235,82 +126,17 @@ unsafe impl Send for Av1Unpacker {}
 
 impl Av1Unpacker {
     pub fn new(threads: usize) -> Option<Av1Unpacker> {
-        let lib = dav1d()?;
-        let mut h = std::ptr::null_mut();
-        // SAFETY: `Settings` is at least as big as dav1d's own, and zeros are
-        // fine in it: dav1d fills in what it uses.
-        let r = unsafe {
-            let mut s: Settings = std::mem::zeroed();
-            (lib.default_settings)(&mut s);
-            s.n_threads = threads.clamp(1, 16) as c_int;
-            // One picture in, one out: no waiting for more to come.
-            s.max_frame_delay = 1;
-            s.all_layers = 0;
-            s.frame_size_limit = (MAX_W.next_multiple_of(STEP_W) * MAX_H) as c_uint;
-            // What's wrong with a picture is for the caller, not a terminal.
-            s.log = std::ptr::null_mut();
-            (lib.open)(&mut h, &s)
-        };
-        (r == 0 && !h.is_null()).then_some(Av1Unpacker {
-            lib,
-            h,
-            started: false,
-        })
+        let most = MAX_W.next_multiple_of(STEP_W) * MAX_H.next_multiple_of(STEP_H);
+        // SAFETY: plain numbers.
+        let h = unsafe { ld_new(threads.clamp(1, 16) as c_int, most as c_uint) };
+        (!h.is_null()).then_some(Av1Unpacker { h, started: false })
     }
-
-    fn picture(&mut self, out: &mut Picture, w: usize, h: usize) -> Result<bool, Damaged> {
-        // SAFETY: `Pic` is at least as big as dav1d's own and starts as
-        // zeros, as dav1d wants. It's given back once copied.
-        unsafe {
-            let mut p: Pic = std::mem::zeroed();
-            let r = (self.lib.get)(self.h, &mut p);
-            if r == AGAIN {
-                return Ok(false);
-            }
-            if r != 0 {
-                return Err(Damaged);
-            }
-            let good = copy(&p, w, h, out);
-            (self.lib.pic_unref)(&mut p);
-            good.map(|_| true)
-        }
-    }
-}
-
-/// Copy the part to show.
-///
-/// # Safety
-/// `p` came from dav1d and wasn't given back yet.
-unsafe fn copy(p: &Pic, w: usize, h: usize, out: &mut Picture) -> Result<(), Damaged> {
-    let whole = p.w >= w as c_int && p.h >= h as c_int;
-    if !whole || p.layout != 1 || p.bits != 8 || p.planes.iter().any(|p| p.is_null()) {
-        return Err(Damaged);
-    }
-    out.resize(w, h);
-    for (i, (dst, dw)) in [(&mut out.y, w), (&mut out.u, w / 2), (&mut out.v, w / 2)]
-        .into_iter()
-        .enumerate()
-    {
-        let stride = p.strides[i.min(1)];
-        if stride.unsigned_abs() < dw {
-            return Err(Damaged);
-        }
-        for (row, line) in dst.chunks_exact_mut(dw).enumerate() {
-            // SAFETY: plane `i` has a row of at least `dw` bytes for each
-            // line, `stride` apart: the picture is no smaller than w x h.
-            let src = unsafe {
-                std::slice::from_raw_parts(p.planes[i].offset(row as isize * stride), dw)
-            };
-            line.copy_from_slice(src);
-        }
-    }
-    Ok(())
 }
 
 impl Drop for Av1Unpacker {
     fn drop(&mut self) {
         // SAFETY: a live context, closed once.
-        unsafe { (self.lib.close)(&mut self.h) }
+        unsafe { ld_free(self.h) }
     }
 }
 
@@ -325,33 +151,33 @@ impl Unpacker for Av1Unpacker {
         if !sane || data.is_empty() || data.len() > 16 << 20 || !one_picture(data) {
             return Err(Damaged);
         }
-        // SAFETY: `Data` is at least as big as dav1d's own; dav1d gives
-        // `data.len()` bytes to fill, and what it didn't take is given back.
-        let sent = unsafe {
-            let mut d: Data = std::mem::zeroed();
-            let into = (self.lib.create)(&mut d, data.len());
-            if into.is_null() {
-                return Err(Damaged);
-            }
-            std::ptr::copy_nonoverlapping(data.as_ptr(), into, data.len());
-            let r = (self.lib.send)(self.h, &mut d);
-            if d.size > 0 {
-                (self.lib.unref)(&mut d);
-            }
-            r
-        };
-        if sent != 0 {
+        // SAFETY: a live context, and as many bytes as said.
+        if unsafe { ld_give(self.h, data.as_ptr(), data.len()) } != 0 {
             self.started = false;
             return Err(Damaged);
         }
+        out.resize(w, h);
         let mut shown = false;
         // More than one would be somebody else's idea of a picture: only the
         // last counts.
         for _ in 0..8 {
-            if !self.picture(out, w, h)? {
-                break;
+            let (y, u, v) = (&mut out.y, &mut out.u, &mut out.v);
+            // SAFETY: a live context, and room for a w x h picture with
+            // colors at half that: `resize` made it.
+            match unsafe {
+                ld_picture(
+                    self.h,
+                    w as c_int,
+                    h as c_int,
+                    y.as_mut_ptr(),
+                    u.as_mut_ptr(),
+                    v.as_mut_ptr(),
+                )
+            } {
+                0 => break,
+                1 => shown = true,
+                _ => return Err(Damaged),
             }
-            shown = true;
         }
         if !shown && !self.started {
             return Err(Damaged);
@@ -396,9 +222,7 @@ pub mod tests {
 
     #[test]
     fn pictures_come_back_at_the_size_to_show() {
-        let Some(mut u) = Av1Unpacker::new(2) else {
-            return println!("no dav1d here");
-        };
+        let mut u = Av1Unpacker::new(2).unwrap();
         let mut out = Picture::default();
         for (t, d) in clip().iter().enumerate() {
             assert_eq!(u.unpack(d, &mut out), Ok(true), "{t}");
@@ -410,9 +234,7 @@ pub mod tests {
 
     #[test]
     fn damaged_and_made_up_data_is_refused_and_a_key_frame_goes_on() {
-        let Some(mut u) = Av1Unpacker::new(1) else {
-            return println!("no dav1d here");
-        };
+        let mut u = Av1Unpacker::new(1).unwrap();
         let clip = clip();
         let mut out = Picture::default();
         // Nothing to build on yet.

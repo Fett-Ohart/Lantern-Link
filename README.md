@@ -248,7 +248,8 @@ Lantern Link is free and open, and help of any size is welcome.
 - `crates/lantern-lock`: the lock: SPAKE2 for the code, Noise for keys and
   sealing, and the key file.
 - `crates/lantern-video`: packs and unpacks video, with `crates/libvpx`, our
-  copy of Google's VP9 library.
+  copy of Google's VP9 library, and `crates/dav1d`, our copy of VideoLAN's
+  AV1 reader.
 - `crates/snow`, `crates/spake2`: the copied security libraries, with their
   licenses and `UPSTREAM.md` notes.
 - `crates/cxx`, `crates/cxx-qt`: the copied libraries that join the app's
