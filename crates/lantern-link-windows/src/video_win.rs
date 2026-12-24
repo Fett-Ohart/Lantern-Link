@@ -208,7 +208,7 @@ fn screens() -> Vec<Thing> {
     // Changed while it was read: the list comes again in a moment.
     let mut sorted = ids.clone();
     sorted.sort();
-    if sorted != layout() {
+    if sorted != layout(&now()) {
         return Vec::new();
     }
     (ids.iter().zip(names))
@@ -336,46 +336,19 @@ impl Target {
         })
     }
 
-    /// Is it there, as it was in the list it was picked from? A screen
-    /// without an id of its own has to be in the same place, too, unless
-    /// there's no other.
-    fn listed(&self) -> bool {
-        if let Target::Screen(name, id) = self
-            && id.starts_with(PLACE)
-        {
-            let now = layout();
-            if now.len() > 1 && !now.iter().any(|(n, i)| n == name && i == id) {
-                return false;
-            }
-        }
-        self.place().is_some()
-    }
-
-    /// Where it is on the desktop now, or `None` when it has gone. Windows
-    /// can give a closed window's number to a new one, so the program it
-    /// belongs to is checked every time.
-    fn place(&self) -> Option<Rect> {
-        match self {
-            Target::Screen(name, id)
-                if !(layout().iter()).any(|(n, i)| n == name && same_monitor(id, i)) =>
-            {
-                None
-            }
-            Target::Screen(name, _) => monitors()
-                .into_iter()
-                .find(|(_, i)| text(&i.device) == *name)
-                .map(|(_, i)| i.monitor),
-            Target::Window { h, pid } => {
-                let mut r = Rect::default();
-                // SAFETY: plain questions; a closed window answers no.
-                let ok = unsafe {
-                    IsWindow(*h as H) != 0
-                        && pid_of(*h as H) == *pid
-                        && GetWindowRect(*h as H, &mut r) != 0
-                };
-                ok.then_some(r)
-            }
-        }
+    /// Where a window is on the desktop now, or `None` when it has gone.
+    /// Windows can give a closed window's number to a new one, so the program
+    /// it belongs to is checked every time.
+    fn window(&self) -> Option<Rect> {
+        let Target::Window { h, pid } = self else {
+            return None;
+        };
+        let mut r = Rect::default();
+        // SAFETY: plain questions; a closed window answers no.
+        let ok = unsafe {
+            IsWindow(*h as H) != 0 && pid_of(*h as H) == *pid && GetWindowRect(*h as H, &mut r) != 0
+        };
+        ok.then_some(r)
     }
 }
 
@@ -418,13 +391,22 @@ fn monitor_id(i: &MonitorInfo) -> String {
     found
 }
 
-/// The screens there are: Windows' name for each, and which monitor it is.
-fn layout() -> Vec<(String, String)> {
-    let mut all: Vec<_> = (monitors().iter())
-        .map(|(_, i)| (text(&i.device), monitor_id(i)))
+/// A screen as it is now: Windows' name for it and which monitor it is, then
+/// Windows' number for it and its place.
+type Now = ((String, String), H, Rect);
+
+/// The screens there are, all looked up at once.
+fn now() -> Vec<Now> {
+    let mut all: Vec<Now> = (monitors().iter())
+        .map(|(m, i)| ((text(&i.device), monitor_id(i)), *m as H, i.monitor))
         .collect();
-    all.sort();
+    all.sort_by(|a, b| a.0.cmp(&b.0));
     all
+}
+
+/// Their names and monitors alone.
+fn layout(now: &[Now]) -> Vec<(String, String)> {
+    now.iter().map(|n| n.0.clone()).collect()
 }
 
 /// Whether a screen picked under one layout may still be read under
@@ -458,33 +440,42 @@ struct Watch {
     changed: bool,
     /// Since when it isn't there.
     missing: Option<Instant>,
+    /// Windows' number for the screen, when it was last looked up.
+    monitor: H,
 }
 
 impl Watch {
-    fn new(t: Target) -> Watch {
-        Watch {
+    /// What was picked from the list, if it's still there. A screen without an
+    /// id of its own has to be in the same place, too.
+    fn new(t: Target) -> Option<Watch> {
+        let now = now();
+        let there = match &t {
+            Target::Screen(name, id) => now.iter().any(|n| n.0.0 == *name && n.0.1 == *id),
+            _ => t.window().is_some(),
+        };
+        there.then(|| Watch {
             t,
             at: Instant::now(),
-            layout: layout(),
+            layout: layout(&now),
             changed: false,
             missing: None,
-        }
+            monitor: null_mut(),
+        })
     }
 
     /// Where it is now, unless the screens were changed around.
     fn place(&mut self) -> Option<Rect> {
-        if let Target::Screen(name, id) = &self.t
-            && !still(name, id, &self.layout, &layout())
-        {
-            self.changed = true;
+        let Target::Screen(name, id) = &self.t else {
+            return self.t.window();
+        };
+        let now = now();
+        self.changed = !still(name, id, &self.layout, &layout(&now));
+        if self.changed {
             return None;
         }
-        self.changed = false;
-        let r = self.t.place();
-        if r.is_some() {
-            self.missing = None;
-        }
-        r
+        let (_, monitor, place) = now.into_iter().find(|n| n.0.0 == *name)?;
+        (self.monitor, self.missing) = (monitor, None);
+        Some(place)
     }
 
     /// It has no place right now. Screens may look changed for a moment (a
@@ -550,17 +541,6 @@ impl Drop for Modern {
     }
 }
 
-/// Windows' own number for a screen, now.
-fn monitor_of(t: &Target) -> H {
-    let Target::Screen(name, _) = t else {
-        return null_mut();
-    };
-    monitors()
-        .into_iter()
-        .find(|(_, i)| text(&i.device) == *name)
-        .map_or(null_mut(), |(m, _)| m as H)
-}
-
 impl Modern {
     fn close(&mut self) {
         let h = std::mem::replace(&mut self.h, null_mut());
@@ -572,7 +552,13 @@ impl Modern {
 
     /// Is what it reads still what was picked?
     fn right(&mut self) -> bool {
-        self.watch.place().is_some() && monitor_of(&self.watch.t) == self.monitor
+        self.watch.place().is_some() && self.watch.monitor == self.monitor
+    }
+
+    /// Not there: how long opening it failed is counted anew after that.
+    fn gone_for_now(&mut self) -> Look {
+        self.failing = None;
+        self.watch.away()
     }
 
     /// It isn't: read the right one next time, if that's there.
@@ -580,27 +566,37 @@ impl Modern {
         self.close();
         match self.watch.place() {
             Some(_) => Look::Same,
-            None => self.watch.away(),
+            None => self.gone_for_now(),
         }
     }
 
-    fn open(t: &Target) -> Option<Modern> {
-        let monitor = monitor_of(t);
-        let window = match t {
-            Target::Window { h, .. } => *h as H,
-            Target::Screen(..) if monitor.is_null() => return None,
-            Target::Screen(..) => null_mut(),
+    /// Start reading what was just found there.
+    fn begin(watch: &Watch) -> H {
+        let (window, monitor) = match &watch.t {
+            Target::Window { h, .. } => (*h as H, null_mut()),
+            Target::Screen(..) if watch.monitor.is_null() => return null_mut(),
+            Target::Screen(..) => (null_mut(), watch.monitor),
         };
         // SAFETY: a window or a screen of Windows' own; a bad one is refused.
-        let h = unsafe { ll_wgc_new(window, monitor) };
-        (!h.is_null()).then(|| Modern {
+        unsafe { ll_wgc_new(window, monitor) }
+    }
+
+    fn open(mut watch: Watch) -> Result<Modern, Watch> {
+        if watch.place().is_none() {
+            return Err(watch);
+        }
+        let h = Modern::begin(&watch);
+        if h.is_null() {
+            return Err(watch);
+        }
+        Ok(Modern {
             h,
-            monitor,
+            monitor: watch.monitor,
             failing: None,
             unchecked: true,
             opened: Instant::now(),
             spare: Taken::default(),
-            watch: Watch::new(t.clone()),
+            watch,
         })
     }
 }
@@ -644,31 +640,25 @@ impl Eye for Modern {
         if self.h.is_null() {
             // Not a screen that got its name meanwhile.
             if self.watch.place().is_none() {
-                return self.watch.away();
+                return self.gone_for_now();
             }
             // Starts with a whole picture, also of something that's still.
-            match Modern::open(&self.watch.t) {
-                Some(mut new) => {
-                    self.h = std::mem::replace(&mut new.h, null_mut());
-                    self.monitor = new.monitor;
-                    // Checked before its first picture counts.
-                    (self.unchecked, self.opened) = (true, Instant::now());
+            self.h = Modern::begin(&self.watch);
+            if self.h.is_null() {
+                // A minimized window may have no picture until it's back.
+                if minimized(&self.watch.t) {
+                    self.failing = None;
                 }
-                None => {
-                    // A minimized window may have no picture until it's back.
-                    // SAFETY: plain question.
-                    if matches!(self.watch.t, Target::Window { h, .. } if unsafe { IsIconic(h as H) } != 0)
-                    {
-                        self.failing = None;
-                    }
-                    let since = *self.failing.get_or_insert_with(Instant::now);
-                    if since.elapsed() > PATIENCE {
-                        return Look::Gone;
-                    }
-                    std::thread::sleep(wait.max(Duration::from_millis(100)));
-                    return Look::Same;
+                let since = *self.failing.get_or_insert_with(Instant::now);
+                if since.elapsed() > PATIENCE {
+                    return Look::Gone;
                 }
+                std::thread::sleep(wait.max(Duration::from_millis(100)));
+                return Look::Same;
             }
+            // Checked before its first picture counts.
+            self.monitor = self.watch.monitor;
+            (self.unchecked, self.opened) = (true, Instant::now());
         }
         loop {
             // Before each picture that's taken: is it still what was picked?
@@ -744,11 +734,11 @@ impl Drop for Older {
 }
 
 impl Older {
-    fn open(t: Target) -> Option<Older> {
+    fn open(watch: Watch) -> Option<Older> {
         // SAFETY: a memory picture of our own, freed in Drop.
         let dc = unsafe { CreateCompatibleDC(null_mut()) };
         (!dc.is_null()).then(|| Older {
-            watch: Watch::new(t),
+            watch,
             dc,
             bitmap: null_mut(),
             before: null_mut(),
@@ -1013,14 +1003,12 @@ fn open(what: What, id: &str) -> OpenEye {
             return open_camera(&id);
         }
         let gone = || Trouble::Why("That isn't there any more. Pick it again.".into());
-        let t = Target::from_id(&id).ok_or_else(gone)?;
-        if !t.listed() {
-            return Err(gone());
-        }
-        if let Some(m) = Modern::open(&t) {
-            return Ok(Box::new(m) as Box<dyn Eye>);
-        }
-        Older::open(t)
+        let watch = Target::from_id(&id).and_then(Watch::new).ok_or_else(gone)?;
+        let watch = match Modern::open(watch) {
+            Ok(m) => return Ok(Box::new(m) as Box<dyn Eye>),
+            Err(watch) => watch,
+        };
+        Older::open(watch)
             .map(|o| Box::new(o) as Box<dyn Eye>)
             .ok_or_else(|| Trouble::Why("Windows didn't let Lantern Link read that.".into()))
     })
@@ -1174,7 +1162,7 @@ mod tests {
         ready();
         // The older way, which works everywhere (Wine has no other).
         let id = |h: H| format!("w:{:x}:{:x}", h as usize, std::process::id());
-        let mut eye = Older::open(Target::from_id(&id(red)).unwrap()).unwrap();
+        let mut eye = Older::open(Watch::new(Target::from_id(&id(red)).unwrap()).unwrap()).unwrap();
         let mut t = Taken::default();
         assert_eq!(eye.look(&mut t, Duration::ZERO), Look::New);
         assert_eq!((t.w, t.h, t.stride), (200, 150, 800));
@@ -1183,7 +1171,8 @@ mod tests {
             ([0, 0, 255], [0, 0, 255])
         );
         assert_eq!(eye.look(&mut t, Duration::ZERO), Look::Same);
-        let mut eye = Older::open(Target::from_id(&list[0].id).unwrap()).unwrap();
+        let mut eye =
+            Older::open(Watch::new(Target::from_id(&list[0].id).unwrap()).unwrap()).unwrap();
         let mut s = Taken::default();
         assert_eq!(eye.look(&mut s, Duration::ZERO), Look::New);
         assert_eq!(
@@ -1192,8 +1181,8 @@ mod tests {
         );
         // The same window's number, but another program's.
         let theirs = format!("w:{:x}:{:x}", red as usize, std::process::id() + 4);
-        assert!(Target::from_id(&id(red)).unwrap().place().is_some());
-        assert!(Target::from_id(&theirs).unwrap().place().is_none());
+        assert!(Watch::new(Target::from_id(&id(red)).unwrap()).is_some());
+        assert!(Watch::new(Target::from_id(&theirs).unwrap()).is_none());
         assert!(open(What::Window, &theirs)(&no).is_err());
         // Through the front door, whichever way this Windows can.
         let mut eye = open(What::Window, &id(red))(&no).ok().unwrap();
@@ -1274,22 +1263,25 @@ mod tests {
             &[s("1", "at 0,0,5,5")]
         ));
         // On this PC: every screen is told apart, the same way each time.
-        let here = layout();
+        let here = layout(&now());
         assert!(!here.is_empty() && here.iter().all(|(n, id)| !n.is_empty() && !id.is_empty()));
-        assert_eq!(here, layout());
+        assert_eq!(here, layout(&now()));
         // What was picked is shown only while that monitor has the name.
         let id = &screens()[0].id;
         let t = Target::from_id(id).unwrap();
-        assert!(t.place().is_some());
+        assert!(Watch::new(t.clone()).is_some());
         let Target::Screen(name, _) = &t else {
             panic!("{id}")
         };
         let other = Target::from_id(&format!("m:{name}|another monitor")).unwrap();
-        assert!(other.place().is_none());
+        assert!(Watch::new(other).is_none());
+        // One without an id, too, has to be in the place it was picked in.
+        let moved = Target::from_id(&format!("m:{name}|{PLACE}elsewhere")).unwrap();
+        assert!(Watch::new(moved).is_none());
         assert!(Target::from_id(&format!("m:{name}")).is_none());
         // Changed around for a moment: nothing is shown, and it goes on. For
         // longer: it's over, and said why.
-        let mut w = Watch::new(t);
+        let mut w = Watch::new(t).unwrap();
         let other = || Target::from_id("m:x|another monitor").unwrap();
         let right = std::mem::replace(&mut w.t, other());
         assert!(w.place().is_none() && w.why().is_some());
@@ -1300,7 +1292,8 @@ mod tests {
         assert!(w.place().is_none());
         w.missing = Some(Instant::now() - AWAY);
         assert!(matches!(w.away(), Look::Gone) && w.why().is_some());
-        let mut w = Watch::new(Target::Window { h: 1, pid: 1 });
+        w.t = Target::Window { h: 1, pid: 1 };
+        w.missing = None;
         assert!(w.place().is_none() && matches!(w.away(), Look::Gone));
     }
 }
