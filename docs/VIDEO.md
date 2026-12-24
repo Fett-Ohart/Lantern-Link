@@ -76,7 +76,11 @@ these are true, and VP9 goes on in every other case:
 - the other PC says it can unpack AV1. Every copy can that has our dav1d
   (`crates/dav1d`, `crates/lantern-video/src/av1.rs`); older ones get VP9;
 - this PC has such a card: on Windows through the encoder the card's driver
-  gives Windows (`cpp/av1.cpp`); Linux is still to come;
+  gives Windows (`cpp/av1.cpp`), on Linux through VA-API, which the drivers
+  for AMD's and Intel's cards offer (`crates/lantern-video/c/va_card.c`, our
+  own AV1 headers in `src/av1_head.rs`). NVIDIA's driver has no VA-API for
+  packing, so those get VP9 on Linux. A copy of the app looks for the card
+  first, so a driver that crashes or hangs can't take the app down with it;
 - the card passed a check on this very PC (`crates/lantern-video/src/card.rs`):
   it packs twelve made-up pictures at the size about to be used, Lantern Link
   unpacks them again and compares, and looks how long it took;
@@ -86,6 +90,10 @@ these are true, and VP9 goes on in every other case:
 A card packs sizes in steps of 64 x 16, so an AV1 picture starts with four
 bytes that hold the size to show; the rest is cut off after unpacking. A card
 that gives up three times isn't used again until the app restarts.
+
+No real card has been tried yet, on Linux or Windows. The tests use a pretend
+VA-API driver (`c/va_pretend.c`) that's strict about the rules, and pictures
+libaom packed, put behind our headers and unpacked with dav1d.
 
 ## Messages between paired PCs
 

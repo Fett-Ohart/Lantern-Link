@@ -28,6 +28,8 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$here/app/Cargo.toml" | head -n 1
 
 # Without PipeWire's development files the app can't move sound.
 pkg-config --exists libpipewire-0.3 || { echo "build: install PipeWire's development files first (Lantern Link's sound needs them): libpipewire-0.3-dev on Debian, Ubuntu and Mint, pipewire-devel on Fedora, pipewire on Arch" >&2; exit 1; }
+# Without VA-API's the app would never use a graphics card for AV1.
+pkg-config --exists 'libva >= 1.20' || { echo "build: install VA-API's development files first (2.20 or newer): libva-dev on Debian, Ubuntu and Mint, libva-devel on Fedora, libva on Arch" >&2; exit 1; }
 cargo build --release --locked -p lantern-link-app --manifest-path "$here/Cargo.toml"
 
 work=$(mktemp -d)

@@ -103,6 +103,7 @@ pub fn plain_head(head: &[u8]) -> &[u8] {
 unsafe extern "C" {
     fn ld_new(threads: c_int, max_pixels: c_uint) -> *mut c_void;
     fn ld_free(h: *mut c_void);
+    fn ld_forget(h: *mut c_void);
     fn ld_give(h: *mut c_void, data: *const u8, len: usize) -> c_int;
     fn ld_picture(
         h: *mut c_void,
@@ -142,6 +143,18 @@ impl Drop for Av1Unpacker {
 
 impl Unpacker for Av1Unpacker {
     fn unpack(&mut self, data: &[u8], out: &mut Picture) -> Result<bool, Damaged> {
+        let r = self.unpack_one(data, out);
+        if r.is_err() {
+            // SAFETY: a live context.
+            unsafe { ld_forget(self.h) };
+            self.started = false;
+        }
+        r
+    }
+}
+
+impl Av1Unpacker {
+    fn unpack_one(&mut self, data: &[u8], out: &mut Picture) -> Result<bool, Damaged> {
         let Some((size, data)) = data.split_first_chunk::<4>() else {
             return Err(Damaged);
         };
@@ -153,7 +166,6 @@ impl Unpacker for Av1Unpacker {
         }
         // SAFETY: a live context, and as many bytes as said.
         if unsafe { ld_give(self.h, data.as_ptr(), data.len()) } != 0 {
-            self.started = false;
             return Err(Damaged);
         }
         out.resize(w, h);
@@ -246,7 +258,14 @@ pub mod tests {
         let mut lies = clip[0].clone();
         lies[..4].copy_from_slice(&[0, 4, 0, 4]);
         let mut u = Av1Unpacker::new(1).unwrap();
-        assert_eq!(u.unpack(&lies, &mut out), Err(Damaged));
+        // With more behind it, which mustn't be in the way of what comes next.
+        for more in &clip[1..3] {
+            lies.extend_from_slice(&more[4..]);
+        }
+        for _ in 0..3 {
+            assert_eq!(u.unpack(&lies, &mut out), Err(Damaged));
+            assert_eq!(u.unpack(&clip[0], &mut out), Ok(true));
+        }
         // Every kind of damage, none of which may do more than fail.
         let mut x = 7u32;
         for round in 0..400 {
