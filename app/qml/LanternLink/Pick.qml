@@ -18,6 +18,9 @@ ComboBox {
     // What the list is for; the screen reader hears it with the entry
     // that's picked.
     property string label: ""
+    // Shown when nothing is picked (chosen is -1).
+    property string hint: ""
+    displayText: currentIndex < 0 && hint !== "" ? hint : currentText
     Accessible.name: label + ": " + displayText
     implicitWidth: 260; implicitHeight: 38
     font.family: Theme.font; font.pixelSize: 13

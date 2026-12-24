@@ -355,14 +355,16 @@ class Window_(unittest.TestCase):
         w.click("peer:p2:remove-yes")
         self.assertIsNone(peer(w, "p2"))
 
-    def test_lantern_audio_mix_falls_back_when_lantern_audio_stops(self):
+    def test_lantern_audio_mix_stays_picked_when_lantern_audio_stops(self):
         w = self.w
         w.pick("choice:source:p1:lantern")
+        self.assertFalse(w.find("sendNote:p1").property("visible"))
         w.link.setProperty("lanternAudioRunning", False)
         wait(40)
-        card = w.find("peer:p1")
-        self.assertEqual(card.property("source"), "all")
-        self.assertTrue(w.find("choice:source:p1:all").property("on"))
+        self.assertEqual(w.find("peer:p1").property("source"), "lantern")
+        self.assertTrue(w.find("choice:source:p1:lantern").property("on"))
+        self.assertTrue(w.find("sendNote:p1").property("visible"))
+        self.assertIn("isn't running", w.find("sendNote:p1").property("text"))
 
     def test_settings_name_follows_this_pcs_name(self):
         w = self.w
@@ -1318,8 +1320,9 @@ class OnWindows(unittest.TestCase):
         try:
             with self.assertRaises(LookupError):
                 w.find("choice:source:p1:apps")
+            # Not offered here, and never shown as everything you hear.
             w.call(w.link, "setSource", "p1", "apps"); wait(40)
-            self.assertEqual(w.find("peer:p1").property("source"), "all")
+            self.assertFalse(w.find("choice:source:p1:all").property("on"))
             self.assertEqual(w.warnings, [])
         finally:
             w.close()
