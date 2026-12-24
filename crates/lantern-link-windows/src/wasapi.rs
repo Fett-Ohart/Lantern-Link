@@ -168,6 +168,8 @@ unsafe extern "system" {
     -> *mut c_void;
     fn WaitForSingleObject(h: *mut c_void, ms: u32) -> u32;
     fn CloseHandle(h: *mut c_void) -> i32;
+    fn FileTimeToLocalFileTime(utc: *const u64, here: *mut u64) -> i32;
+    fn FileTimeToSystemTime(time: *const u64, parts: *mut u16) -> i32;
     fn LoadLibraryW(name: *const u16) -> *mut c_void;
     fn GetProcAddress(module: *mut c_void, name: *const u8) -> *const c_void;
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
@@ -986,6 +988,20 @@ fn started(pid: u32) -> Option<u64> {
         CloseHandle(h);
         (ok != 0).then_some(t[0])
     }
+}
+
+/// When an app started, by this PC's clock ("14:05:09"), for those whose
+/// key holds it: see `key_of`.
+pub fn started_at(key: &str) -> Option<String> {
+    let utc: u64 = key.split_once('|')?.1.parse().ok()?;
+    let (mut here, mut t) = (0u64, [0u16; 8]);
+    // SAFETY: plain numbers, and room for a FILETIME and a SYSTEMTIME.
+    let ok = unsafe {
+        FileTimeToLocalFileTime(&utc, &mut here) != 0
+            && FileTimeToSystemTime(&here, t.as_mut_ptr()) != 0
+    };
+    // Year, month, weekday and day come first.
+    ok.then(|| format!("{:02}:{:02}:{:02}", t[4], t[5], t[6]))
 }
 
 /// The file's name in what an app is known by ("Spotify.exe").

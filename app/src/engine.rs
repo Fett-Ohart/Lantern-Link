@@ -2131,7 +2131,9 @@ impl Engine {
                         true
                     });
                     // Open it again on the new output.
-                    if let Some(id) = id_of(s, 0) {
+                    if r == json!(true)
+                        && let Some(id) = id_of(s, 0)
+                    {
                         s.outs.remove(&id);
                         // What was wrong with the last one says nothing here.
                         let key = format!("out:{}", hex(&id.0));

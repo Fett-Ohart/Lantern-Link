@@ -445,8 +445,23 @@ fn menu_text(t: &str) -> String {
 }
 
 /// The apps by the names people know them by; with the folder where two are
-/// called the same.
+/// called the same, and when they started where that's the same, too (two
+/// apps that Java runs, say).
 fn app_labels(keys: &[String]) -> Vec<String> {
+    let labels = labels_by_folder(keys);
+    let same = |l: &String| labels.iter().filter(|o| o.eq_ignore_ascii_case(l)).count() > 1;
+    (labels.iter().zip(keys))
+        .map(|(l, k)| match crate::wasapi::started_at(k) {
+            Some(at) if same(l) => match l.strip_suffix(')') {
+                Some(l) => format!("{l}, started {at})"),
+                None => format!("{l} (started {at})"),
+            },
+            _ => l.clone(),
+        })
+        .collect()
+}
+
+fn labels_by_folder(keys: &[String]) -> Vec<String> {
     let names: Vec<_> = keys.iter().map(|k| app_label(k)).collect();
     (keys.iter().zip(&names))
         .map(|(k, n)| {
@@ -507,6 +522,22 @@ fn apps_are_called_by_their_names() {
         l(&[r"C:\a\b\x.exe", r"C:\c\b\x.exe"]),
         [r"x (in C:\a\b)", r"x (in C:\c\b)"]
     );
+    // Two that Java runs: 90 seconds apart.
+    let java = l(&[
+        r"C:\Java\javaw.exe|134000000000000000",
+        r"C:\Java\javaw.exe|134000000900000000",
+        r"C:\b\y.exe",
+    ]);
+    let time = |l: &str| {
+        let t = l.strip_prefix(r"javaw (in C:\Java, started ")?;
+        Some(t.strip_suffix(')')?.to_string())
+    };
+    let (one, two) = (time(&java[0]).unwrap(), time(&java[1]).unwrap());
+    assert!(
+        one.len() == 8 && two.len() == 8 && one != two,
+        "{one} {two}"
+    );
+    assert_eq!(java[2], "y");
 }
 
 fn sv<'v>(v: &'v Value, k: &str) -> &'v str {

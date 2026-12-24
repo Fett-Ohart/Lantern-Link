@@ -1872,7 +1872,17 @@ fn on_windows_sound_plays_on_the_output_picked_and_one_app_can_be_sent() {
     assert_eq!(a.e.call("setOutput", &[json!(id), json!(1)]), json!(true));
     assert_eq!(snap(&a)["peers"][0]["output"], 1);
     wait_for("the picked output to open", 10, || opened("{out-1}"));
+    // What isn't there, or isn't what the window showed, changes nothing:
+    // what plays goes on.
+    let times = || a.heard.opened_out.lock().unwrap().len();
+    let before = times();
+    let shown = |i: usize, name: &str| a.e.call("setOutput", &[json!(id), json!(i), json!(name)]);
     assert_eq!(a.e.call("setOutput", &[json!(id), json!(5)]), json!(false));
+    assert_eq!(shown(1, "Headphones"), json!(false));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(times(), before);
+    assert_eq!(shown(1, "{out-1}"), json!(true));
+    wait_for("it to open again", 10, || times() > before);
     // One app: nothing is sent until an app is picked.
     assert_eq!(
         a.e.call("setSource", &[json!(id), json!("apps")]),
