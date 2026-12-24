@@ -21,7 +21,7 @@ def snapshot(**over):
     s = {"name": "Desk PC", "homeOn": True, "lockOn": True, "awayOn": False, "firstRun": False, "style": "ember",
          "startAtLogin": True, "closeToTray": True, "minimizeToTray": True, "ownTitleBar": True,
          "lanternAudioRunning": False, "peers": [dict(PEER)], "found": [], "mics": ["USB microphone"], "micIds": ["usb.1"], "outputs": [],
-         "pairState": "idle", "shownCode": "", "pairWith": "the other PC", "triesLeft": 3, "secondsLeft": 300,
+         "pairState": "idle", "shownCode": "", "pairWith": "the other PC", "secondsLeft": 300,
          "pairError": "", "routerState": "checking", "publicAddress": "", "trouble": "", "soundWorks": True}
     s.update(over)
     return s
@@ -316,16 +316,18 @@ class PairingOnRealLink(unittest.TestCase):
 
     def test_a_wrong_code_told_later_empties_the_boxes(self):
         from PySide6.QtCore import QMetaObject
-        CORE.state.update(pairState="code", pairWith="Stream PC", triesLeft=3)
+        CORE.state.update(pairState="code", pairWith="Stream PC")
         wait(300)
         box = find(self.win, "code:input")
         box.setProperty("text", "123456")
         QMetaObject.invokeMethod(find(self.win, "add:submit"), "clicked")
         wait(50)
         self.assertEqual(box.property("text"), "123456", "kept while the other PC checks it")
-        CORE.state.update(pairError="That code didn't match. Two more tries.", triesLeft=2)
+        CORE.state.update(pairState="failed", pairError="That code didn't match, or the other PC stopped pairing, so it no longer works.")
         wait(300)
-        self.assertEqual(box.property("text"), "", "emptied for the next try")
+        CORE.state.update(pairState="code", pairError="")
+        wait(300)
+        self.assertEqual(box.property("text"), "", "emptied for the next code")
 
     def test_no_timer_while_still_reaching_the_other_pc(self):
         self.win.setProperty("page", 1)

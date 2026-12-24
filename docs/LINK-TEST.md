@@ -165,7 +165,7 @@ silent.
   first.
 - **"Port 47800 is already in use":** another copy of Lantern Audio is
   running. Close it and turn the switch on again.
-- **The code was wrong:** just type it again. After 3 wrong tries, or if it
+- **The code was wrong:** each code is good for one try. After that, or if it
   isn't typed within 5 minutes, the test app shows a new code by itself
   (up to 8 codes; after that, start the test app again).
 - **"The other PC uses a different version of Lantern Link":** the test app

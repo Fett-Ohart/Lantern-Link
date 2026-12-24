@@ -69,6 +69,11 @@ const LIST_AGAIN_AFTER_FAIL_US: u64 = 30_000_000;
 const LIST_QUICK_TRIES: u32 = 5;
 /// Wait before opening a sound device again after it failed.
 const RETRY_US: u64 = 3_000_000;
+/// After this many questions for a code that ended without pairing, none is
+/// taken for ten minutes.
+const ASKS_MANY: u32 = 6;
+/// Said when that wait starts.
+const RESTING: &str = "For the next 10 minutes, this PC won't answer another PC that asks to pair. You can still start pairing here.";
 /// How long a sound stream counts as silent after it last was: longer than
 /// it takes to be opened again and be silent again.
 const SILENT_FOR_US: u64 = 8_000_000;
@@ -125,7 +130,8 @@ struct Pairing {
     away: bool,
     with: String,
     code: String,
-    tries: u8,
+    /// A code was typed here. It's good for one try.
+    typed: bool,
     error: String,
     started: u64,
     deadline: u64,
@@ -138,7 +144,7 @@ impl Pairing {
             away: false,
             with: String::new(),
             code: String::new(),
-            tries: 3,
+            typed: false,
             error: String::new(),
             started: 0,
             deadline: 0,
@@ -208,6 +214,13 @@ struct State {
     restart_link: bool,
     last_find: u64,
     pair: Pairing,
+    /// Asks to type a code are left for later until then, and how many
+    /// ended without pairing lately (see `code_question_over`).
+    asks_after: u64,
+    asks_ended: u32,
+    /// Codes typed here, kept while the link starts again: each goes out
+    /// once.
+    used_codes: Vec<String>,
     router: Option<RouterRun>,
     /// Router runs that were turned off and are still closing the port.
     /// Quitting waits for them, as for the one that's on.
@@ -457,6 +470,7 @@ impl State {
                     let _ = link.remember(p.id(), p.key, &p.name, &p.address);
                     link.set_wants_sound(p.id(), self.wants_sound(p));
                 }
+                link.keep_used_codes(std::mem::take(&mut self.used_codes));
                 self.link = Some(link);
                 self.trouble.clear();
                 self.last_find = 0;
@@ -554,7 +568,9 @@ impl State {
         if self.pair.busy() {
             self.fail_pairing("Pairing stopped because Lantern Link's connection was turned off.");
         }
-        self.link = None;
+        if let Some(l) = self.link.take() {
+            self.used_codes = l.used_codes();
+        }
         self.ins.clear();
         self.outs.clear();
         self.meters.clear();
@@ -597,20 +613,54 @@ impl State {
     /// paired before keeps its old pairing.
     fn stop_core_pairing(&mut self, id: LinkId) {
         let was_paired = self.saved.iter().any(|p| p.id() == id);
-        if let Some(l) = self.link.as_mut()
-            && !was_paired
-        {
-            let _ = l.forget(id);
+        if let Some(l) = self.link.as_mut() {
+            if was_paired {
+                l.turn_down(id);
+            } else {
+                let _ = l.forget(id);
+            }
         }
     }
 
+    /// A question to type a code ended without pairing. The next one waits a
+    /// little, and longer each time, so a PC that keeps asking can't wear
+    /// the person down or keep taking over the window. A real PC's ask is
+    /// repeated every second, so it's only a moment late.
+    fn code_question_over(&mut self) {
+        if !matches!(self.pair.step, Step::Code(_)) {
+            return;
+        }
+        let now = self.now();
+        if now >= self.asks_after + 2 * PAIR_US {
+            self.asks_ended = 0;
+        }
+        self.asks_ended += 1;
+        self.asks_after = now
+            + match self.asks_ended {
+                n if n >= ASKS_MANY => 2 * PAIR_US,
+                n => (5_000_000 << (n - 1)).min(60_000_000),
+            };
+    }
+
+    /// Whether a question for a code that just ended starts the long wait.
+    fn asks_rest(&self) -> bool {
+        matches!(self.pair.step, Step::Code(_))
+            && self.asks_ended >= ASKS_MANY
+            && self.now() < self.asks_after
+    }
+
     fn fail_pairing(&mut self, why: &str) {
+        self.code_question_over();
+        let resting = self.asks_rest();
         if let Some(id) = self.pair.peer() {
             self.stop_core_pairing(id);
         }
         self.pair.step = Step::Failed;
         self.pair.code.clear();
         self.pair.error = why.into();
+        if resting {
+            self.pair.error = format!("{why} That was one time too many. {RESTING}");
+        }
     }
 
     fn begin(&mut self, step: Step, away: bool, with: &str) {
@@ -620,7 +670,7 @@ impl State {
             away,
             with: with.into(),
             code: String::new(),
-            tries: 3,
+            typed: false,
             error: String::new(),
             started: now,
             deadline: now + PAIR_US,
@@ -761,6 +811,7 @@ impl State {
         };
         match link.enter_code(id, &c) {
             Ok(()) => {
+                self.pair.typed = true;
                 self.pair.error.clear();
                 true
             }
@@ -768,19 +819,30 @@ impl State {
                 self.pair.error = "The code has six digits.".into();
                 false
             }
+            Err(e @ LinkError::CodeUsed) => {
+                self.pair.error = e.plain();
+                false
+            }
             Err(_) => {
-                self.fail_pairing("Pairing stopped because the other PC can't be reached. To try again, start pairing on the other PC.");
+                self.fail_pairing("Pairing stopped because something went wrong on the way to the other PC. To try again, start pairing on the other PC.");
                 false
             }
         }
     }
 
     fn cancel_pair(&mut self) {
+        self.code_question_over();
         match self.pair.step {
             Step::Showing(id) | Step::Code(id) => self.stop_core_pairing(id),
             _ => {}
         }
+        // Not without a word: the other PC would seem to be ignored.
+        let resting = self.asks_rest();
         self.pair = Pairing::idle();
+        if resting {
+            self.pair.step = Step::Failed;
+            self.pair.error = format!("Pairing ended several times in a row. {RESTING}");
+        }
     }
 
     /// Keep a pairing moving: reach a PC by its address, and stop at 5
@@ -943,26 +1005,35 @@ impl State {
                             || (self.pair.away && a.ip() == t.ip() && !before.contains(&id))));
                 if same {
                     let away = self.pair.away;
-                    self.begin(Step::Code(id), away, &name);
+                    // Asked anew before a code was typed: the question that
+                    // was open ended too.
+                    self.code_question_over();
+                    self.begin(Step::Code(id), away, &asker(&name));
                     return;
                 }
                 if self.pair.busy() || self.settings.first_run || !self.kind_on(away) {
-                    // Turned away: an unpaired PC is told nothing more; a
-                    // PC paired before keeps its old pairing.
-                    self.stop_core_pairing(id);
+                    // Turned away for now, and told nothing more.
+                    if self.pair.busy() {
+                        let who = match asker(&name).replace('"', "'") {
+                            n if n.is_empty() => "Another PC".into(),
+                            n => format!("Another PC, \"{n}\","),
+                        };
+                        self.pair.error = format!(
+                            "{who} asked to pair at the same time and was turned away. If only one of your PCs is pairing with this one, stop here and start again."
+                        );
+                    }
+                    if let Some(l) = self.link.as_mut() {
+                        l.put_off(id);
+                    }
                     return;
                 }
-                self.begin(Step::Code(id), away, &name);
-            }
-            LinkEvent::WrongCode(id) => {
-                if self.pair.peer() == Some(id) && matches!(self.pair.step, Step::Code(_)) {
-                    self.pair.tries = self.pair.tries.saturating_sub(1);
-                    self.pair.error = match self.pair.tries {
-                        0 => "That code didn't match.".into(),
-                        1 => "That code didn't match. One more try.".into(),
-                        _ => "That code didn't match. Two more tries.".into(),
-                    };
+                if self.now() < self.asks_after {
+                    if let Some(l) = self.link.as_mut() {
+                        l.put_off(id);
+                    }
+                    return;
                 }
+                self.begin(Step::Code(id), away, &asker(&name));
             }
             LinkEvent::PairingFailed(id) => {
                 if self.pair.peer() != Some(id) {
@@ -976,24 +1047,40 @@ impl State {
                         "The code ran out after 5 minutes. Start pairing again to get a new code."
                     }
                     (Step::Showing(_), false) => {
-                        "The code was typed wrong three times on the other PC, so it has stopped working. Start pairing again to get a new code."
+                        "A code that didn't match was typed, so this one has stopped working. Start pairing again to get a new code. If you typed it right, or didn't type it yet, another PC on your network tried."
                     }
                     (_, true) => {
                         "The code ran out after 5 minutes. To try again, start pairing on the other PC."
                     }
-                    _ if self.pair.tries <= 1 => {
-                        "Three wrong tries, so this code has stopped working. To try again, start pairing on the other PC."
+                    _ if self.pair.typed && self.asks_ended >= 2 => {
+                        "That code didn't match, or the other PC stopped pairing, so it no longer works. To try again, start pairing on the other PC to get a new code. If you're sure you typed it right, another PC on your network may be getting in the way."
+                    }
+                    _ if self.pair.typed => {
+                        "That code didn't match, or the other PC stopped pairing, so it no longer works. To try again, start pairing on the other PC to get a new code."
                     }
                     _ => {
                         "The other PC stopped pairing. To try again, start pairing on the other PC."
                     }
                 };
+                let mut msg = msg.to_string();
+                if matches!(self.pair.step, Step::Showing(_)) {
+                    // Time to read why, before the next question can come.
+                    self.asks_after = self.asks_after.max(self.now() + 10_000_000);
+                }
+                self.code_question_over();
+                if self.asks_rest() {
+                    msg.push_str(" That was one time too many. ");
+                    msg.push_str(RESTING);
+                }
                 self.pair.step = Step::Failed;
                 self.pair.code.clear();
-                self.pair.error = msg.into();
+                self.pair.error = msg;
             }
             LinkEvent::Paired(id) => {
                 let ours = self.pair.peer() == Some(id);
+                if ours {
+                    self.asks_ended = 0;
+                }
                 let Some(link) = self.link.as_ref() else {
                     return;
                 };
@@ -1661,7 +1748,6 @@ impl State {
             "pairState": self.pair.key(),
             "shownCode": if reaching { String::new() } else { self.pair.code.clone() },
             "pairWith": if self.pair.with.is_empty() { "the other PC".to_string() } else { self.pair.with.clone() },
-            "triesLeft": self.pair.tries,
             "secondsLeft": seconds,
             "pairError": self.pair.error,
             "routerState": if !self.settings.away_on { "checking" } else if self.link.is_none() && (self.blocked.key || !self.trouble.is_empty()) { "stopped" } else { router.state },
@@ -1997,6 +2083,16 @@ fn system_name() -> String {
         .unwrap_or_else(|| std::env::consts::OS.into())
 }
 
+/// The name of a PC that wants a code typed, for the question. A name can
+/// say anything, so one with a code's worth of digits in it isn't shown: it
+/// must never look like the code to type.
+fn asker(name: &str) -> String {
+    if name.chars().filter(|c| c.is_numeric()).count() >= 6 {
+        return String::new();
+    }
+    name.to_string()
+}
+
 /// Whether typed address text names a port ("192.168.0.42:47801",
 /// "[::1]:47801"), as opposed to a bare address ("192.168.0.42", "::1").
 fn has_port(t: &str) -> bool {
@@ -2163,6 +2259,9 @@ impl Engine {
             restart_link: false,
             last_find: 0,
             pair: Pairing::idle(),
+            asks_after: 0,
+            asks_ended: 0,
+            used_codes: Vec::new(),
             router: None,
             closing: Vec::new(),
             ins: HashMap::new(),

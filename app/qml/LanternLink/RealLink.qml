@@ -34,7 +34,6 @@ QtObject {
     property string pairState: "idle"
     property string shownCode: ""
     property string pairWith: ""
-    property int triesLeft: 3
     property int secondsLeft: 300
     property string pairError: ""
 
@@ -103,7 +102,7 @@ QtObject {
         var flags = ["homeOn", "lockOn", "awayOn", "lanternAudioRunning", "firstRun", "startAtLogin", "closeToTray", "minimizeToTray", "ownTitleBar", "soundWorks"]
         for (var i = 0; i < text.length; ++i) if (typeof s[text[i]] !== "string") return false
         for (i = 0; i < flags.length; ++i) if (typeof s[flags[i]] !== "boolean") return false
-        if (typeof s.triesLeft !== "number" || typeof s.secondsLeft !== "number") return false
+        if (typeof s.secondsLeft !== "number") return false
         return Array.isArray(s.peers) && Array.isArray(s.found) && Array.isArray(s.mics) && Array.isArray(s.outputs)
     }
     function _copy(s) {
@@ -114,7 +113,7 @@ QtObject {
         _micIds = Array.isArray(s.micIds) ? s.micIds : []
         if (JSON.stringify(s.mics) !== JSON.stringify(mics)) mics = s.mics
         if (JSON.stringify(s.outputs) !== JSON.stringify(outputs)) outputs = s.outputs
-        pairWith = s.pairWith; shownCode = s.shownCode; triesLeft = s.triesLeft
+        pairWith = s.pairWith; shownCode = s.shownCode
         secondsLeft = s.secondsLeft; pairError = s.pairError
         routerState = s.routerState; publicAddress = s.publicAddress
         trouble = s.trouble; soundWorks = s.soundWorks

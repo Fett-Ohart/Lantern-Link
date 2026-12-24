@@ -83,7 +83,7 @@ shows up through the properties. `revision` goes up whenever `peers` or
 | `pairState` | string | `idle`, `showing` (this PC started pairing with Pair or Connect: show `shownCode` for the other PC to type), `code` (another PC asked to pair: type the code it shows; the window opens Add a PC and comes up from the tray, a minimized state or behind other windows), `done`, `failed`. This is the way round the Link core pairs: the PC that starts shows the code. Only one pairing runs at a time: a second request is refused while one is `showing` or `code`, and none is taken while the welcome page is up. |
 | `shownCode` | string | the six digits to show while `showing`; "" while the other PC is still being reached, and the window says so |
 | `pairWith` | string | the PC being paired, for the page title |
-| `triesLeft`, `secondsLeft` | int | 3 tries, 300 seconds |
+| `secondsLeft` | int | 300 seconds |
 | `pairError` | string | a plain sentence, or "" |
 | `awayOn` | bool | Link with a PC in another home. **Off by default.** The router port is opened (UPnP) only while this is on. Turning it off disconnects PCs in another home and ends a pairing with one as `failed`. |
 | `routerState` | string | `checking` (asking the router; start here when it's turned on), `open`, `refused` (UPnP off: port forward by hand), `taken` (the router's way in is already open to another PC in the home), `shared` (shared internet address, or a second router in front), `stopped` (Link itself isn't running; `trouble` says why) |
@@ -117,7 +117,7 @@ Lantern Audio mix) is `stream`, `personal` or `chat`.
 | `startPair(foundId)` | bool | start pairing with a found PC; false while another pairing runs |
 | `checkAddress(text)` | string | "" when it looks like an address (an IP address or name, with or without `:port`; the port is 47801 when left out), else a plain reason |
 | `connectTo(text, overInternet)` | string | start pairing by address (`overInternet` true from A PC in another home); "" or the reason it can't (also when another pairing runs) |
-| `submitCode(code)` | bool | while `code`: the six digits the other PC shows; three wrong tries or 5 minutes end it |
+| `submitCode(code)` | bool | while `code`: the six digits the other PC shows; one wrong try or 5 minutes ends it |
 | `cancelPair()` | | Cancel while `showing`, Not now while `code` |
 | `setLock(on)`, `setHome(on)`, `setAway(on)` | | |
 | `newKey()` | bool | only while `keyDamaged`: replaces the damaged key and forgets every paired PC, since they know only the old key |
