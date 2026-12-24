@@ -9,10 +9,17 @@
 // looks at its own links here, and keeps nothing that comes from anywhere
 // else.
 //
+// It looks through a connection of its own, which has no stream or device.
+// That's needed: PipeWire (1.0 at least) reads nothing more from a program
+// that asked for the sound settings until the session manager has answered.
+// Should that program own a stream which the session manager is just setting
+// up, both wait for each other, and no program can read the settings again.
+//
 // Everything here runs on the stream's own loop (hold its lock elsewhere).
 // Include only when LANTERN_HAVE_PIPEWIRE is defined.
 #pragma once
 
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -64,33 +71,34 @@ struct Watch {
 
     struct Link {
         std::uint32_t from, port, to;
-        // Made by a person's patch bay, not by the session manager: those
-        // outlive the program that made them, and don't name it then.
+        // Made by a person, in a patch bay: those outlive the program that
+        // made them, and don't name one. The session manager's do, and so do
+        // those of apps that join themselves to the default device.
         bool by_hand;
     };
     struct Node {
         std::string name, serial;
+        std::string type;    // its media class
         bool device = false; // one that apps can pick
         // Asked for only when it matters.
         pw_proxy *proxy = nullptr;
         spa_hook hook{};
         Watch *watch = nullptr;
         bool known = false;
-        std::string wants, group;
+        std::string wants, wants_old, group;
     };
     std::map<std::uint32_t, Node> nodes;
     std::map<std::uint32_t, Link> links;
     std::set<std::uint32_t> monitors; // ports
 
     // Which devices are the PC's default, and which streams were pointed at
-    // a device. PipeWire (1.0 at least) can leave a stream out when it tells
-    // of a change while another program asks for the same list, and leaves
-    // everyone out for good once a program stopped listening before it had
-    // its first answer. So the list is read afresh whenever something new is
-    // joined to this stream (nothing passes until that's done), and twice
-    // more a moment after that or after any device came or went. And a
-    // reading is never broken off here: the next one waits for its end, and
-    // so does closing (`busy`).
+    // a device. PipeWire (1.0 at least) leaves everyone out when it tells of
+    // a change while another program asks for the same list, and does so for
+    // good once a program stopped listening before it had its first answer.
+    // So the list is read afresh twice a moment after something was joined to
+    // this stream, or a device came or went (and not at once, or it would be
+    // this reading that others miss a change for). And a reading is never
+    // broken off here: the next one waits for its end, and so does closing.
     struct Settings {
         std::string out, in, picked_out, picked_in;
         std::map<std::uint32_t, std::string> object, node; // per stream
@@ -102,12 +110,12 @@ struct Watch {
     Clock::time_point again_at{};
     int resets = 0;
 
+    pw_context *context = nullptr;
     pw_core *core = nullptr;
+    bool gone = false; // PipeWire went away
     pw_registry *registry = nullptr;
     pw_proxy *settings = nullptr;
     std::uint32_t settings_id = PW_ID_ANY;
-    std::map<std::uint32_t, std::string> programs; // by client number
-    std::string manager; // the session manager's program
     std::string settings_type;
     spa_hook core_hook{}, registry_hook{}, settings_hook{};
     int seq = -1;
@@ -145,19 +153,20 @@ struct Watch {
     void turn() {
         if (again > 0 && Clock::now() >= again_at) {
             again--;
-            again_at = Clock::now() + std::chrono::milliseconds(1200);
+            again_at = Clock::now() + std::chrono::milliseconds(1500);
             read_again();
         }
     }
     void read_soon() {
+        if (!needs_settings()) return;
         again = 2;
-        again_at = Clock::now() + std::chrono::milliseconds(300);
+        again_at = Clock::now() + std::chrono::milliseconds(400);
     }
 
-    bool busy() const { return read_seq != -1; }
+    bool busy() const { return read_seq != -1 && !gone; }
 
-    bool start(pw_core *c);
-    // Not while it's busy, unless PipeWire has gone.
+    bool start(pw_loop *loop);
+    // Not while it's busy.
     void stop();
 };
 
@@ -229,7 +238,7 @@ inline void on_node_info(void *data, const pw_node_info *info) {
     };
     n->known = true;
     n->wants = text(PW_KEY_TARGET_OBJECT);
-    if (n->wants.empty()) n->wants = text("node.target");
+    n->wants_old = text("node.target");
     n->group = text(PW_KEY_NODE_LINK_GROUP);
     told(n->watch);
 }
@@ -285,32 +294,20 @@ inline void on_global(void *data, std::uint32_t id, std::uint32_t, const char *t
         n.watch = w;
         n.name = text(PW_KEY_NODE_NAME);
         n.serial = text(PW_KEY_OBJECT_SERIAL);
-        n.device = std::strncmp(text(PW_KEY_MEDIA_CLASS), "Audio/", 6) == 0;
+        n.type = text(PW_KEY_MEDIA_CLASS);
+        n.device = n.type.rfind("Audio/", 0) == 0;
         if (n.device) w->read_soon();
-    } else if (std::strcmp(type, PW_TYPE_INTERFACE_Client) == 0) {
-        w->programs[id] = text(PW_KEY_SEC_PID);
-        return;
     } else if (std::strcmp(type, PW_TYPE_INTERFACE_Port) == 0) {
         if (std::strcmp(text(PW_KEY_PORT_MONITOR), "true") == 0) w->monitors.insert(id);
         else return;
     } else if (std::strcmp(type, PW_TYPE_INTERFACE_Link) == 0) {
-        const std::uint32_t maker = number(PW_KEY_CLIENT_ID);
-        auto by = w->programs.find(maker);
-        const bool other = by != w->programs.end() && !by->second.empty() && by->second != w->manager;
-        const bool by_hand = !w->manager.empty() && (maker == PW_ID_ANY || other);
-        const Watch::Link l = {number(PW_KEY_LINK_OUTPUT_NODE), number(PW_KEY_LINK_OUTPUT_PORT), number(PW_KEY_LINK_INPUT_NODE), by_hand};
+        const Watch::Link l = {number(PW_KEY_LINK_OUTPUT_NODE), number(PW_KEY_LINK_OUTPUT_PORT), number(PW_KEY_LINK_INPUT_NODE), number(PW_KEY_CLIENT_ID) == PW_ID_ANY};
         w->links[id] = l;
-        if (w->needs_settings() && (w->me == PW_ID_ANY || w->mine(l))) {
-            w->read = false;
-            w->read_again();
-            w->read_soon();
-        }
+        if (w->me == PW_ID_ANY || w->mine(l)) w->read_soon();
     } else if (w->needs_settings() && w->settings_id == PW_ID_ANY && std::strcmp(type, PW_TYPE_INTERFACE_Metadata) == 0
                && std::strcmp(text(PW_KEY_METADATA_NAME), "default") == 0) {
         w->settings_id = id;
         w->settings_type = type;
-        auto by = w->programs.find(number(PW_KEY_CLIENT_ID));
-        w->manager = by != w->programs.end() ? by->second : "";
         read_settings(w);
     } else {
         return;
@@ -324,7 +321,6 @@ inline void on_global_remove(void *data, std::uint32_t id) {
     if (w->settings_id != PW_ID_ANY && id == w->settings_id) {
         drop_settings(w);
         w->settings_id = PW_ID_ANY;
-        w->manager.clear();
         w->now = w->reading = {};
         w->read = w->read_next = false;
         w->read_seq = -1;
@@ -335,8 +331,6 @@ inline void on_global_remove(void *data, std::uint32_t id) {
         // Its number may be given to another.
         w->now.object.erase(id);
         w->now.node.erase(id);
-    } else if (w->programs.erase(id) > 0) {
-        return;
     } else if (w->links.erase(id) + w->monitors.erase(id) == 0) {
         return;
     }
@@ -349,9 +343,9 @@ inline void on_done(void *data, std::uint32_t id, int seq) {
     if (seq == w->read_seq) {
         w->read_seq = -1;
         w->now = w->reading;
-        w->read = !w->read_next;
+        w->read = true;
         if (w->read_next) read_settings(w);
-        else told(w);
+        told(w);
     }
     if (seq == w->seq && !w->synced) {
         w->synced = true;
@@ -359,11 +353,16 @@ inline void on_done(void *data, std::uint32_t id, int seq) {
     }
 }
 
+inline void on_error(void *data, std::uint32_t id, int, int res, const char *) {
+    if (id == PW_ID_CORE && res == -EPIPE) static_cast<Watch *>(data)->gone = true;
+}
+
 inline const pw_core_events &core_events() {
     static const pw_core_events e = [] {
         pw_core_events x{};
         x.version = PW_VERSION_CORE_EVENTS;
         x.done = on_done;
+        x.error = on_error;
         return x;
     }();
     return e;
@@ -401,16 +400,19 @@ inline Watch::Fit Watch::pointed(std::uint32_t id) {
     if (own == nodes.end()) return Unsure;
     const std::string number = std::to_string(me);
     // In the PC's sound settings, which count more than the app's own word.
-    // (-1 is no device: WirePlumber writes that itself, also for an app that
-    // asks for the device that just became the default.)
-    const auto told = [](const std::string &v) { return !v.empty() && v != "-1"; };
+    // -1 there is no device: it was moved back to the default one. While
+    // Link's own is that, WirePlumber wrote it itself, for an app that asks
+    // for this device.
+    const bool own_default = (kind == Sink ? now.out : now.in) == target;
+    const auto told = [&](const std::string &v) { return !v.empty() && (v != "-1" || !own_default); };
     auto o = now.object.find(id);
     if (o != now.object.end() && told(o->second)) return o->second == own->second.serial || o->second == own->second.name ? Yes : No;
     auto n = now.node.find(id);
     if (n != now.node.end() && told(n->second)) return n->second == number ? Yes : No;
     const Node *i = info(id);
     if (!i) return nodes.count(id) ? Unsure : No;
-    return !i->wants.empty() && (i->wants == own->second.name || i->wants == own->second.serial || i->wants == number) ? Yes : No;
+    const std::string &w = i->wants.empty() ? i->wants_old : i->wants;
+    return !w.empty() && (w == own->second.name || w == (i->wants.empty() ? number : own->second.serial)) ? Yes : No;
 }
 
 // Does all that node `id` gives (`up`) or gets come from (or go to) the
@@ -488,6 +490,13 @@ inline Watch::Fit Watch::all(bool &any) {
 
 inline bool Watch::wants_stand_in() {
     if (!device() || !synced) return false;
+    // With just one other device it has to be there before that one goes.
+    // WirePlumber would make Link's own the default at once, and forget
+    // then which apps were pointed at it.
+    int others = 0;
+    for (auto &n : nodes)
+        if (n.second.type.rfind(kind == Sink ? "Audio/Sink" : "Audio/Source", 0) == 0 && n.second.name.rfind("lantern_link.", 0) != 0) others++;
+    if (others < 2) return true;
     const std::string &def = kind == Sink ? now.out : now.in, &picked = kind == Sink ? now.picked_out : now.picked_in;
     if (def == stand_in || (def == target && picked != target)) return true;
     bool any = false;
@@ -518,11 +527,13 @@ inline void Watch::follow_default() {
     read_soon();
 }
 
-inline bool Watch::start(pw_core *c) {
-    if (!c) return false;
-    registry = pw_core_get_registry(c, PW_VERSION_REGISTRY, 0);
+inline bool Watch::start(pw_loop *loop) {
+    context = api().context_new(loop, nullptr, 0);
+    if (!context) return false;
+    core = api().context_connect(context, nullptr, 0);
+    if (!core) return false;
+    registry = pw_core_get_registry(core, PW_VERSION_REGISTRY, 0);
     if (!registry) return false;
-    core = c;
     pw_registry_add_listener(registry, &registry_hook, &watch_events::registry_events(), this);
     pw_core_add_listener(core, &core_hook, &watch_events::core_events(), this);
     seq = pw_core_sync(core, PW_ID_CORE, 0);
@@ -535,18 +546,20 @@ inline void Watch::read_again() {
     else watch_events::read_settings(this);
 }
 
-// Before the core it watches goes.
 inline void Watch::stop() {
     changed = nullptr;
     for (auto &n : nodes) watch_events::drop_node(n.second);
     watch_events::drop_settings(this);
-    if (core) spa_hook_remove(&core_hook);
     if (registry) {
+        spa_hook_remove(&core_hook);
         spa_hook_remove(&registry_hook);
         api().proxy_destroy(reinterpret_cast<pw_proxy *>(registry));
     }
-    core = nullptr;
+    if (core) api().core_disconnect(core);
+    if (context) api().context_destroy(context);
     registry = nullptr;
+    core = nullptr;
+    context = nullptr;
 }
 
 } // namespace lantern_pw

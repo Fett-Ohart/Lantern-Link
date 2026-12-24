@@ -457,7 +457,6 @@ fn clock(secs: i64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-/// "Spotify.exe" shows as "Spotify".
 /// How a text shows in a menu or on a button, where one & marks a letter.
 fn menu_text(t: &str) -> String {
     t.replace('&', "&&")
@@ -470,14 +469,20 @@ fn app_labels(keys: &[String]) -> Vec<String> {
     (keys.iter().zip(&names))
         .map(|(k, n)| {
             let same = names.iter().filter(|o| o.eq_ignore_ascii_case(n)).count();
-            match k.rsplit(['\\', '/']).nth(1) {
-                Some(folder) if same > 1 => format!("{n} (in {folder})"),
+            let folder = |k: &'_ str| k.rsplit(['\\', '/']).nth(1).unwrap_or("").to_lowercase();
+            let twice = keys.iter().filter(|o| folder(o) == folder(k)).count() > 1;
+            match k.rfind(['\\', '/']) {
+                Some(end) if same > 1 && twice => format!("{n} (in {})", &k[..end]),
+                Some(_) if same > 1 => {
+                    format!("{n} (in {})", k.rsplit(['\\', '/']).nth(1).unwrap_or(""))
+                }
                 _ => n.clone(),
             }
         })
         .collect()
 }
 
+/// "C:\\...\\Spotify.exe" shows as "Spotify".
 fn app_label(key: &str) -> String {
     let exe = crate::wasapi::file_name(key);
     let l = exe.len();
@@ -1042,7 +1047,7 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
                 c.line("Send", x, cy, LABEL_W, 36.0, 13.0, Weight::Regular, DIM, Align::Left);
                 let sources = [("all", "Everything you hear"), ("apps", "One app"), ("mic", "A microphone")];
                 let (h, ex) = c.choice(&sources, &source, lx, cy, w - LABEL_W - 8.0 - 32.0, &|k| Act::Source(pid.clone(), k.into()));
-                c.info(&format!("source:{id}"), "Everything you hear sends what plays on your speakers. One app sends only the app you pick. A microphone sends one input, like a mic or a capture card.", ex + 8.0, cy + h - 27.0);
+                c.info(&format!("source:{id}"), "Everything you hear sends what plays on your speakers. One app sends the app you pick and what it starts, and nothing else. A microphone sends one input, like a mic or a capture card.", ex + 8.0, cy + h - 27.0);
                 cy += h + 10.0;
                 let note = match source.as_str() {
                     "apps" => "Sends the app you pick and what it starts, like a launcher and its games. Lantern Link remembers it and sends it whenever it plays. Needs Windows 10 (version 2004) or newer.",
@@ -1071,13 +1076,16 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
                 }
                 if source == "apps" {
                     let app = s_of(p, "app");
-                    let playing = s["apps"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(app)));
+                    let mut all: Vec<String> = s["apps"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
+                    all.retain(|a| !crate::sound::same_app(a, app));
+                    all.push(app.to_string());
+                    let name = app_labels(&all).pop().unwrap_or_default();
                     let label = if app.is_empty() {
                         "Pick an app".to_string()
-                    } else if playing {
-                        app_label(app)
+                    } else if b(p, "appThere") {
+                        name
                     } else {
-                        format!("{} (not playing right now)", app_label(app))
+                        format!("{name} (not playing right now)")
                     };
                     c.pick(&label, lx, cy, w - LABEL_W - 8.0, Act::App(pid.clone()));
                     cy += 34.0 + 10.0;
@@ -2424,6 +2432,8 @@ impl App {
             }
             Act::Mic(id) => {
                 let cur = self.peer(&id)["mic"].as_i64().unwrap_or(0);
+                // The list may change while the menu is open.
+                let ids = self.snap["micIds"].clone();
                 let items: Vec<_> = self.snap["mics"]
                     .as_array()
                     .map(|a| {
@@ -2441,12 +2451,12 @@ impl App {
                     items
                 };
                 if let Some(i) = self.menu(r, &items) {
-                    // With its name: the list may change while it's open.
-                    self.call("setMic", json!([id, i, items[i].0]));
+                    self.call("setMic", json!([id, i, ids[i]]));
                 }
             }
             Act::Output(id) => {
                 let cur = self.peer(&id)["output"].as_i64().unwrap_or(0);
+                let ids = self.snap["outputIds"].clone();
                 let items: Vec<_> = self.snap["outputs"]
                     .as_array()
                     .map(|a| {
@@ -2459,7 +2469,7 @@ impl App {
                     })
                     .unwrap_or_default();
                 if let Some(i) = self.menu(r, &items) {
-                    self.call("setOutput", json!([id, i, items[i].0]));
+                    self.call("setOutput", json!([id, i, ids[i]]));
                 }
             }
             Act::App(id) => {
@@ -2475,7 +2485,7 @@ impl App {
                 let mut items: Vec<_> = app_labels(&apps)
                     .into_iter()
                     .zip(&apps)
-                    .map(|(l, a)| (l, *a == cur, true))
+                    .map(|(l, a)| (l, crate::sound::same_app(a, &cur), true))
                     .collect();
                 if items.is_empty() {
                     items.push((

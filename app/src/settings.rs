@@ -196,8 +196,7 @@ pub struct SavedPc {
     pub mix: String,
     /// Windows only: the output's name.
     pub output: String,
-    /// Windows only: the one app to send (its program file, like
-    /// "Spotify.exe"), when the source is "apps".
+    /// Windows only: the one app to send (the whole path of its file), when the source is "apps".
     pub app: String,
     pub paused: bool,
     /// How video shown to it should look.

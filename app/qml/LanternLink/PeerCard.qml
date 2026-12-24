@@ -136,7 +136,7 @@ Card {
             Note {
                 x: pc.labelW + 8; width: Math.min(600, parent.width - x)
                 exact: pc.source === "apps"   // holds a device name to find in other apps
-                text: pc.source === "apps" ? "Lantern Link adds a sound device called \"Lantern Link: to " + Theme.pcName(pc.peer.name) + "\". Pick it as an app's sound output, and only that app is sent."
+                text: pc.source === "apps" ? "Lantern Link adds a sound device called \"Lantern Link: to " + Theme.pcName(pc.peer.name) + "\". Pick it as an app's sound output, and only that app is sent. Your PC may remember this for similar apps, so check in its sound settings which apps use it."
                     : pc.source === "mic" ? "Sends one input, such as a microphone or a capture card."
                     : pc.source === "lantern" ? (pc.lanternOffered ? "Shown because Lantern Audio is running on this PC. " : "") + "Pick one of its mixes to send."
                     : "Sends whatever plays on this PC's speakers or headphones."

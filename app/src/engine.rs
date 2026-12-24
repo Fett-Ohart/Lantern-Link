@@ -1123,7 +1123,7 @@ impl State {
             // Windows: one app's sound. Nothing is sent until an app is
             // picked, rather than everything you hear.
             "apps" if self.plat == "windows" => {
-                (!pc.app.is_empty()).then(|| InKind::App(pc.app.clone()))
+                crate::sound::app_known(&pc.app).then(|| InKind::App(pc.app.clone()))
             }
             "apps" => {
                 let id = pc.id();
@@ -1141,6 +1141,11 @@ impl State {
             "all" => Some(InKind::All),
             _ => None,
         }
+    }
+
+    /// Whether the app has sound open right now (Windows).
+    fn app_there(&self, app: &str) -> bool {
+        (self.devices.apps.iter()).any(|a| crate::sound::same_app(&a.name, app))
     }
 
     /// Why this PC sends no sound to one it's set to send to, when that's
@@ -1161,6 +1166,9 @@ impl State {
                     "Lantern Audio isn't running, so no sound is sent. Start it, or pick something else to send."
                 }
                 "lantern" => "Pick what to send. Nothing is sent until you do.",
+                "apps" if !pc.app.is_empty() => {
+                    "Pick the app again, and then it's sent. Lantern Link now makes sure it's the very same program."
+                }
                 _ => "",
             },
             Some(k) => match (self.silent(&format!("in:{k:?}")), k) {
@@ -1181,15 +1189,15 @@ impl State {
                     "Lantern Link can't get that mix from Lantern Audio, so no sound is sent. It keeps trying."
                 }
                 // The card says itself when the app isn't playing.
-                (_, InKind::App(app)) if self.devices.apps.iter().any(|a| a.name == app) => {
-                    "Lantern Link can't get that app's sound, so none is sent. Two copies of it may be playing: close one. It keeps trying."
+                (_, InKind::App(app)) if self.app_there(&app) => {
+                    "Lantern Link can't get that app's sound by itself, so none is sent. If two copies of it are playing, close one. If it opened Lantern Link, quit Lantern Link and open it from the Start menu. It keeps trying."
                 }
                 (_, InKind::App(_)) => "",
-                (Some(Some(_)), InKind::Apps(..)) => {
+                (Some(Some(Held::Wrong)), InKind::Apps(..)) => {
                     "Other apps play into Lantern Link's device without being pointed at it, so no sound is sent. Pick your speakers as this PC's main output in its sound settings."
                 }
                 (_, InKind::Apps(..)) => {
-                    "Lantern Link can't make its sound device right now, so no sound is sent. It keeps trying."
+                    "Lantern Link's sound device isn't ready, so no sound is sent. It keeps trying."
                 }
             },
         }
@@ -1638,7 +1646,7 @@ impl State {
                 };
                 let locked = self.link.as_ref().and_then(|l| l.sound_locked(id)).unwrap_or(true);
                 json!({ "id": hex(&id.0), "name": p.name, "online": online, "quiet": self.quiet(p), "locked": locked, "paused": p.paused, "mode": p.mode.key(), "source": p.source,
-                        "mic": mic_index(&p.mic), "mix": p.mix, "output": output_index(&p.output), "app": p.app, "sendNote": self.send_note(p), "playNote": self.play_note(p), "delayMs": delay, "away": p.away,
+                        "mic": mic_index(&p.mic), "mix": p.mix, "output": output_index(&p.output), "app": p.app, "appThere": self.app_there(&p.app), "sendNote": self.send_note(p), "playNote": self.play_note(p), "delayMs": delay, "away": p.away,
                         "flowing": flowing, "theyPlay": they_play || self.quiet(p), "video": self.video_snapshot(p) })
             })
             .collect();
@@ -1671,6 +1679,7 @@ impl State {
             "peers": peers,
             "found": found,
             "mics": self.devices.mics.iter().map(|m| m.label.clone()).collect::<Vec<_>>(),
+            "micIds": self.devices.mics.iter().map(|m| m.name.clone()).collect::<Vec<_>>(),
             "outputs": if self.plat == "windows" {
                 std::iter::once("Default speakers".to_string())
                     .chain(self.devices.outputs.iter().map(|o| o.label.clone()))
@@ -1678,6 +1687,8 @@ impl State {
             } else {
                 Vec::new()
             },
+            // What the devices are known by, in the same order.
+            "outputIds": std::iter::once("").chain(self.devices.outputs.iter().map(|o| &o.name[..])).collect::<Vec<_>>(),
             // False for the first moment: nothing is known to be missing yet.
             "listed": self.devices_known,
             "apps": self.devices.apps.iter().map(|a| a.name.clone()).collect::<Vec<_>>(),
@@ -2395,11 +2406,11 @@ impl Engine {
                 }
                 "setMic" => {
                     let Some(i) = arg_index(args, 1) else { return json!(false) };
-                    // The name the window showed there: the list may have
+                    // Which device the window showed there: the list may have
                     // changed since, and then nothing is picked.
-                    let label = arg_str(args, 2);
+                    let shown = arg_str(args, 2);
                     change(s, &|p, d| match d.mics.get(i) {
-                        Some(m) if label.is_empty() || label == m.label => {
+                        Some(m) if shown.is_empty() || shown == m.name => {
                             p.mic = m.name.clone();
                             true
                         }
@@ -2411,12 +2422,12 @@ impl Engine {
                 "setOutput" => {
                     let Some(i) = arg_index(args, 1) else { return json!(false) };
                     // As for setMic.
-                    let label = arg_str(args, 2);
+                    let shown = arg_str(args, 2);
                     let r = change(s, &|p, d| {
                         p.output = match i {
                             0 => String::new(),
                             _ => match d.outputs.get(i - 1) {
-                                Some(o) if label.is_empty() || label == o.label => o.name.clone(),
+                                Some(o) if shown.is_empty() || shown == o.name => o.name.clone(),
                                 _ => return false,
                             },
                         };
@@ -2425,6 +2436,10 @@ impl Engine {
                     // Open it again on the new output.
                     if let Some(id) = id_of(s, 0) {
                         s.outs.remove(&id);
+                        // What was wrong with the last one says nothing here.
+                        let key = format!("out:{}", hex(&id.0));
+                        s.silent.remove(&key);
+                        s.retry.remove(&key);
                     }
                     r
                 }
@@ -2433,7 +2448,7 @@ impl Engine {
                 "setApp" => {
                     let app = arg_str(args, 1);
                     let app: String = app.chars().filter(|c| !c.is_control()).take(1000).collect();
-                    if app.is_empty() {
+                    if !crate::sound::app_known(&app) {
                         return json!(false);
                     }
                     change(s, &|p, _| {

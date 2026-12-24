@@ -336,7 +336,7 @@ void free_stream(Stream *s) {
         a.lock(s->loop);
         // See `Watch::busy`. A few milliseconds, unless PipeWire hangs.
         const auto until = Clock::now() + std::chrono::milliseconds(500);
-        while (s->watch.busy() && !s->dead.load() && Clock::now() < until) {
+        while (s->watch.busy() && Clock::now() < until) {
             a.unlock(s->loop);
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
             a.lock(s->loop);
@@ -378,7 +378,7 @@ Stream *open_stream(pw_properties *props, const pw_stream_events &events, pw_dir
         ok = a.stream_connect(s->stream, dir, PW_ID_ANY, flags, params, 1) >= 0;
     }
     // Without a view of its links no sound would ever pass.
-    ok = ok && s->watch.start(a.stream_core(s->stream));
+    ok = ok && s->watch.start(a.get_loop(s->loop));
     a.unlock(s->loop);
     if (!ok) {
         free_stream(s);
@@ -528,6 +528,12 @@ std::size_t ll_queued(void *handle) {
 int ll_alive(void *handle) {
     Stream *s = static_cast<Stream *>(handle);
     if (!s || s->dead.load()) return 0;
+    if (s->loop && !s->watch.device()) {
+        auto &a = api();
+        a.lock(s->loop);
+        s->watch.turn();
+        a.unlock(s->loop);
+    }
     // Not joined where it should be for too long: it's over, and the engine
     // opens it again. (A device of Link's own has nowhere else to go, and
     // everything you hear waits for speakers to come.)

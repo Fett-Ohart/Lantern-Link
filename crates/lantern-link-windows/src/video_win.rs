@@ -200,16 +200,21 @@ fn screens() -> Vec<Thing> {
     };
     let list: Vec<_> = all.iter().map(|(_, i)| (at(i), i.flags & 1 != 0)).collect();
     let names = lantern_video::live::screen_names(&list);
-    let ids = layout();
-    all.iter()
-        .zip(names)
-        .filter_map(|((_, i), label)| {
-            // With the monitor's own id: Windows may give its name to
-            // another one before Start is pressed.
-            let name = text(&i.device);
-            let (_, id) = ids.iter().find(|(n, _)| *n == name)?;
-            let id = format!("m:{name}|{id}");
-            Some(Thing { id, label })
+    // With the monitor's own id: Windows may give its name to another one
+    // before Start is pressed.
+    let ids: Vec<_> = (all.iter())
+        .map(|(_, i)| (text(&i.device), monitor_id(i)))
+        .collect();
+    // Changed while it was read: the list comes again in a moment.
+    let mut sorted = ids.clone();
+    sorted.sort();
+    if sorted != layout() {
+        return Vec::new();
+    }
+    (ids.iter().zip(names))
+        .map(|((name, id), label)| Thing {
+            id: format!("m:{name}|{id}"),
+            label,
         })
         .collect()
 }
@@ -366,31 +371,30 @@ fn same_monitor(a: &str, b: &str) -> bool {
 }
 const PLACE: &str = "at ";
 
+/// Which monitor a screen is, whatever Windows calls it now.
+fn monitor_id(i: &MonitorInfo) -> String {
+    let mut d = DisplayDevice {
+        size: size_of::<DisplayDevice>() as u32,
+        name: [0; 32],
+        words: [0; 128],
+        state: 0,
+        id: [0; 128],
+        key: [0; 128],
+    };
+    // SAFETY: a name ended by a zero, and room for the answer.
+    // 1: the monitor's own path, which stays the same.
+    let ok = unsafe { EnumDisplayDevicesW(i.device.as_ptr(), 0, &mut d, 1) } != 0;
+    match text(&d.id) {
+        id if ok && !id.is_empty() => id,
+        // Without one, its place has to do.
+        _ => format!("{PLACE}{:?}", i.monitor),
+    }
+}
+
 /// The screens there are: Windows' name for each, and which monitor it is.
 fn layout() -> Vec<(String, String)> {
-    let mut all: Vec<_> = monitors()
-        .into_iter()
-        .map(|(_, i)| {
-            let mut d = DisplayDevice {
-                size: size_of::<DisplayDevice>() as u32,
-                name: [0; 32],
-                words: [0; 128],
-                state: 0,
-                id: [0; 128],
-                key: [0; 128],
-            };
-            // SAFETY: a name ended by a zero, and room for the answer.
-            // 1: the monitor's own path, which stays the same.
-            let ok = unsafe { EnumDisplayDevicesW(i.device.as_ptr(), 0, &mut d, 1) } != 0;
-            let id = if ok { text(&d.id) } else { String::new() };
-            // Without one, its place has to do.
-            let id = if id.is_empty() {
-                format!("{PLACE}{:?}", i.monitor)
-            } else {
-                id
-            };
-            (text(&i.device), id)
-        })
+    let mut all: Vec<_> = (monitors().iter())
+        .map(|(_, i)| (text(&i.device), monitor_id(i)))
         .collect();
     all.sort();
     all
@@ -401,7 +405,11 @@ fn layout() -> Vec<(String, String)> {
 /// comes or goes, so then nothing is guessed. Another size, as games ask
 /// for, changes nothing here.
 fn same_screen(before: &[(String, String)], now: &[(String, String)]) -> bool {
-    before == now || matches!((before, now), ([a], [b]) if a.0 == b.0 && same_monitor(&a.1, &b.1))
+    // Two without an id can't be told apart by their place.
+    let one = before.iter().filter(|s| s.1.starts_with(PLACE)).count() < 2;
+    before == now
+        || (one && before.len() == now.len())
+            && (before.iter().zip(now)).all(|(a, b)| a.0 == b.0 && same_monitor(&a.1, &b.1))
 }
 
 /// Is `t` still there? Asked a few times a second, not for every picture.
@@ -1137,6 +1145,11 @@ mod tests {
         let one = [s("1", "left")];
         assert!(!same_screen(&one, &two));
         assert!(!same_screen(&one, &[s("2", "left")]));
+        // One of two has no id and gets smaller; both, and it isn't known.
+        let some = |a: &str, b: &str| [s("1", a), s("2", b)];
+        assert!(same_screen(&some("left", "at 1"), &some("left", "at 2")));
+        assert!(!same_screen(&some("at 1", "at 2"), &some("at 1", "at 3")));
+        assert!(!same_screen(&some("left", "at 1"), &some("tv", "at 1")));
         // Another monitor under the same name; the same one, only smaller.
         assert!(!same_screen(&one, &[s("1", "tv")]));
         assert!(same_screen(

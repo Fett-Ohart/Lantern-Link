@@ -109,7 +109,7 @@ Lantern Audio mix) is `stream`, `personal` or `chat`.
 | `videoStart(id, what, thing)` | string | "" when it started, or a plain reason. `thing` is an id from the list, or "" where the desktop asks. |
 | `videoStop(id)`, `videoWatch(id, on)` | bool | stop showing; watch or stop watching (false when nothing is offered) |
 | `videoQuality(id, rows, rate, sharp)` | bool | rows 720, 1080, 1440 or 2160; rate 30 or 60. Works while it's shown too, and is kept. |
-| `setMic(id, index)`, `setOutput(id, index)` | bool | index into `mics` / `outputs`; the working one also passes on the name shown there, and picks nothing when the list has changed since |
+| `setMic(id, index)`, `setOutput(id, index)` | bool | index into `mics` / `outputs`; the working one also passes on the id of the device shown there, and picks nothing when the list has changed since |
 | `setPaused(id, on)` | bool | pause one PC's sound |
 | `remove(id)` | bool | forget a paired PC and its keys (the window asks first) |
 | `level(id, channel)` | number 0..1 | meter level for a connected PC, 0 when paused or off |

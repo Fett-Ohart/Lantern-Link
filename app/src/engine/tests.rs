@@ -1937,7 +1937,7 @@ fn windows_sound(heard: Arc<Heard>) -> SoundSystem {
                 label: "Headphones".into(),
             }],
             apps: vec![Device {
-                name: "Spotify.exe".into(),
+                name: APP.into(),
                 label: "Spotify".into(),
             }],
             ..Default::default()
@@ -1989,7 +1989,7 @@ fn on_windows_sound_plays_on_the_output_picked_and_one_app_can_be_sent() {
     });
     let s = snap(&a);
     assert_eq!(s["outputs"], json!(["Default speakers", "Headphones"]));
-    assert_eq!(s["apps"], json!(["Spotify.exe"]));
+    assert_eq!(s["apps"], json!([APP]));
     assert_eq!(s["peers"][0]["output"], 0);
     // Picking an output opens it there.
     assert_eq!(a.e.call("setOutput", &[json!(id), json!(1)]), json!(true));
@@ -2011,18 +2011,31 @@ fn on_windows_sound_plays_on_the_output_picked_and_one_app_can_be_sent() {
             .any(|k| matches!(k, InKind::App(_)))
     };
     assert!(!app_opened(), "no app is opened before one is picked");
-    assert_eq!(
-        a.e.call("setApp", &[json!(id), json!("Spotify.exe")]),
-        json!(true)
-    );
+    assert_eq!(a.e.call("setApp", &[json!(id), json!(APP)]), json!(true));
     wait_for("the app to open", 10, || {
         a.heard
             .opened_in
             .lock()
             .unwrap()
-            .contains(&InKind::App("Spotify.exe".into()))
+            .contains(&InKind::App(APP.into()))
     });
-    assert_eq!(snap(&a)["peers"][0]["app"], "Spotify.exe");
+    assert_eq!(snap(&a)["peers"][0]["app"], APP);
+    assert_eq!(snap(&a)["peers"][0]["appThere"], true);
+    // Only a file name, as the first version kept it: not sent, and said.
+    assert_eq!(
+        a.e.call("setApp", &[json!(id), json!("Spotify.exe")]),
+        json!(false)
+    );
+    a.e.with(|s| s.saved[0].app = "Spotify.exe".into());
+    wait_for("the app to close", 10, || {
+        a.e.with(|s| !s.ins.keys().any(|k| matches!(k, InKind::App(_))))
+    });
+    let note = snap(&a)["peers"][0]["sendNote"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(note.starts_with("Pick the app again"), "{note}");
+    a.e.call("setApp", &[json!(id), json!(APP)]);
     assert_eq!(
         a.e.call("setSource", &[json!(id), json!("lantern")]),
         json!(false)
@@ -2039,6 +2052,9 @@ fn on_windows_sound_plays_on_the_output_picked_and_one_app_can_be_sent() {
     );
     assert_eq!(b.e.call("setOutput", &[json!(bid), json!(0)]), json!(false));
 }
+
+/// The app the Windows tests pick.
+const APP: &str = r"C:\Users\someone\AppData\Roaming\Spotify\Spotify.exe";
 
 /// The .config folder belongs to the administrator, so the lantern-link
 /// folder can't be made: that's said plainly, and the report lists it.
@@ -2805,15 +2821,15 @@ fn what_was_picked_is_sent_or_nothing_is() {
     assert!(!(a.heard.opened_in.lock().unwrap().iter()).any(|k| matches!(k, InKind::Mic(_))));
     // The one picked stays picked, not whichever has its place later.
     let pick = |i: usize, l: &str| a.e.call("setMic", &[json!(id), json!(i), json!(l)]);
-    assert_eq!(pick(0, "A mic"), json!(true));
+    assert_eq!(pick(0, "a_mic"), json!(true));
     wait_for("the microphone", 10, || open() == mic("a_mic"));
     assert_eq!((peer()["mic"].as_i64(), note().as_str()), (Some(0), ""));
     there.lock().unwrap().mics.insert(0, one("0_mic", "0 mic"));
     wait_for("the new list", 10, || snap(&a)["mics"][0] == "0 mic");
     assert_eq!((peer()["mic"].as_i64(), open()), (Some(1), mic("a_mic")));
     // A click on a list that has changed since picks nothing.
-    assert_eq!(pick(1, "B mic"), json!(false));
-    assert_eq!(pick(2, "B mic"), json!(true));
+    assert_eq!(pick(1, "b_mic"), json!(false));
+    assert_eq!(pick(2, "b_mic"), json!(true));
     wait_for("the other microphone", 10, || open() == mic("b_mic"));
 
     // Unplugged: nothing is opened in its place.
