@@ -7,6 +7,8 @@
 #   app/tests/helpers/sound.sh <the test program> [test name...]
 # (cargo test -p lantern-link-app --no-run says where the test program is.)
 set -u
+# Memory that was given back is overwritten, so using it later ends the test.
+export MALLOC_PERTURB_=170
 T=$1; shift
 [ $# -gt 0 ] || set -- $("$T" --ignored --list 2>/dev/null | sed -n 's/^\([a-z]*::live::.*\): test$/\1/p')
 [ $# -gt 0 ] || { echo "no live sound tests in $T"; exit 1; }
