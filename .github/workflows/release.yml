@@ -80,7 +80,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config dpkg-dev file xvfb xauth lld nasm \
             qt6-base-dev qt6-base-dev-tools qmake6 qt6-declarative-dev \
-            qt6-wayland qt6-wayland-dev libpipewire-0.3-dev \
+            qt6-wayland qt6-wayland-dev libpipewire-0.3-dev libva-dev \
             libgl-dev libegl-dev libxkbcommon-dev \
             qml6-module-qtqml qml6-module-qtquick \
             qml6-module-qtquick-controls qml6-module-qtquick-templates \

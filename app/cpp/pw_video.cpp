@@ -271,10 +271,12 @@ void free_video(Video *v) {
     if (v->loop) {
         a.lock(v->loop);
         v->watch.stop();
-        if (v->stream) a.stream_destroy(v->stream);
-        if (v->core) a.core_disconnect(v->core);
+        // In this order: see free_stream in cpp/pw_link_sound.cpp.
+        if (v->stream) a.stream_disconnect(v->stream);
         a.unlock(v->loop);
         a.loop_stop(v->loop);
+        if (v->stream) a.stream_destroy(v->stream);
+        if (v->core) a.core_disconnect(v->core);
         if (v->context) a.context_destroy(v->context);
         a.loop_destroy(v->loop);
     }

@@ -178,9 +178,10 @@ fn a_mix_that_goes_is_never_everything_you_hear() {
     s.is_right("the mix");
     drop(_mix);
     unplug("lantern_audio.mix.stream");
-    let gone = s.hear(9_000);
-    println!("LIVE Lantern Audio quit: {gone}");
-    assert!(gone < 50, "everything was sent");
+    // The last of the mix may still be on its way.
+    let (last, gone) = (s.hear(1_000), s.hear(8_000));
+    println!("LIVE Lantern Audio quit: {last}, then {gone}");
+    assert!(last < LIMIT && gone < 50, "everything was sent");
 }
 
 #[test]
@@ -209,7 +210,8 @@ fn everything_you_hear_is_never_a_microphone_when_speakers_go() {
     let music = plays(&["--target", "speakers"], RIGHT);
     s.is_right("the music");
     unplug("speakers");
-    let gone = s.hear(4_000);
+    // The last of the music may still be on its way.
+    let (last, gone) = (s.hear(1_000), s.hear(3_000));
     drop(music);
     // As sound settings do, by a person or from what they remember.
     output("speakers", 1_000);
@@ -218,7 +220,10 @@ fn everything_you_hear_is_never_a_microphone_when_speakers_go() {
     let (me, mic) = (number("lantern_link.send"), number("a.mic"));
     run("pw-metadata", &[&me, "target.node", &mic]);
     let moved = s.hear(3_000);
-    println!("LIVE speakers unplugged: {gone}, pointed at a microphone: {moved}");
-    assert!(gone < 50 && moved < LIMIT, "the microphone was sent");
+    println!("LIVE speakers unplugged: {last}, then {gone}, pointed at a microphone: {moved}");
+    assert!(
+        last < LIMIT && gone < 50 && moved < LIMIT,
+        "the microphone was sent"
+    );
     s.is_right("the music again");
 }

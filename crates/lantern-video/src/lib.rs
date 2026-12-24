@@ -8,10 +8,33 @@
 //! screen, window or camera, and how it's shown, is each app's own.
 
 pub mod av1;
+pub mod av1_head;
 pub mod card;
 pub mod live;
 pub mod pixels;
 pub mod plan;
+#[cfg(have_va)]
+pub mod va;
+/// This copy was built without VA-API's development files.
+#[cfg(all(target_os = "linux", not(have_va)))]
+pub mod va {
+    pub struct LinuxCard;
+    impl crate::card::Card for LinuxCard {
+        fn there(&self) -> bool {
+            false
+        }
+        fn packer(
+            &self,
+            _: usize,
+            _: usize,
+            _: u32,
+            _: u32,
+            _: bool,
+        ) -> Result<Box<dyn crate::Packer>, String> {
+            Err("this copy was built without it".into())
+        }
+    }
+}
 pub mod vp9;
 
 use pixels::Picture;

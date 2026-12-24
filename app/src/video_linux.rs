@@ -12,9 +12,14 @@
 use crate::video::{CameraOut, Thing, Things, VideoSystem, onto};
 use crate::{camera, x11};
 use lantern_link::video::What;
+use lantern_video::Packer;
+use lantern_video::card::Card;
 use lantern_video::live::{Eye, Look, OpenEye, Shot, Taken, Trouble};
 use lantern_video::pixels::Format;
+use lantern_video::va::LinuxCard;
 use std::ffi::{CString, c_char, c_void};
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
@@ -114,6 +119,65 @@ impl Eye for Shared {
         out.format = Some(if red != 0 { Format::Rgbx } else { Format::Bgrx });
         (out.w, out.h, out.stride, out.at_us) = (w as usize, h as usize, stride as usize, 0);
         Look::New
+    }
+}
+
+/// This PC's graphics card, when it packs AV1. Finding out loads the card's
+/// driver, and a driver that goes wrong would take the app down at every
+/// start. So another copy of the program looks, and only says yes or no.
+#[derive(Default)]
+struct PcCard {
+    there: OnceLock<bool>,
+}
+
+/// What that copy is started with.
+pub const LOOK_FOR_CARD: &str = "--look-for-graphics-card";
+
+/// What that copy does. 0 is yes.
+pub fn look_for_card() -> i32 {
+    !LinuxCard.there() as i32
+}
+
+/// Whether `look` ends with a yes, and soon.
+fn says_yes(look: &mut Command) -> bool {
+    let look = look
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    let Ok(mut look) = look else { return false };
+    for _ in 0..200 {
+        match look.try_wait() {
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Ok(Some(how)) => return how.success(),
+            Err(_) => break,
+        }
+    }
+    let _ = look.kill();
+    let _ = look.wait();
+    false
+}
+
+impl Card for PcCard {
+    fn there(&self) -> bool {
+        *self.there.get_or_init(|| {
+            std::env::current_exe().is_ok_and(|me| says_yes(Command::new(me).arg(LOOK_FOR_CARD)))
+        })
+    }
+
+    fn packer(
+        &self,
+        w: usize,
+        h: usize,
+        fps: u32,
+        bps: u32,
+        text: bool,
+    ) -> Result<Box<dyn Packer>, String> {
+        // Not started where that copy found none (or didn't come back).
+        if !self.there() {
+            return Err("no graphics card here packs AV1".into());
+        }
+        LinuxCard.packer(w, h, fps, bps, text)
     }
 }
 
@@ -221,7 +285,7 @@ pub fn system() -> VideoSystem {
             _ => x11::open(id),
         }),
         open_out: camera_out(),
-        card: None,
+        card: Some(Box::new(PcCard::default())),
     }
 }
 
@@ -270,6 +334,22 @@ pub fn thing(id: String, label: &str, fallback: &str) -> Thing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A card's driver that crashes, hangs or says no takes nothing down.
+    #[test]
+    fn a_look_for_a_card_ends_whatever_happens() {
+        let sh = |what: &str| says_yes(Command::new("sh").args(["-c", what]));
+        assert!(sh("exit 0"));
+        assert!(!sh("exit 1") && !sh("kill -SEGV $$"));
+        assert!(!says_yes(&mut Command::new("/no/such/program")));
+        let from = std::time::Instant::now();
+        assert!(!sh("exec sleep 60"));
+        assert!(from.elapsed() < Duration::from_secs(15));
+        // (This program isn't the app, so it has no answer.)
+        assert!(!PcCard::default().there());
+        let no = PcCard::default().packer(320, 192, 60, 1_000_000, false);
+        assert_eq!(no.err().unwrap(), "no graphics card here packs AV1");
+    }
     use std::time::Instant;
 
     unsafe extern "C" {

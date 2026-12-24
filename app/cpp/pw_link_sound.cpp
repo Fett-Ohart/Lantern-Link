@@ -352,10 +352,14 @@ void free_stream(Stream *s) {
             a.lock(s->loop);
         }
         s->watch.stop();
-        if (s->stream) a.stream_destroy(s->stream);
-        s->stream = nullptr;
+        // The loop may still have a call for this stream waiting. PipeWire
+        // (before 1.5.85) runs it even when the stream is gone by then, so
+        // nothing new comes first, then the loop ends with what it has, and
+        // only then the stream goes.
+        if (s->stream) a.stream_disconnect(s->stream);
         a.unlock(s->loop);
         a.loop_stop(s->loop);
+        if (s->stream) a.stream_destroy(s->stream);
         a.loop_destroy(s->loop);
     }
     delete s;

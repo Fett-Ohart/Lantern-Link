@@ -5,6 +5,7 @@
 //! to Rust. All stay in Cargo's output folder and are only built again when
 //! their files change.
 mod dav1d;
+mod va;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -55,6 +56,10 @@ fn main() {
         arch != "x86_64" || have("nasm"),
         "Building Lantern Link's video needs nasm. Install the nasm package, then build again."
     );
+    if os == "linux" {
+        va::build(&here, &PathBuf::from(env("OUT_DIR")).join("va"), cross);
+    }
+    println!("cargo::rustc-check-cfg=cfg(have_va)");
     dav1d::build(&here, &PathBuf::from(env("OUT_DIR")).join("dav1d"), cross);
     let out = PathBuf::from(env("OUT_DIR")).join("vpx");
     // From nothing each time: its make doesn't notice changed files when

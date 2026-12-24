@@ -37,6 +37,9 @@ pub fn run() -> i32 {
         println!("Lantern Link {}", env!("CARGO_PKG_VERSION"));
         return 0;
     }
+    if std::env::args().nth(1).as_deref() == Some(video_linux::LOOK_FOR_CARD) {
+        return video_linux::look_for_card();
+    }
     // Only one copy at a time. Started at login while a copy is already
     // running: nothing to do. Opened again from the app menu: the running
     // copy shows its window instead.
