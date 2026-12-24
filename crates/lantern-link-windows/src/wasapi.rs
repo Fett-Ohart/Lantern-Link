@@ -1059,11 +1059,9 @@ fn app_of(
 }
 
 /// Programs that run many different apps.
-const RUNNERS: [&str; 12] = [
+const RUNNERS: [&str; 11] = [
     "java.exe",
     "javaw.exe",
-    "python.exe",
-    "pythonw.exe",
     "electron.exe",
     "node.exe",
     "dotnet.exe",
@@ -1071,6 +1069,7 @@ const RUNNERS: [&str; 12] = [
     "wscript.exe",
     "cscript.exe",
     "powershell.exe",
+    "pwsh.exe",
     "rundll32.exe",
 ];
 
@@ -1078,10 +1077,9 @@ const RUNNERS: [&str; 12] = [
 /// run many different ones when it started.
 fn key_of(pid: u32) -> Option<String> {
     let path = program_path(pid)?;
-    if RUNNERS
-        .iter()
-        .any(|r| r.eq_ignore_ascii_case(file_name(&path)))
-    {
+    let name = file_name(&path).to_lowercase();
+    // (Python's have a version in the name, too.)
+    if RUNNERS.contains(&&name[..]) || name.starts_with("python") {
         return Some(format!("{path}|{}", started(pid)?));
     }
     Some(path)
