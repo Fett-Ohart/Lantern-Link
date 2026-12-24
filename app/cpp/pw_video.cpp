@@ -73,9 +73,9 @@ struct Video {
     pw_core *core = nullptr;
     pw_stream *stream = nullptr;
     spa_hook hook{};
-    // Capture: a connection of its own to see the links with, since the
-    // desktop's one shows only what was shared.
-    pw_core *view = nullptr;
+    // Capture: where its pictures come from. (The desktop's own connection
+    // shows only what was shared.)
+    bool looks = false;
     lantern_pw::Watch watch;
     std::atomic<bool> right{false}; // fed by what was picked, by nothing else
     std::atomic<bool> dead{false};
@@ -115,7 +115,7 @@ void look(Video *v) {
 void on_state(void *data, pw_stream_state, pw_stream_state state, const char *) {
     auto *v = static_cast<Video *>(data);
     v->streaming.store(state == PW_STREAM_STATE_STREAMING);
-    if (v->view) look(v);
+    if (v->looks) look(v);
     if (state == PW_STREAM_STATE_ERROR || state == PW_STREAM_STATE_UNCONNECTED) {
         v->dead.store(true);
         v->fresh.notify_all();
@@ -273,7 +273,6 @@ void free_video(Video *v) {
         v->watch.stop();
         if (v->stream) a.stream_destroy(v->stream);
         if (v->core) a.core_disconnect(v->core);
-        if (v->view) a.core_disconnect(v->view);
         a.unlock(v->loop);
         a.loop_stop(v->loop);
         if (v->context) a.context_destroy(v->context);
@@ -337,12 +336,12 @@ void *ll_vcap_new(int fd, std::uint32_t node) {
         ok = a.stream_connect(v->stream, PW_DIRECTION_INPUT, node, flags, params, 1) >= 0;
     }
     if (ok) {
-        v->view = a.context_connect(v->context, nullptr, 0);
+        v->looks = true;
         v->watch.kind = lantern_pw::Watch::Number;
         v->watch.node = node;
         v->watch.changed = [v] { look(v); };
         // Without a view of the links no picture would ever pass.
-        ok = v->watch.start(v->view);
+        ok = v->watch.start(a.get_loop(v->loop));
     }
     a.unlock(v->loop);
     if (!ok) {

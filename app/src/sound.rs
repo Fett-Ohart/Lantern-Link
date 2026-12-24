@@ -157,9 +157,10 @@ impl Pw {
 
 /// The silent devices that stand in while one of Lantern Link's own would
 /// otherwise be the PC's default for want of any other: the name, and what
-/// sound settings show.
-const NO_SPEAKERS: (&str, &str) = ("lantern_link.none.out", "No speakers (Lantern Link)");
-const NO_MIC: (&str, &str) = ("lantern_link.none.in", "No microphone (Lantern Link)");
+/// sound settings show. (Only on a PC with just one other, or none: see
+/// `wants_stand_in` in cpp/pw_watch.h.)
+const NO_SPEAKERS: (&str, &str) = ("lantern_link.none.out", "Silent (used by Lantern Link)");
+const NO_MIC: (&str, &str) = ("lantern_link.none.in", "Silent (used by Lantern Link)");
 
 /// How long a stand-in stays after it was last needed.
 const STAND_IN_FOR: Duration = Duration::from_secs(2);
@@ -544,8 +545,10 @@ mod live {
     #[test]
     #[ignore]
     fn a_picked_mic_that_isnt_there_is_never_another_one() {
-        let _other = mic("test.other", WRONG);
-        number("test.other");
+        // (A plain one, that gives its sound to whatever is joined to it.)
+        let _other = plain_mic("test.other", WRONG);
+        assert!(record(None, 2_000) > LIMIT, "the other mic says nothing");
+        // (WirePlumber 0.4 never joins this one to it; 0.5 may.)
         let mut ear = Ear::new(InKind::Mic("test.picked".into()));
         let (n, most) = ear.hear(5_000);
         println!(
@@ -642,11 +645,19 @@ mod live {
     }
     const RAW: [&str; 6] = ["--rate", "48000", "--channels", "2", "--format", "s16"];
     fn play(into: Option<&str>, peak: i16) -> Player {
+        let args = into.map_or(vec![], |t| vec!["--target", t]);
+        player(&args, peak)
+    }
+    /// A microphone of another program's.
+    fn plain_mic(name: &str, peak: i16) -> Player {
+        let props = format!("{{ media.class=Audio/Source node.name={name} }}");
+        let p = player(&["-P", &props], peak);
+        number(name);
+        p
+    }
+    fn player(more: &[&str], peak: i16) -> Player {
         let mut c = Command::new("pw-cat");
-        c.args(["-p", "--latency", "10ms"]).args(RAW);
-        if let Some(t) = into {
-            c.args(["--target", t]);
-        }
+        c.args(["-p", "--latency", "10ms"]).args(RAW).args(more);
         let mut c = c.arg("-").stdin(Stdio::piped()).spawn().expect("pw-cat");
         let mut pipe = c.stdin.take().expect("its input");
         let feed = std::thread::spawn(move || {
@@ -662,6 +673,12 @@ mod live {
     /// The loudest an app hears in this time, from the device named or
     /// wherever the PC listens.
     fn record(from: Option<&str>, time: u64) -> i32 {
+        loudest(&recorded(from, time))
+    }
+    fn loudest(all: &[i16]) -> i32 {
+        all.iter().map(|x| i32::from(*x).abs()).max().unwrap_or(0)
+    }
+    fn recorded(from: Option<&str>, time: u64) -> Vec<i16> {
         let mut c = Command::new("pw-cat");
         c.arg("-r").args(RAW);
         if let Some(t) = from {
@@ -678,9 +695,8 @@ mod live {
         let _ = (c.kill(), c.wait());
         let all = read.join().unwrap_or_default();
         all.chunks_exact(2)
-            .map(|b| i32::from(i16::from_le_bytes([b[0], b[1]])).abs())
-            .max()
-            .unwrap_or(0)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .collect()
     }
 
     fn sink(name: &str) {
@@ -732,14 +748,34 @@ mod live {
         let music = play(None, WRONG);
         let (_, before) = ear.hear(1_500);
         run("pw-cli", &["destroy", &number("test.speakers")]);
-        let (_, after) = ear.hear(3_000);
+        let (_, after) = ear.hear(2_000);
         let how = run("pw-metadata", &["0"]) + &run("pw-link", &["-l"]);
         let chosen = play(Some(own), RIGHT);
         let (_, picked) = ear.hear(2_000);
-        // Speakers again: the silent one goes, and nothing else changes.
+        // Speakers again, and gone again while that app plays: nothing
+        // changes for it.
         sink("test.speakers");
-        let (_, back) = ear.hear(3_500);
+        ear.hear(500);
+        let (_, back) = ear.hear(1_500);
+        run("pw-cli", &["destroy", &number("test.speakers")]);
+        ear.hear(500);
+        let (_, stays) = ear.hear(2_000);
+        // The silent one goes only once there are two others.
+        sink("test.speakers");
+        let (_, again) = ear.hear(500);
+        sink("test.headset");
+        let (_, more) = ear.hear(3_500);
         let left = run("pw-cli", &["ls", "Node"]).contains(NO_SPEAKERS.0);
+        assert!(before.max(after) < 50, "heard what nobody pointed at it");
+        for (what, n) in [
+            ("picked", picked),
+            ("back", back),
+            ("stays", stays),
+            ("again", again),
+            ("more", more),
+        ] {
+            assert!((1_000..LIMIT).contains(&n), "{what}: {n}");
+        }
         drop(chosen);
         // Picked as the PC's output, it gets everything, as asked for.
         run(
@@ -754,11 +790,9 @@ mod live {
         let (_, all) = ear.hear(2_000);
         drop(music);
         println!(
-            "LIVE speakers there {before}, unplugged {after}, one app pointed at it {picked}, speakers back {back}, picked for all {all}, still silent one {left}, opened {}\n{how}",
+            "LIVE speakers there {before}, unplugged {after}, one app pointed at it {picked}, speakers back {back}, gone {stays}, back {again}, two {more}, picked for all {all}, still silent one {left}, opened {}\n{how}",
             ear.opened
         );
-        assert!(before < 50 && after < 50, "heard what nobody pointed at it");
-        assert!((1_000..LIMIT).contains(&picked) && (1_000..LIMIT).contains(&back));
         assert!(!left && all > LIMIT && ear.opened == 1);
     }
 
@@ -781,6 +815,90 @@ mod live {
             "LIVE an app with no choice made hears {stray}, one pointed at it {picked}\n{how}"
         );
         assert!(stray < 50 && (1_000..LIMIT).contains(&picked));
+        // Another microphone goes while an app records Lantern Link's.
+        let other = plain_mic("test.mic", 0);
+        std::thread::sleep(ms(300));
+        let long = std::thread::spawn(|| recorded(Some("lantern_link.from.test"), 4_000));
+        std::thread::sleep(ms(1_500));
+        drop(other);
+        let all = long.join().unwrap();
+        let end = loudest(&all[all.len() - all.len() / 4..]);
+        println!("LIVE another mic went, the app hears {end}");
+        assert!((1_000..LIMIT).contains(&end));
+    }
+
+    /// The PC's sound settings stay readable for every program, however
+    /// often sound opens and closes, and devices come and go.
+    #[test]
+    #[ignore]
+    fn sound_settings_never_freeze() {
+        sink("test.speakers");
+        let _mic = plain_mic("test.mic", 0);
+        let from = Instant::now();
+        let mut rounds = 0;
+        while from.elapsed() < ms(12_000) {
+            let _virtual = through(
+                "media.class=Audio/Sink node.name=test.virtual",
+                "node.name=test.virtual.out",
+                "test.virtual",
+            );
+            let _filter = through(
+                "node.name=test.filter.in",
+                "media.class=Audio/Source node.name=test.filter",
+                "test.filter",
+            );
+            main_device("sink", "test.virtual");
+            main_device("source", "test.filter");
+            let _from = mic("lantern_link.from.test", 0);
+            let ears: Vec<_> = (0..4)
+                .map(|i| {
+                    std::thread::spawn(move || {
+                        let kind = match i {
+                            0 => InKind::Apps("lantern_link.to.test".into(), "to".into()),
+                            1 => InKind::Mic("test.mic".into()),
+                            _ => InKind::All,
+                        };
+                        std::thread::sleep(ms(rounds * 13 % 50 + i * 7));
+                        Ear::new(kind).hear(700);
+                    })
+                })
+                .collect();
+            for e in ears {
+                e.join().unwrap();
+            }
+            let mut ask = Command::new("timeout");
+            ask.args(["4", "pw-metadata", "0"]).stdout(Stdio::null());
+            let ok = ask.status().is_ok_and(|s| s.success());
+            assert!(ok, "the settings are frozen after {rounds} rounds");
+            rounds += 1;
+        }
+        println!("LIVE {rounds} rounds");
+    }
+
+    /// An app that joins itself to whatever is the main output, as some sound
+    /// effects do, isn't a person's choice.
+    #[test]
+    #[ignore]
+    fn an_app_that_joins_itself_isnt_picked() {
+        sink("test.speakers");
+        let own = "lantern_link.to.test";
+        let mut ear = Ear::new(InKind::Apps(own.into(), "to test".into()));
+        let to = number(own);
+        let _app = plain_mic("test.app", WRONG);
+        ear.hear(500);
+        let mut c = Command::new("pw-cli")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("pw-cli");
+        let mut say = c.stdin.take().unwrap();
+        let _ = writeln!(say, "create-link {} 0 {to} 0", number("test.app"));
+        let (_, most) = ear.hear(2_000);
+        let joined = run("pw-link", &["-l"]).contains("test.app:");
+        drop(say);
+        let _ = (c.kill(), c.wait());
+        println!("LIVE an app that joins itself: {most}, joined {joined}");
+        assert!(joined && most < 50);
     }
 
     /// As the PC's sound settings do when the person picks a main device.

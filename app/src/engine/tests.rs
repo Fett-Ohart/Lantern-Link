@@ -2644,15 +2644,15 @@ fn what_was_picked_is_sent_or_nothing_is() {
     assert!(!(a.heard.opened_in.lock().unwrap().iter()).any(|k| matches!(k, InKind::Mic(_))));
     // The one picked stays picked, not whichever has its place later.
     let pick = |i: usize, l: &str| a.e.call("setMic", &[json!(id), json!(i), json!(l)]);
-    assert_eq!(pick(0, "A mic"), json!(true));
+    assert_eq!(pick(0, "a_mic"), json!(true));
     wait_for("the microphone", 10, || open() == mic("a_mic"));
     assert_eq!((peer()["mic"].as_i64(), note().as_str()), (Some(0), ""));
     there.lock().unwrap().mics.insert(0, one("0_mic", "0 mic"));
     wait_for("the new list", 10, || snap(&a)["mics"][0] == "0 mic");
     assert_eq!((peer()["mic"].as_i64(), open()), (Some(1), mic("a_mic")));
     // A click on a list that has changed since picks nothing.
-    assert_eq!(pick(1, "B mic"), json!(false));
-    assert_eq!(pick(2, "B mic"), json!(true));
+    assert_eq!(pick(1, "b_mic"), json!(false));
+    assert_eq!(pick(2, "b_mic"), json!(true));
     wait_for("the other microphone", 10, || open() == mic("b_mic"));
 
     // Unplugged: nothing is opened in its place.

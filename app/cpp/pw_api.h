@@ -34,7 +34,6 @@ struct Api {
     decltype(&pw_stream_dequeue_buffer) dequeue = nullptr;
     decltype(&pw_stream_queue_buffer) queue = nullptr;
     decltype(&pw_stream_get_node_id) stream_node = nullptr;
-    decltype(&pw_stream_get_core) stream_core = nullptr;
     decltype(&pw_context_new) context_new = nullptr;
     decltype(&pw_context_connect) context_connect = nullptr;
     decltype(&pw_context_destroy) context_destroy = nullptr;
@@ -73,7 +72,6 @@ inline Api &api() {
         LANTERN_SYM(dequeue, pw_stream_dequeue_buffer)
         LANTERN_SYM(queue, pw_stream_queue_buffer)
         LANTERN_SYM(stream_node, pw_stream_get_node_id)
-        LANTERN_SYM(stream_core, pw_stream_get_core)
         LANTERN_SYM(context_new, pw_context_new)
         LANTERN_SYM(context_connect, pw_context_connect)
         LANTERN_SYM(context_destroy, pw_context_destroy)

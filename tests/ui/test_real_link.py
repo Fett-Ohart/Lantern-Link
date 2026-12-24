@@ -20,7 +20,7 @@ PEER = {"id": "aa" * 16, "name": "Stream PC", "online": True, "paused": False, "
 def snapshot(**over):
     s = {"name": "Desk PC", "homeOn": True, "lockOn": True, "awayOn": False, "firstRun": False, "style": "ember",
          "startAtLogin": True, "closeToTray": True, "minimizeToTray": True, "ownTitleBar": True,
-         "lanternAudioRunning": False, "peers": [dict(PEER)], "found": [], "mics": ["USB microphone"], "outputs": [],
+         "lanternAudioRunning": False, "peers": [dict(PEER)], "found": [], "mics": ["USB microphone"], "micIds": ["usb.1"], "outputs": [],
          "pairState": "idle", "shownCode": "", "pairWith": "the other PC", "triesLeft": 3, "secondsLeft": 300,
          "pairError": "", "routerState": "checking", "publicAddress": "", "trouble": "", "soundWorks": True}
     s.update(over)
@@ -374,14 +374,14 @@ class PairingOnRealLink(unittest.TestCase):
 
     def test_an_unplugged_microphone_is_never_shown_as_another_one(self):
         gone = "The microphone you picked isn't there right now, so no sound is sent."
-        CORE.state.update(peers=[dict(PEER, source="mic", mic=-1, sendNote=gone)], mics=["USB microphone", "Headset microphone"])
+        CORE.state.update(peers=[dict(PEER, source="mic", mic=-1, sendNote=gone)], mics=["USB microphone", "Headset microphone"], micIds=["usb.1", "headset.2"])
         wait(300)
         pick = find_item(self.win.contentItem(), "mic:" + PEER["id"])
         self.assertEqual(pick.property("displayText"), "Pick a microphone")
         self.assertIn(gone, visible_texts(self.win.contentItem()))
         # A pick says which one the window showed there.
         pick.activated.emit(1)
-        self.assertIn(("setMic", [PEER["id"], 1, "Headset microphone"]), [(c[0], list(c[1])) for c in CORE.calls])
+        self.assertIn(("setMic", [PEER["id"], 1, "headset.2"]), [(c[0], list(c[1])) for c in CORE.calls])
         # The same for what comes in.
         silent = "An app uses this sound as its microphone without being pointed at it, so it's kept silent."
         CORE.state["peers"] = [dict(PEER, source="mic", mic=-1, playNote=silent)]

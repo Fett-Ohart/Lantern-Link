@@ -1175,11 +1175,11 @@ impl State {
                 (_, InKind::Mix(_)) => {
                     "Lantern Link can't get that mix from Lantern Audio, so no sound is sent. It keeps trying."
                 }
-                (Some(Some(_)), InKind::Apps(..)) => {
+                (Some(Some(Held::Wrong)), InKind::Apps(..)) => {
                     "Other apps play into Lantern Link's device without being pointed at it, so no sound is sent. Pick your speakers as this PC's main output in its sound settings."
                 }
                 (_, InKind::Apps(..)) => {
-                    "Lantern Link can't make its sound device right now, so no sound is sent. It keeps trying."
+                    "Lantern Link's sound device isn't ready, so no sound is sent. It keeps trying."
                 }
             },
         }
@@ -1637,6 +1637,7 @@ impl State {
             "peers": peers,
             "found": found,
             "mics": self.devices.mics.iter().map(|m| m.label.clone()).collect::<Vec<_>>(),
+            "micIds": self.devices.mics.iter().map(|m| m.name.clone()).collect::<Vec<_>>(),
             "outputs": Vec::<String>::new(),
             "pairState": self.pair.key(),
             "shownCode": if reaching { String::new() } else { self.pair.code.clone() },
@@ -2282,11 +2283,11 @@ impl Engine {
                 }
                 "setMic" => {
                     let Some(i) = arg_index(args, 1) else { return json!(false) };
-                    // The name the window showed there: the list may have
+                    // Which device the window showed there: the list may have
                     // changed since, and then nothing is picked.
-                    let label = arg_str(args, 2);
+                    let shown = arg_str(args, 2);
                     change(s, &|p, d| match d.mics.get(i) {
-                        Some(m) if label.is_empty() || label == m.label => {
+                        Some(m) if shown.is_empty() || shown == m.name => {
                             p.mic = m.name.clone();
                             true
                         }
