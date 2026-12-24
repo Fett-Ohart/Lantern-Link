@@ -336,6 +336,21 @@ impl Target {
         })
     }
 
+    /// Is it there, as it was in the list it was picked from? A screen
+    /// without an id of its own has to be in the same place, too, unless
+    /// there's no other.
+    fn listed(&self) -> bool {
+        if let Target::Screen(name, id) = self
+            && id.starts_with(PLACE)
+        {
+            let now = layout();
+            if now.len() > 1 && !now.iter().any(|(n, i)| n == name && i == id) {
+                return false;
+            }
+        }
+        self.place().is_some()
+    }
+
     /// Where it is on the desktop now, or `None` when it has gone. Windows
     /// can give a closed window's number to a new one, so the program it
     /// belongs to is checked every time.
@@ -512,13 +527,18 @@ struct Modern {
     failing: Option<Instant>,
     /// Opened, and not looked at yet whether it's what was picked.
     unchecked: bool,
+    /// Since when it's open.
+    opened: Instant,
+    /// A picture that isn't known yet to be of what was picked. The one the
+    /// video keeps showing is only replaced once it is.
+    spare: Taken,
 }
 
 /// How long opening something again may keep failing before it's given up:
 /// Windows needs a moment while screens change, or for a camera.
 const PATIENCE: Duration = Duration::from_secs(6);
 /// How long the screens may look changed around.
-const AWAY: Duration = Duration::from_secs(3);
+const AWAY: Duration = Duration::from_secs(10);
 
 // SAFETY: made, used and freed on the video's own thread; the box is only
 // handed from its opener to its loop there.
@@ -550,6 +570,20 @@ impl Modern {
         }
     }
 
+    /// Is what it reads still what was picked?
+    fn right(&mut self) -> bool {
+        self.watch.place().is_some() && monitor_of(&self.watch.t) == self.monitor
+    }
+
+    /// It isn't: read the right one next time, if that's there.
+    fn lost(&mut self) -> Look {
+        self.close();
+        match self.watch.place() {
+            Some(_) => Look::Same,
+            None => self.watch.away(),
+        }
+    }
+
     fn open(t: &Target) -> Option<Modern> {
         let monitor = monitor_of(t);
         let window = match t {
@@ -564,6 +598,8 @@ impl Modern {
             monitor,
             failing: None,
             unchecked: true,
+            opened: Instant::now(),
+            spare: Taken::default(),
             watch: Watch::new(t.clone()),
         })
     }
@@ -598,6 +634,7 @@ impl Eye for Modern {
 
     fn rest(&mut self, wait: Duration) -> bool {
         self.close();
+        (self.failing, self.spare) = (None, Taken::default());
         std::thread::sleep(wait);
         self.watch.stays()
     }
@@ -615,7 +652,7 @@ impl Eye for Modern {
                     self.h = std::mem::replace(&mut new.h, null_mut());
                     self.monitor = new.monitor;
                     // Checked before its first picture counts.
-                    self.unchecked = true;
+                    (self.unchecked, self.opened) = (true, Instant::now());
                 }
                 None => {
                     // A minimized window may have no picture until it's back.
@@ -637,21 +674,21 @@ impl Eye for Modern {
             // Before each picture that's taken: is it still what was picked?
             if self.watch.due() || std::mem::take(&mut self.unchecked) {
                 self.watch.at = Instant::now();
-                if self.watch.place().is_none() {
-                    self.close();
-                    return self.watch.away();
-                }
-                if monitor_of(&self.watch.t) != self.monitor {
-                    // Screens were changed around: read the new one.
-                    self.close();
-                    return Look::Same;
+                if !self.right() {
+                    return self.lost();
                 }
             }
             // SAFETY: a live handle, and room for what's asked.
-            match take(out, &|p, n, w, h| unsafe {
+            match take(&mut self.spare, &|p, n, w, h| unsafe {
                 ll_wgc_take(self.h, p, n, w, h)
             }) {
                 1 => {
+                    // Another screen may have got its name just now: then
+                    // this picture is dropped.
+                    if matches!(self.watch.t, Target::Screen(..)) && !self.right() {
+                        return self.lost();
+                    }
+                    std::mem::swap(out, &mut self.spare);
                     self.failing = None;
                     return Look::New;
                 }
@@ -659,6 +696,10 @@ impl Eye for Modern {
                 // opened again, unless that keeps failing.
                 -1 => {
                     self.close();
+                    if self.opened.elapsed() > PATIENCE {
+                        // It worked for a good while.
+                        self.failing = None;
+                    }
                     let since = *self.failing.get_or_insert_with(Instant::now);
                     if since.elapsed() > PATIENCE {
                         return Look::Gone;
@@ -973,7 +1014,9 @@ fn open(what: What, id: &str) -> OpenEye {
         }
         let gone = || Trouble::Why("That isn't there any more. Pick it again.".into());
         let t = Target::from_id(&id).ok_or_else(gone)?;
-        t.place().ok_or_else(gone)?;
+        if !t.listed() {
+            return Err(gone());
+        }
         if let Some(m) = Modern::open(&t) {
             return Ok(Box::new(m) as Box<dyn Eye>);
         }
@@ -1147,6 +1190,11 @@ mod tests {
             (dot(&s, 70, 70), dot(&s, 200, 100)),
             ([0, 0, 255], [0, 255, 0])
         );
+        // The same window's number, but another program's.
+        let theirs = format!("w:{:x}:{:x}", red as usize, std::process::id() + 4);
+        assert!(Target::from_id(&id(red)).unwrap().place().is_some());
+        assert!(Target::from_id(&theirs).unwrap().place().is_none());
+        assert!(open(What::Window, &theirs)(&no).is_err());
         // Through the front door, whichever way this Windows can.
         let mut eye = open(What::Window, &id(red))(&no).ok().unwrap();
         let until = Instant::now() + Duration::from_secs(5);
@@ -1169,13 +1217,7 @@ mod tests {
         assert!(open(What::Window, &id(red))(&no).is_err());
         assert!(open(What::Window, "w:zz")(&no).is_err());
         assert!(open(What::Screen, r"m:\\.\NOSUCH")(&no).is_err());
-    }
-
-    #[test]
-    fn a_window_number_used_again_by_another_program_isnt_shown() {
-        let _one = turn_taken();
-        let t = Target::from_id("w:10010:1").unwrap();
-        assert!(t.place().is_none());
+        assert!(open(What::Screen, r"m:\\.\NOSUCH|an id")(&no).is_err());
     }
 
     #[test]
