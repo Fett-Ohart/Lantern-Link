@@ -1132,6 +1132,22 @@ class Window_(unittest.TestCase):
         QTest.mouseMove(w.win, QPoint(5, 5)); wait(80)
         self.assertFalse(info.property("bubbleOpen"))
 
+    def test_info_bubble_near_the_bottom_opens_above_and_stays(self):
+        from PySide6.QtCore import QPoint
+        from PySide6.QtTest import QTest
+        w = self.w
+        info = w.find("info:lock")
+        wait(500)
+        turns = []
+        info.bubbleOpenChanged.connect(lambda: turns.append(info.property("bubbleOpen")))
+        for height, above in ((760, True), (1100, False)):
+            w.win.setProperty("height", height); wait(300)
+            turns.clear()
+            QTest.mouseMove(w.win, info.mapToScene(QPointF(12, 12)).toPoint()); wait(600)
+            self.assertEqual(turns, [True], height)
+            self.assertEqual(info.property("above"), above, height)
+            QTest.mouseMove(w.win, QPoint(5, 5)); wait(300)
+
     def test_closing_the_report_moves_focus_off_copy(self):
         w = self.w
         w.page(3)
