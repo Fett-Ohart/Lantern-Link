@@ -48,6 +48,11 @@
     <binary>lantern-link</binary>
   </provides>
   <releases>
+    <release version="0.2.0-test5" date="2026-12-24" type="development">
+      <description>
+        <p>Test copy: show a screen, a window or a camera to your other PC.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-16" type="development">
       <description>
         <p>
