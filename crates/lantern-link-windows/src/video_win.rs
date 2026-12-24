@@ -864,6 +864,10 @@ impl Eye for Older {
                 }
             }
         };
+        if minimized(&self.watch.t) {
+            // Just now, so this may be blank: the last one stays.
+            return Look::Same;
+        }
         // Still the same screen in the same place? Else what was just read
         // may be another one's, and is dropped.
         match self.watch.place() {
