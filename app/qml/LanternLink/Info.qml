@@ -57,7 +57,8 @@ Item {
         var y = info.mapToItem(scroller, 0, 0).y
         if (y < 0 || y + info.height > scroller.height) { pinned = false; dismissed = true }
     }
-    Connections { target: info.scroller; enabled: info.shown; function onContentYChanged() { info.closeIfOutOfSight() } }
+    Connections { target: info.scroller; enabled: info.shown; function onContentYChanged() { info.closeIfOutOfSight(); info.place() } }
+    Connections { target: info.Window.window; enabled: info.shown; function onHeightChanged() { info.place() } }
     // A pinned bubble closes when its page is left.
     onVisibleChanged: if (!visible) { pinned = false; bubble.close() }
     Keys.onPressed: (e) => {

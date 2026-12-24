@@ -118,7 +118,6 @@ unsafe extern "C" {
 /// Unpacks AV1.
 pub struct Av1Unpacker {
     h: *mut c_void,
-    started: bool,
 }
 
 // SAFETY: a dav1d context may be used from any one thread at a time, and
@@ -130,7 +129,7 @@ impl Av1Unpacker {
         let most = MAX_W.next_multiple_of(STEP_W) * MAX_H.next_multiple_of(STEP_H);
         // SAFETY: plain numbers.
         let h = unsafe { ld_new(threads.clamp(1, 16) as c_int, most as c_uint) };
-        (!h.is_null()).then_some(Av1Unpacker { h, started: false })
+        (!h.is_null()).then_some(Av1Unpacker { h })
     }
 }
 
@@ -147,7 +146,6 @@ impl Unpacker for Av1Unpacker {
         if r.is_err() {
             // SAFETY: a live context.
             unsafe { ld_forget(self.h) };
-            self.started = false;
         }
         r
     }
@@ -191,11 +189,8 @@ impl Av1Unpacker {
                 _ => return Err(Damaged),
             }
         }
-        if !shown && !self.started {
-            return Err(Damaged);
-        }
-        self.started |= shown;
-        Ok(shown)
+        // One that isn't shown is no use to us, and would only fill memory.
+        if shown { Ok(true) } else { Err(Damaged) }
     }
 }
 
