@@ -1148,6 +1148,12 @@ impl State {
         (self.devices.apps.iter()).any(|a| crate::sound::same_app(&a.name, app))
     }
 
+    /// Whether some app with the same file name has.
+    fn app_like(&self, app: &str) -> bool {
+        let name = |p: &str| p.rsplit(['\\', '/']).next().unwrap_or(p).to_lowercase();
+        (self.devices.apps.iter()).any(|a| name(&a.name) == name(app))
+    }
+
     /// Why this PC sends no sound to one it's set to send to, when that's
     /// because of what is there on this PC. "" when all is well.
     fn send_note(&self, pc: &SavedPc) -> &'static str {
@@ -1171,6 +1177,10 @@ impl State {
                 }
                 _ => "",
             },
+            // Its name plays, but it isn't the program that was picked.
+            Some(InKind::App(app)) if self.app_like(&app) && !self.app_there(&app) => {
+                "An app with that name is playing from another folder, so it isn't sent. If it's the one you want, pick it again."
+            }
             Some(k) => match (self.silent(&format!("in:{k:?}")), k) {
                 (None, _) => "",
                 (Some(Some(Held::Nothing)), InKind::All) => {
@@ -1194,7 +1204,7 @@ impl State {
                 }
                 (_, InKind::App(_)) => "",
                 (Some(Some(Held::Wrong)), InKind::Apps(..)) => {
-                    "Other apps play into Lantern Link's device without being pointed at it, so no sound is sent. Pick your speakers as this PC's main output in its sound settings."
+                    "An app plays into Lantern Link's device without being pointed at it in this PC's sound settings, so no sound is sent. Pick your speakers as the main output there, and Lantern Link only for the apps you want to send."
                 }
                 (_, InKind::Apps(..)) => {
                     "Lantern Link's sound device isn't ready, so no sound is sent. It keeps trying."
@@ -2685,6 +2695,9 @@ impl Drop for Engine {
     }
 }
 
+#[cfg(all(test, not(windows)))]
+#[path = "engine/live.rs"]
+mod live;
 // Named by path so Windows, which shares this file, finds it too.
 #[cfg(test)]
 #[path = "engine/tests.rs"]

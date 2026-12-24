@@ -1047,12 +1047,12 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
                 c.line("Send", x, cy, LABEL_W, 36.0, 13.0, Weight::Regular, DIM, Align::Left);
                 let sources = [("all", "Everything you hear"), ("apps", "One app"), ("mic", "A microphone")];
                 let (h, ex) = c.choice(&sources, &source, lx, cy, w - LABEL_W - 8.0 - 32.0, &|k| Act::Source(pid.clone(), k.into()));
-                c.info(&format!("source:{id}"), "Everything you hear sends what plays on your speakers. One app sends the app you pick and what it starts, and nothing else. A microphone sends one input, like a mic or a capture card.", ex + 8.0, cy + h - 27.0);
+                c.info(&format!("source:{id}"), "Everything you hear sends all the sound this PC plays. One app sends the app you pick and what it starts, and nothing else. A microphone sends one input, like a mic or a capture card.", ex + 8.0, cy + h - 27.0);
                 cy += h + 10.0;
                 let note = match source.as_str() {
                     "apps" => "Sends the app you pick and what it starts, like a launcher and its games. Lantern Link remembers it and sends it whenever it plays. Needs Windows 10 (version 2004) or newer.",
                     "mic" => "Sends one input, such as a microphone or a capture card.",
-                    "all" => "Sends whatever plays on this PC's speakers or headphones.",
+                    "all" => "Sends all the sound this PC plays.",
                     _ => "",
                 };
                 if !note.is_empty() {

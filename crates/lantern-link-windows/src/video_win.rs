@@ -381,14 +381,26 @@ fn monitor_id(i: &MonitorInfo) -> String {
         id: [0; 128],
         key: [0; 128],
     };
-    // SAFETY: a name ended by a zero, and room for the answer.
-    // 1: the monitor's own path, which stays the same.
-    let ok = unsafe { EnumDisplayDevicesW(i.device.as_ptr(), 0, &mut d, 1) } != 0;
-    match text(&d.id) {
-        id if ok && !id.is_empty() => id,
-        // Without one, its place has to do.
-        _ => format!("{PLACE}{:?}", i.monitor),
+    let mut found = String::new();
+    for n in 0..16 {
+        // SAFETY: a name ended by a zero, and room for the answer.
+        // 1: the monitor's own path, which stays the same.
+        if unsafe { EnumDisplayDevicesW(i.device.as_ptr(), n, &mut d, 1) } == 0 {
+            break;
+        }
+        // 1: this one is in use, not one that was there before.
+        if d.state & 1 != 0 || found.is_empty() {
+            found = text(&d.id);
+        }
+        if d.state & 1 != 0 {
+            break;
+        }
     }
+    if found.is_empty() {
+        // Without one, its place has to do.
+        return format!("{PLACE}{:?}", i.monitor);
+    }
+    found
 }
 
 /// The screens there are: Windows' name for each, and which monitor it is.
@@ -419,6 +431,8 @@ struct Watch {
     /// The screens when it was picked, and whether they changed since.
     layout: Vec<(String, String)>,
     changed: bool,
+    /// Since when it isn't there.
+    missing: Option<Instant>,
 }
 
 impl Watch {
@@ -428,6 +442,7 @@ impl Watch {
             at: Instant::now(),
             layout: layout(),
             changed: false,
+            missing: None,
         }
     }
 
@@ -437,7 +452,24 @@ impl Watch {
             self.changed = true;
             return None;
         }
-        self.t.place()
+        self.changed = false;
+        let r = self.t.place();
+        if r.is_some() {
+            self.missing = None;
+        }
+        r
+    }
+
+    /// It has no place right now. Screens may look changed for a moment (a
+    /// game starts, one wakes up): nothing is shown then, and only after a
+    /// while it's over.
+    fn away(&mut self) -> Look {
+        let since = *self.missing.get_or_insert_with(Instant::now);
+        if matches!(self.t, Target::Screen(..)) && since.elapsed() < AWAY {
+            std::thread::sleep(Duration::from_millis(50));
+            return Look::Same;
+        }
+        Look::Gone
     }
 
     fn why(&self) -> Option<String> {
@@ -451,12 +483,9 @@ impl Watch {
         self.at.elapsed() >= Duration::from_millis(250)
     }
 
-    fn gone(&mut self) -> bool {
-        if !self.due() {
-            return false;
-        }
-        self.at = Instant::now();
-        self.place().is_none()
+    /// Still there, or perhaps soon again.
+    fn stays(&mut self) -> bool {
+        self.place().is_some() || matches!(self.away(), Look::Same)
     }
 }
 
@@ -474,6 +503,8 @@ struct Modern {
 /// How long opening something again may keep failing before it's given up:
 /// Windows needs a moment while screens change, or for a camera.
 const PATIENCE: Duration = Duration::from_secs(6);
+/// How long the screens may look changed around.
+const AWAY: Duration = Duration::from_secs(3);
 
 // SAFETY: made, used and freed on the video's own thread; the box is only
 // handed from its opener to its loop there.
@@ -553,7 +584,7 @@ impl Eye for Modern {
     fn rest(&mut self, wait: Duration) -> bool {
         self.close();
         std::thread::sleep(wait);
-        !self.watch.gone()
+        self.watch.stays()
     }
 
     fn look(&mut self, out: &mut Taken, wait: Duration) -> Look {
@@ -561,7 +592,7 @@ impl Eye for Modern {
         if self.h.is_null() {
             // Not a screen that got its name meanwhile.
             if self.watch.place().is_none() {
-                return Look::Gone;
+                return self.watch.away();
             }
             // Starts with a whole picture, also of something that's still.
             match Modern::open(&self.watch.t) {
@@ -578,7 +609,7 @@ impl Eye for Modern {
                         self.failing = None;
                     }
                     let since = *self.failing.get_or_insert_with(Instant::now);
-                    if self.watch.place().is_none() || since.elapsed() > PATIENCE {
+                    if since.elapsed() > PATIENCE {
                         return Look::Gone;
                     }
                     std::thread::sleep(wait.max(Duration::from_millis(100)));
@@ -587,6 +618,19 @@ impl Eye for Modern {
             }
         }
         loop {
+            // Before each picture that's taken: is it still what was picked?
+            if self.watch.due() {
+                self.watch.at = Instant::now();
+                if self.watch.place().is_none() {
+                    self.close();
+                    return self.watch.away();
+                }
+                if monitor_of(&self.watch.t) != self.monitor {
+                    // Screens were changed around: read the new one.
+                    self.close();
+                    return Look::Same;
+                }
+            }
             // SAFETY: a live handle, and room for what's asked.
             match take(out, &|p, n, w, h| unsafe {
                 ll_wgc_take(self.h, p, n, w, h)
@@ -594,16 +638,6 @@ impl Eye for Modern {
                 1 => return Look::New,
                 -1 => return Look::Gone,
                 _ => {}
-            }
-            if self.watch.due() {
-                if self.watch.gone() {
-                    return Look::Gone;
-                }
-                if monitor_of(&self.watch.t) != self.monitor {
-                    // Screens were changed around: read the new one.
-                    self.close();
-                    return Look::Same;
-                }
             }
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -728,13 +762,13 @@ impl Eye for Older {
 
     fn rest(&mut self, wait: Duration) -> bool {
         std::thread::sleep(wait);
-        self.watch.place().is_some()
+        self.watch.stays()
     }
 
     fn look(&mut self, out: &mut Taken, wait: Duration) -> Look {
         std::thread::sleep(wait);
         let Some(r) = self.watch.place() else {
-            return Look::Gone;
+            return self.watch.away();
         };
         let (w, h) = (r.right - r.left, r.bottom - r.top);
         if let Target::Window { h, .. } = &self.watch.t {
@@ -773,7 +807,7 @@ impl Eye for Older {
         // Still the same screen in the same place? Else what was just read
         // may be another one's, and is dropped.
         match self.watch.place() {
-            None => return Look::Gone,
+            None => return self.watch.away(),
             Some(now) if matches!(self.watch.t, Target::Screen(..)) && now != r => {
                 return Look::Same;
             }
@@ -1170,5 +1204,19 @@ mod tests {
         let other = Target::from_id(&format!("m:{name}|another monitor")).unwrap();
         assert!(other.place().is_none());
         assert!(Target::from_id(&format!("m:{name}")).is_none());
+        // Changed around for a moment: nothing is shown, and it goes on. For
+        // longer: it's over, and said why.
+        let mut w = Watch::new(t);
+        let right = std::mem::replace(&mut w.layout, vec![s("9", "other")]);
+        assert!(w.place().is_none() && w.why().is_some());
+        assert!(matches!(w.away(), Look::Same));
+        w.layout = right;
+        assert!(w.place().is_some() && w.why().is_none() && w.missing.is_none());
+        w.layout = vec![s("9", "other")];
+        assert!(w.place().is_none());
+        w.missing = Some(Instant::now() - AWAY);
+        assert!(matches!(w.away(), Look::Gone) && w.why().is_some());
+        let mut w = Watch::new(Target::Window { h: 1, pid: 1 });
+        assert!(w.place().is_none() && matches!(w.away(), Look::Gone));
     }
 }

@@ -93,12 +93,12 @@ fn record(what: What, shared: Arc<Shared>) {
         wasapi::com_init();
         // (Looked for here: that can take a moment.)
         let app = match &what {
-            What::App(key) => wasapi::Running::find(key),
+            What::App(key) => wasapi::Running::find(key).map(|r| (r, key.clone())),
             What::Source(_) => None,
         };
         let source = match what {
             What::Source(s) => Some(s),
-            What::App(_) => app.as_ref().map(|a| Source::App(a.pid)),
+            What::App(_) => app.as_ref().map(|(a, _)| Source::App(a.pid)),
         };
         let cap = source.and_then(|s| {
             wasapi::Capture::start(&s)
@@ -114,6 +114,7 @@ fn record(what: What, shared: Arc<Shared>) {
         let start = Instant::now();
         let mut got: u64 = 0;
         let mut last_packet = Instant::now();
+        let mut looked = Instant::now();
         while !shared.stop.load(Ordering::Relaxed) {
             let r = cap.read(|bytes, frames, silent| {
                 if silent {
@@ -129,8 +130,13 @@ fn record(what: What, shared: Arc<Shared>) {
                 shared.dead.store(true, Ordering::Relaxed);
                 return;
             }
-            // The app closed: looked for again when it's back.
-            if app.as_ref().is_some_and(|a| !a.runs()) {
+            // The app closed, or another copy of it plays now: looked for
+            // again.
+            let look = looked.elapsed() > Duration::from_secs(4);
+            if look {
+                looked = Instant::now();
+            }
+            if (app.as_ref()).is_some_and(|(a, key)| !a.runs() || (look && a.replaced(key))) {
                 shared.dead.store(true, Ordering::Relaxed);
                 return;
             }
@@ -167,9 +173,24 @@ fn play(output: String, shared: Arc<Shared>) {
             }
         };
         let mut sp = Spreader::new(out.format);
-        let ahead = (u64::from(out.format.rate) * PLAY_AHEAD_MS / 1000) as u32;
-        let ahead = ahead.min(out.buffer_frames);
+        let ahead_of = |out: &wasapi::Render| {
+            let ahead = (u64::from(out.format.rate) * PLAY_AHEAD_MS / 1000) as u32;
+            ahead.min(out.buffer_frames)
+        };
+        let mut ahead = ahead_of(&out);
+        let mut looked = Instant::now();
         while !shared.stop.load(Ordering::Relaxed) {
+            // The default one follows Windows' choice, as other apps do.
+            if output.is_empty() && looked.elapsed() > Duration::from_secs(1) {
+                looked = Instant::now();
+                if out.moved()
+                    && let Ok(o) = wasapi::Render::open("")
+                {
+                    out = o;
+                    sp = Spreader::new(out.format);
+                    ahead = ahead_of(&out);
+                }
+            }
             let new: Vec<i16> = std::mem::take(&mut *lock(&shared.pending));
             sp.push(&new);
             sp.keep_newest(MAX_WAITING_FRAMES);

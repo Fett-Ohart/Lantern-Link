@@ -12,9 +12,9 @@ use std::time::Instant;
 
 /// What one pretend PC has played, and how many blocks it was asked for.
 #[derive(Default)]
-struct Heard {
+pub(super) struct Heard {
     played: AtomicUsize,
-    loudest: Mutex<i16>,
+    pub loudest: Mutex<i16>,
     opened_in: Mutex<Vec<InKind>>,
     opened_out: Mutex<Vec<(String, String)>>,
 }
@@ -92,7 +92,7 @@ fn pretend_sound(heard: Arc<Heard>) -> SoundSystem {
     }
 }
 
-fn folder(tag: &str) -> PathBuf {
+pub(super) fn folder(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("lantern-link-engine-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
@@ -161,13 +161,13 @@ fn engine_full(
 }
 
 /// A pretend PC, named, with the welcome page done.
-struct Pc {
-    e: Engine,
-    heard: Arc<Heard>,
-    dir: PathBuf,
+pub(super) struct Pc {
+    pub e: Engine,
+    pub heard: Arc<Heard>,
+    pub dir: PathBuf,
 }
 
-fn pc(tag: &str, name: &str) -> Pc {
+pub(super) fn pc(tag: &str, name: &str) -> Pc {
     let dir = folder(tag);
     let heard = Arc::new(Heard::default());
     let e = engine_in(&dir, heard.clone());
@@ -179,7 +179,7 @@ fn pc(tag: &str, name: &str) -> Pc {
     Pc { e, heard, dir }
 }
 
-fn wait_for(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
+pub(super) fn wait_for(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
     let until = Instant::now() + Duration::from_secs(secs);
     while Instant::now() < until {
         if ok() {
@@ -190,7 +190,7 @@ fn wait_for(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
     panic!("timed out waiting for {what}");
 }
 
-fn addr(p: &Pc) -> SocketAddr {
+pub(super) fn addr(p: &Pc) -> SocketAddr {
     let mut a = None;
     wait_for("Link to start", 5, || {
         a = p.e.my_addr();
@@ -209,7 +209,7 @@ fn two(tag: &str) -> (Pc, Pc) {
     (a, b)
 }
 
-fn snap(p: &Pc) -> Value {
+pub(super) fn snap(p: &Pc) -> Value {
     p.e.snapshot()
 }
 
@@ -235,7 +235,7 @@ fn state(p: &Pc) -> String {
 }
 
 /// Pair a with b: a presses Pair and shows the code, b types it.
-fn pair(a: &Pc, b: &Pc) -> String {
+pub(super) fn pair(a: &Pc, b: &Pc) -> String {
     let id = found_id(a, "Stream PC");
     assert_eq!(a.e.call("startPair", &[json!(id)]), json!(true));
     let s = snap(a);
@@ -2035,6 +2035,12 @@ fn on_windows_sound_plays_on_the_output_picked_and_one_app_can_be_sent() {
         .unwrap()
         .to_string();
     assert!(note.starts_with("Pick the app again"), "{note}");
+    // Known by its path, while another with its name plays.
+    let other = r"D:\Other\Spotify.exe";
+    assert_eq!(a.e.call("setApp", &[json!(id), json!(other)]), json!(true));
+    assert_eq!(snap(&a)["peers"][0]["appThere"], false);
+    let note = snap(&a)["peers"][0]["sendNote"].to_string();
+    assert!(note.contains("from another folder"), "{note}");
     a.e.call("setApp", &[json!(id), json!(APP)]);
     assert_eq!(
         a.e.call("setSource", &[json!(id), json!("lantern")]),
@@ -2740,6 +2746,44 @@ fn make_two_paired_folders() {
         for f in std::fs::read_dir(from).unwrap().flatten() {
             std::fs::copy(f.path(), to.join(f.file_name())).unwrap();
         }
+    }
+}
+
+/// Both people press Pair at the same moment: one PC shows its code and the
+/// other asks for it, never both or neither, and the code works.
+#[test]
+fn both_pressing_pair_at_once_shows_one_code() {
+    for round in 0..6 {
+        let (a, b) = two(&format!("bothpress{round}"));
+        let (on_a, on_b) = (found_id(&a, "Stream PC"), found_id(&b, "Desk PC"));
+        std::thread::scope(|s| {
+            s.spawn(|| a.e.call("startPair", &[json!(on_a)]));
+            std::thread::sleep(Duration::from_micros(round * 1_300));
+            b.e.call("startPair", &[json!(on_b)]);
+        });
+        let mut last = String::new();
+        let right = || {
+            let (x, y) = (state(&a), state(&b));
+            (x == "showing" && y == "code") || (x == "code" && y == "showing")
+        };
+        wait_for("one code", 5, right);
+        for _ in 0..25 {
+            std::thread::sleep(Duration::from_millis(20));
+            last = format!("{} {}", state(&a), state(&b));
+            assert!(right(), "round {round}: {last}");
+        }
+        let (shows, types) = if last.starts_with("showing") {
+            (&a, &b)
+        } else {
+            (&b, &a)
+        };
+        assert_eq!(snap(types)["shownCode"], "");
+        types
+            .e
+            .call("submitCode", &[snap(shows)["shownCode"].clone()]);
+        wait_for("both PCs to be paired", 10, || {
+            state(&a) == "done" && state(&b) == "done"
+        });
     }
 }
 

@@ -109,6 +109,8 @@ struct Watch {
     int again = 0;
     Clock::time_point again_at{};
     int resets = 0;
+    bool astray = false; // to be told to follow the default again
+    Clock::time_point astray_at{};
 
     pw_context *context = nullptr;
     pw_core *core = nullptr;
@@ -143,6 +145,8 @@ struct Watch {
             if (n.second.name == target) return true;
         return false;
     }
+    // There are no speakers: only the silent device that stands in for some.
+    bool no_speakers() const { return kind == Speakers && now.out.rfind("lantern_link.none.", 0) == 0; }
     bool sure() const { return !needs_settings() || settings_id == PW_ID_ANY || read; }
     // Does the silent device have to be there?
     bool wants_stand_in();
@@ -155,6 +159,10 @@ struct Watch {
             again--;
             again_at = Clock::now() + std::chrono::milliseconds(1500);
             read_again();
+        }
+        if (astray && Clock::now() >= astray_at) {
+            astray = false;
+            follow_default();
         }
     }
     void read_soon() {
@@ -354,7 +362,10 @@ inline void on_done(void *data, std::uint32_t id, int seq) {
 }
 
 inline void on_error(void *data, std::uint32_t id, int, int res, const char *) {
-    if (id == PW_ID_CORE && res == -EPIPE) static_cast<Watch *>(data)->gone = true;
+    auto *w = static_cast<Watch *>(data);
+    if (id != PW_ID_CORE || res != -EPIPE) return;
+    w->gone = true;
+    told(w);
 }
 
 inline const pw_core_events &core_events() {
@@ -460,7 +471,7 @@ inline Watch::Fit Watch::fits(const Link &l) {
     }
     case Speakers: {
         // An output's own copy of what it plays.
-        if (monitors.count(l.port) == 0 || now.out.empty()) return No;
+        if (monitors.count(l.port) == 0 || now.out.empty() || no_speakers()) return No;
         const Fit f = only(l.from, now.out, false, seen, found);
         return f == Yes && !found ? No : f;
     }
@@ -509,7 +520,8 @@ inline bool Watch::wants_stand_in() {
 
 // Everything you hear follows the default output, also when sound settings
 // (or what they remember) moved it. Not for ever, should another program
-// keep moving it.
+// keep moving it. And not at once: with the session manager still at work on
+// the first move, other apps could stop playing.
 inline void Watch::follow_default() {
     if (kind != Speakers || !settings || me == PW_ID_ANY || !read || resets >= 5) return;
     auto moved = [&](const std::map<std::uint32_t, std::string> &m) {

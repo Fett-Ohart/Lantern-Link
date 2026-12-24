@@ -881,6 +881,14 @@ impl Render {
         }
     }
 
+    /// For the default output: whether another one is the default now.
+    pub fn moved(&self) -> bool {
+        enumerator()
+            // SAFETY: the device list, as in `open`.
+            .and_then(|en| unsafe { get_device(&en, E_RENDER, "") })
+            .is_ok_and(|now| device_id(&now) != device_id(&self._dev))
+    }
+
     /// Frames still waiting to be played.
     pub fn queued(&self) -> Result<u32, String> {
         let mut n = 0;
@@ -1018,6 +1026,7 @@ fn app_of(
     all: &[(u32, u32, String)],
     pid: u32,
     started: &dyn Fn(u32) -> Option<u64>,
+    path: &dyn Fn(u32) -> Option<String>,
 ) -> Option<u32> {
     let find = |pid: u32| all.iter().find(|p| p.0 == pid);
     let helper = |exe: &str| HELPERS.iter().any(|h| h.eq_ignore_ascii_case(exe));
@@ -1031,7 +1040,17 @@ fn app_of(
                 }
         });
         match up {
-            Some(p) if helper(&at.2) || p.2.eq_ignore_ascii_case(&at.2) => at = p,
+            Some(p) if helper(&at.2) => at = p,
+            // Another program may have the same file name.
+            Some(p)
+                if p.2.eq_ignore_ascii_case(&at.2)
+                    && match (path(p.0), path(at.0)) {
+                        (Some(a), Some(b)) => same_app(&a, &b),
+                        _ => true,
+                    } =>
+            {
+                at = p
+            }
             _ => break,
         }
     }
@@ -1088,7 +1107,7 @@ fn find_app(key: &str) -> Option<u32> {
     let name = file_name(key);
     let copies: Vec<u32> = (all.iter())
         .filter(|p| p.2.eq_ignore_ascii_case(name))
-        .filter(|p| app_of(&all, p.0, &started) == Some(p.0))
+        .filter(|p| app_of(&all, p.0, &started, &program_path) == Some(p.0))
         .filter(|p| program_path(p.0).is_some_and(|k| same_app(&k, key)))
         .map(|p| p.0)
         .collect();
@@ -1099,7 +1118,7 @@ fn find_app(key: &str) -> Option<u32> {
     };
     let copies: Vec<_> = (copies.iter())
         .map(|c| {
-            let mine = |p: &&(u32, bool)| app_of(&all, p.0, &started) == Some(*c);
+            let mine = |p: &&(u32, bool)| app_of(&all, p.0, &started, &program_path) == Some(*c);
             let s = sounds.iter().filter(mine);
             let s = s.map(|p| if p.1 { Sound::Playing } else { Sound::Paused });
             (*c, s.max().unwrap_or(Sound::None))
@@ -1131,6 +1150,12 @@ impl Running {
         (!handle.is_null()).then_some(Running { pid, handle })
     }
 
+    /// Whether another copy of the app is the one to record by now: it plays
+    /// and this one doesn't.
+    pub fn replaced(&self, key: &str) -> bool {
+        find_app(key).is_some_and(|pid| pid != self.pid)
+    }
+
     pub fn runs(&self) -> bool {
         let mut code = 0;
         // SAFETY: our own handle. 259: still running.
@@ -1152,7 +1177,7 @@ pub fn sound_apps() -> Vec<String> {
     let all = processes();
     let mut out: Vec<String> = Vec::new();
     for (pid, _) in sound_programs() {
-        if let Some(key) = app_of(&all, pid, &started).and_then(program_path)
+        if let Some(key) = app_of(&all, pid, &started, &program_path).and_then(program_path)
             && app_known(&key)
             && !out.iter().any(|o| same_app(o, &key))
         {
@@ -1309,6 +1334,7 @@ mod tests {
             p(10, 1, "browser.exe"),
             p(11, 10, "Browser.exe"),
             p(12, 11, "browser.exe"),
+            p(32, 11, "browser.exe"),
             p(20, 1, "chat.exe"),
             p(21, 20, "msedgewebview2.exe"),
             p(22, 21, "msedgewebview2.exe"),
@@ -1318,11 +1344,23 @@ mod tests {
             p(40, 99, "msedgewebview2.exe"),
         ];
         let started = |pid: u32| Some(if pid == 31 { 500 } else { u64::from(pid) });
-        let app = |pid| app_of(&all, pid, &started);
+        // (32 is another program with the same name, started by the first.)
+        let path = |pid: u32| {
+            Some(
+                if pid == 32 {
+                    r"C:\two\b.exe"
+                } else {
+                    r"C:\one\b.exe"
+                }
+                .to_string(),
+            )
+        };
+        let app = |pid| app_of(&all, pid, &started, &path);
         assert_eq!((app(12), app(10)), (Some(10), Some(10)));
+        assert_eq!(app(32), Some(32));
         assert_eq!((app(22), app(20)), (Some(20), Some(20)));
         assert_eq!((app(30), app(40), app(77)), (None, None, None));
-        assert_eq!(app_of(&all, 12, &|_| None), Some(12));
+        assert_eq!(app_of(&all, 12, &|_| None, &path), Some(12));
         // One copy, or the only one that plays; else it isn't guessed.
         use Sound::{None as No, Paused, Playing};
         assert_eq!(which(&[(5, No)]), Some(5));
