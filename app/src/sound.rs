@@ -875,6 +875,73 @@ mod live {
         println!("LIVE {rounds} rounds");
     }
 
+    /// A capture that can't see any more what it's joined to ends, and the
+    /// next one is right again.
+    #[test]
+    #[ignore]
+    fn a_capture_that_cant_check_ends_at_once() {
+        let _picked = plain_mic("test.picked", RIGHT);
+        let _other = plain_mic("test.other", WRONG);
+        let mut ear = Ear::new(InKind::Mic("test.picked".into()));
+        assert!(ear.until_loud(5_000).is_some());
+        // Its other connection is cut off.
+        let node = run("pw-cli", &["info", &number("lantern_link.send")]);
+        let owner = node.lines().find_map(|l| l.split("client.id = \"").nth(1));
+        let owner = owner
+            .expect("its program")
+            .trim_end_matches('"')
+            .to_string();
+        let me = format!("pipewire.sec.pid = \"{}\"", std::process::id());
+        let mut id = String::new();
+        let mut cut = 0;
+        for l in run("pw-cli", &["ls", "Client"]).lines().map(str::trim) {
+            if let Some(r) = l.strip_prefix("id ") {
+                id = r.split(',').next().unwrap_or("").into();
+            } else if l == me && id != owner {
+                run("pw-cli", &["destroy", &id]);
+                cut += 1;
+            }
+        }
+        join_any("test.other", "lantern_link.send");
+        let (_, most) = ear.hear(1_500);
+        let (_, back) = ear.hear(1_500);
+        println!(
+            "LIVE cut {cut}, then {most}, opened {}, again {back}",
+            ear.opened
+        );
+        assert!(cut > 0 && most < LIMIT && ear.opened > 1);
+        assert!((1_000..LIMIT).contains(&back));
+    }
+    /// The same as `join`, where it may have gone already.
+    fn join_any(from: &str, to: &str) {
+        for ch in ["FL", "FR"] {
+            let (o, i) = (format!("{from}:capture_{ch}"), format!("{to}:input_{ch}"));
+            run("pw-link", &[&o, &i]);
+        }
+    }
+
+    /// Without speakers nobody hears anything here, so there's nothing to
+    /// send as "Everything you hear", also while a silent device stands in.
+    #[test]
+    #[ignore]
+    fn everything_you_hear_is_nothing_without_speakers() {
+        let mut apps = Ear::new(InKind::Apps("lantern_link.to.test".into(), "to".into()));
+        number("lantern_link.to.test");
+        apps.hear(500);
+        number(NO_SPEAKERS.0);
+        let _music = play(None, WRONG);
+        apps.hear(500);
+        let mut all = Ear::new(InKind::All);
+        let (mut most, from) = (0, Instant::now());
+        while from.elapsed() < ms(4_000) {
+            apps.hear(10);
+            most = most.max(all.hear(10).1);
+        }
+        let held = all.s.as_ref().and_then(|s| s.held());
+        println!("LIVE no speakers: {most}, {held:?}, opened {}", all.opened);
+        assert!(most < 50 && held == Some(Held::Nothing));
+    }
+
     /// An app that joins itself to whatever is the main output, as some sound
     /// effects do, isn't a person's choice.
     #[test]

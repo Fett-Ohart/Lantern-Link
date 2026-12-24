@@ -195,6 +195,13 @@ struct Stream {
 // Look again at what a stream is joined to.
 void look(Stream *s) {
     Watch &w = s->watch;
+    // Without a view of its links nothing may pass: the engine opens it anew.
+    if (w.gone) {
+        s->open.store(false);
+        s->store.clear();
+        s->dead.store(true);
+        return;
+    }
     w.me = s->stream ? api().stream_node(s->stream) : PW_ID_ANY;
     const bool known = w.me != PW_ID_ANY && w.synced;
     bool any = false;
@@ -213,8 +220,11 @@ void look(Stream *s) {
         s->unsure = false;
     }
     s->open.store(clean);
-    s->wrong = known && fit == Watch::No;
-    if (s->wrong) w.follow_default();
+    s->wrong = known && fit == Watch::No && !w.no_speakers();
+    if (s->wrong && !w.astray) {
+        w.astray = true;
+        w.astray_at = Clock::now() + kSettle * 3;
+    }
     // A capture has to be fed; a device of Link's own is fine unfed.
     const bool fed = clean && (w.device() || any);
     if (!fed && !s->off.load()) s->off_since = Clock::now();

@@ -1176,7 +1176,7 @@ impl State {
                     "Lantern Link can't get that mix from Lantern Audio, so no sound is sent. It keeps trying."
                 }
                 (Some(Some(Held::Wrong)), InKind::Apps(..)) => {
-                    "Other apps play into Lantern Link's device without being pointed at it, so no sound is sent. Pick your speakers as this PC's main output in its sound settings."
+                    "An app plays into Lantern Link's device without being pointed at it in this PC's sound settings, so no sound is sent. Pick your speakers as the main output there, and Lantern Link only for the apps you want to send."
                 }
                 (_, InKind::Apps(..)) => {
                     "Lantern Link's sound device isn't ready, so no sound is sent. It keeps trying."
@@ -2525,5 +2525,8 @@ impl Drop for Engine {
     }
 }
 
+#[cfg(all(test, not(windows)))]
+#[path = "engine/live.rs"]
+mod live;
 #[cfg(test)]
 mod tests;
