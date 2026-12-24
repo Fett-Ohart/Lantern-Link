@@ -75,10 +75,7 @@ impl Helper {
         let look = h.clone();
         let _ = std::thread::Builder::new()
             .name("lantern-video-card".into())
-            .spawn(move || {
-                look.there
-                    .store(crate::av1::readable() && look.card.there(), Relaxed)
-            });
+            .spawn(move || look.there.store(look.card.there(), Relaxed));
         h
     }
 
@@ -94,10 +91,6 @@ impl Helper {
     /// A packer that is known to work at this size, or `None` to use VP9.
     /// The first time for each size takes a moment: see the top.
     pub fn packer(&self, size: Size, fps: u32, bps: u32, text: bool) -> Option<Box<dyn Packer>> {
-        // What can't be checked here isn't started either.
-        if !crate::av1::readable() {
-            return None;
-        }
         let mut k = self.known();
         if k.off.is_some() {
             return None;
@@ -274,7 +267,6 @@ pub(crate) fn unlike(a: &Picture, b: &Picture) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::av1::readable;
     use crate::av1::tests::clip;
     use crate::live::{Eye, SendState, Sending, Showing};
     use crate::plan::Wish;
@@ -349,9 +341,6 @@ mod tests {
 
     #[test]
     fn only_a_card_that_gets_it_right_is_used() {
-        if !readable() {
-            return println!("no dav1d here");
-        }
         let (good, n) = helper(Fake::default());
         assert_eq!(good.report(), "not tried yet");
         assert!(good.packer(SIZE, 60, 1_000_000, false).is_some());
@@ -446,9 +435,6 @@ mod tests {
 
     #[test]
     fn video_goes_out_as_av1_only_to_a_pc_that_reads_it() {
-        if !readable() {
-            return println!("no dav1d here");
-        }
         let (h, n) = helper(Fake::default());
         let (out, shown) = (sending(h), Showing::start());
         out.set_wanted(true);
@@ -471,9 +457,6 @@ mod tests {
 
     #[test]
     fn a_card_that_gives_up_hands_over_to_vp9() {
-        if !readable() {
-            return println!("no dav1d here");
-        }
         let (h, _) = helper(Fake {
             lasts: Some(20),
             ..Fake::default()

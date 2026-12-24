@@ -35,6 +35,8 @@ above. It also uses:
   get its source must go with it.
 - **PipeWire**, under the MIT license, also not copied in: the app uses the
   PipeWire already on the PC to move sound and pictures.
+- **dav1d** 1.5.5 (VideoLAN, BSD-2-Clause), for AV1 video, copied into
+  `crates/dav1d/` (see [crates/THIRD_PARTY_NOTICES.md](crates/THIRD_PARTY_NOTICES.md)).
 - **libvpx** 1.17.0 (The WebM Project, BSD-3-Clause), for video, copied into
   `crates/libvpx/` (see [crates/THIRD_PARTY_NOTICES.md](crates/THIRD_PARTY_NOTICES.md)).
 - **CXX-Qt** 0.10.0 (Klarälvdalens Datakonsult AB, a KDAB Group company,

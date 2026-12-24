@@ -18,12 +18,16 @@ We don't write our own cryptography.
 
 The core itself (`crates/lantern-link`) uses only Rust's standard library.
 
-## Lantern Link's video (libvpx)
+## Lantern Link's video (libvpx, dav1d)
 
 Lantern Link packs and unpacks video with a copy of libvpx 1.17.0
 (`crates/libvpx`, VP9 only), Copyright (c) 2010 The WebM Project authors,
 BSD-3-Clause, with Google's patent grant. Texts: crates/libvpx/LICENSE and
 crates/libvpx/PATENTS. What was left out is in crates/libvpx/UPSTREAM.md.
+
+It unpacks AV1 video with a copy of dav1d 1.5.5 (`crates/dav1d`), Copyright
+(c) 2018-2025, VideoLAN and dav1d authors, BSD-2-Clause. Text:
+crates/dav1d/COPYING. What was left out is in crates/dav1d/UPSTREAM.md.
 The notice and license must ship with every build that has video in it.
 
 ## The Lantern Link test app

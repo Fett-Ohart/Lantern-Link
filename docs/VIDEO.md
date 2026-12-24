@@ -73,12 +73,10 @@ AV1 looks better than VP9 at the same speed, and newer graphics cards pack
 it by themselves, which leaves the processor free. It's used when all of
 these are true, and VP9 goes on in every other case:
 
-- the other PC says it can unpack AV1 (dav1d, `crates/lantern-video/src/av1.rs`);
+- the other PC says it can unpack AV1. Every copy can that has our dav1d
+  (`crates/dav1d`, `crates/lantern-video/src/av1.rs`); older ones get VP9;
 - this PC has such a card: on Windows through the encoder the card's driver
   gives Windows (`cpp/av1.cpp`); Linux is still to come;
-- this PC can unpack AV1 as well, or it couldn't do the check below. On Linux
-  dav1d usually comes with the system. Lantern Link doesn't bring its own yet,
-  so on Windows a card isn't started at all and VP9 is used;
 - the card passed a check on this very PC (`crates/lantern-video/src/card.rs`):
   it packs twelve made-up pictures at the size about to be used, Lantern Link
   unpacks them again and compares, and looks how long it took;
