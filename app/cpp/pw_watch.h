@@ -217,9 +217,9 @@ inline int on_setting(void *data, std::uint32_t subject, const char *key, const 
         if (is("target.node")) put(s.node);
     }
     if (w->read_seq != -1) { // told when all of it is read
-        // Other speakers than before: what's joined now is no longer right,
-        // so nothing passes until then.
-        if (w->kind == Watch::Speakers && w->read && s.out != w->now.out && !s.out.empty()) {
+        // Other speakers than before, or none: what's joined now is no
+        // longer right, so nothing passes until then.
+        if (w->kind == Watch::Speakers && w->read && subject == 0 && is("default.audio.sink") && s.out != w->now.out) {
             w->read = false;
             told(w);
         }
