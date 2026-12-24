@@ -292,6 +292,9 @@ impl Video {
                 let _ = t.join();
             }
         }
+        if let Some(c) = &self.card {
+            c.leave(until);
+        }
     }
 
     /// The next thing opened fails, with this reason.

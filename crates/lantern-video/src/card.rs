@@ -5,7 +5,7 @@
 //! Cards and their drivers differ, and some get it wrong. So nothing a card
 //! packs goes out before a short check on this very PC, at the size about to
 //! be used: it packs a few made-up pictures, Lantern Link unpacks them again
-//! and compares. A card that fails, is too slow or gives up later isn't
+//! and compares, while VP9 on the processor goes on. A card that fails, is too slow or gives up later isn't
 //! asked again until the app restarts, and VP9 on the processor goes on in
 //! its place.
 
@@ -15,9 +15,9 @@ use crate::pixels::{Format, Picture, Source, Turner};
 use crate::{Packer, Unpacker, threads};
 use lantern_link::link_api::now_us;
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 /// A graphics card that may be able to pack AV1. Each system has its own.
 pub trait Card: Send + Sync {
@@ -48,13 +48,19 @@ pub trait Card: Send + Sync {
 
 type Size = (usize, usize);
 
+/// What a check is for: the size a card packs, and whether it's sharp text,
+/// which cards pack in other ways.
+type Kind = (Size, bool);
+
 #[derive(Default)]
 struct Known {
     /// Why the card isn't used at all any more.
     off: Option<String>,
-    /// How many us a picture took, for each size and with or without sharp
-    /// text (a card packs those in other ways), or why it isn't used.
-    sizes: HashMap<(Size, bool), Result<u64, String>>,
+    /// How many us a picture took, or why the card isn't used for it.
+    kinds: HashMap<Kind, Result<u64, String>>,
+    checking: bool,
+    /// How many are starting the card or checking it right now.
+    trying: u32,
     failures: u32,
 }
 
@@ -62,17 +68,24 @@ struct Known {
 pub struct Helper {
     card: Box<dyn Card>,
     there: AtomicBool,
+    leaving: AtomicBool,
     known: Mutex<Known>,
 }
 
-/// After this many failures in the middle of video, the card is left alone.
+/// After this many failures in the middle of video, or this many sizes that
+/// didn't pass, the card is left alone.
 const MOST_FAILURES: u32 = 3;
+
+fn in_time(us: u64, fps: u32) -> bool {
+    us <= 1_000_000 / fps.max(1) as u64
+}
 
 impl Helper {
     pub fn new(card: Box<dyn Card>) -> Arc<Helper> {
         let h = Arc::new(Helper {
             card,
             there: AtomicBool::new(false),
+            leaving: AtomicBool::new(false),
             known: Mutex::default(),
         });
         let look = h.clone();
@@ -91,33 +104,72 @@ impl Helper {
         self.known.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A packer that is known to work at this size, or `None` to use VP9.
-    /// The first time for each size takes a moment: see the top. Asked only
-    /// once [`Helper::there`] says so, or it may wait for that.
-    pub fn packer(&self, size: Size, fps: u32, bps: u32, text: bool) -> Option<Box<dyn Packer>> {
+    /// Whether the card can be used for this. When that isn't known yet it's
+    /// checked, on a thread of its own: the answer is no until that's over,
+    /// so video goes on as VP9 meanwhile. Quick, to be asked every picture.
+    pub fn ready(self: &Arc<Self>, size: Size, fps: u32, bps: u32, text: bool) -> bool {
+        if !self.there() || self.leaving.load(Relaxed) {
+            return false;
+        }
+        let kind = (packed_size(size.0, size.1), text);
         let mut k = self.known();
         if k.off.is_some() {
-            return None;
+            return false;
         }
-        let in_time = |us: u64| us <= 1_000_000 / fps.max(1) as u64;
-        let known = k.sizes.entry((size, text));
-        if let Entry::Occupied(o) = &known
-            && !o.get().as_ref().is_ok_and(|us| in_time(*us))
-        {
-            return None;
+        if let Some(r) = k.kinds.get(&kind) {
+            return r.as_ref().is_ok_and(|us| in_time(*us, fps));
         }
-        self.card.trying(true);
-        let new = || self.make(size, fps, bps, text);
-        let known = known.or_insert_with(|| new().and_then(|p| check(p, size)));
-        let mut packer = None;
-        if known.as_ref().is_ok_and(|us| in_time(*us)) {
-            match new() {
-                Ok(p) => packer = Some(p),
-                Err(e) => *known = Err(e),
+        if !k.checking {
+            let h = self.clone();
+            k.checking = std::thread::Builder::new()
+                .name("lantern-video-check".into())
+                .spawn(move || h.check_kind(kind, size, fps, bps))
+                .is_ok();
+        }
+        false
+    }
+
+    fn check_kind(&self, kind: Kind, size: Size, fps: u32, bps: u32) {
+        self.try_it(true);
+        let r = self
+            .make(size, fps, bps, kind.1)
+            .and_then(|p| check(p, size, &self.leaving));
+        self.try_it(false);
+        let mut k = self.known();
+        k.checking = false;
+        if self.leaving.load(Relaxed) {
+            return;
+        }
+        k.kinds.insert(kind, r);
+        let bad = || k.kinds.values().filter_map(|r| r.as_ref().err());
+        if bad().count() >= MOST_FAILURES as usize && k.kinds.values().all(|r| r.is_err()) {
+            k.off = bad().next().cloned();
+        }
+    }
+
+    /// The card is told when the first one begins and the last one ends.
+    fn try_it(&self, begins: bool) {
+        let mut k = self.known();
+        if begins {
+            k.trying += 1;
+            if k.trying == 1 {
+                self.card.trying(true);
+            }
+        } else {
+            k.trying -= 1;
+            if k.trying == 0 {
+                self.card.trying(false);
             }
         }
-        self.card.trying(false);
-        packer
+    }
+
+    /// A packer, once [`Helper::ready`] said yes. `None`: use VP9.
+    pub fn packer(&self, size: Size, fps: u32, bps: u32, text: bool) -> Option<Box<dyn Packer>> {
+        self.try_it(true);
+        let r = self.make(size, fps, bps, text);
+        self.try_it(false);
+        let kind = (packed_size(size.0, size.1), text);
+        r.map_err(|e| self.known().kinds.insert(kind, Err(e))).ok()
     }
 
     fn make(
@@ -136,6 +188,44 @@ impl Helper {
         }))
     }
 
+    /// The app closes: a check that's going on ends, and is waited for until
+    /// then. One that hangs is no crash, so nothing is left to say it was.
+    pub fn leave(&self, until: Instant) {
+        self.leaving.store(true, Relaxed);
+        while self.known().trying > 0 {
+            if Instant::now() >= until {
+                self.card.trying(false);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// A packer once everything about it is known, or `None`.
+    #[cfg(test)]
+    pub(crate) fn settled(
+        self: &Arc<Self>,
+        size: Size,
+        fps: u32,
+        text: bool,
+    ) -> Option<Box<dyn Packer>> {
+        let kind = (packed_size(size.0, size.1), text);
+        loop {
+            if self.ready(size, fps, 1_000_000, text) {
+                return self.packer(size, fps, 1_000_000, text);
+            }
+            let k = self.known();
+            if k.off.is_some() || k.kinds.contains_key(&kind) && !k.checking {
+                let r = k.kinds.get(&kind);
+                if !r.is_some_and(|r| r.as_ref().is_ok_and(|us| in_time(*us, fps))) {
+                    return None;
+                }
+            }
+            drop(k);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     /// It gave up in the middle of video.
     pub fn failed(&self) {
         let mut k = self.known();
@@ -147,34 +237,32 @@ impl Helper {
 
     /// For Report a problem.
     pub fn report(&self) -> String {
-        // The check holds this for a moment: whoever asks doesn't wait.
-        let k = match self.known.try_lock() {
-            Ok(k) => k,
-            Err(TryLockError::Poisoned(e)) => e.into_inner(),
-            Err(TryLockError::WouldBlock) => return "being checked".into(),
-        };
+        let k = self.known();
         if let Some(why) = &k.off {
             return format!("not used: {why}");
         }
-        if k.sizes.is_empty() {
-            return "not tried yet".into();
-        }
-        let mut sizes: Vec<_> = k.sizes.iter().collect();
-        sizes.sort_by_key(|(s, _)| **s);
-        sizes
+        let mut kinds: Vec<_> = k.kinds.iter().collect();
+        kinds.sort_by_key(|(kind, _)| **kind);
+        let mut said: Vec<_> = kinds
             .iter()
             .map(|(((w, h), text), r)| {
                 let sharp = if *text { " sharp" } else { "" };
                 match r {
-                    Ok(us) if *us > 1_000_000 / 60 => {
+                    Ok(us) if !in_time(*us, 60) => {
                         format!("{w} x {h}{sharp} is slow, {} ms a picture", us / 1000)
                     }
                     Ok(_) => format!("{w} x {h}{sharp} works"),
                     Err(e) => format!("{w} x {h}{sharp} not used: {e}"),
                 }
             })
-            .collect::<Vec<_>>()
-            .join("; ")
+            .collect();
+        if k.checking {
+            said.push("being checked".into());
+        }
+        if said.is_empty() {
+            return "not tried yet".into();
+        }
+        said.join("; ")
     }
 }
 
@@ -216,13 +304,16 @@ const CHECKED: u64 = 12;
 
 /// Pack a few pictures and see whether they come back right. Gives the us
 /// it usually took for one.
-fn check(mut p: Box<dyn Packer>, size: Size) -> Result<u64, String> {
+fn check(mut p: Box<dyn Packer>, size: Size, stop: &AtomicBool) -> Result<u64, String> {
     let mut reader = Av1Unpacker::new(threads()).ok_or("this PC can't read AV1 itself")?;
     let made = Pretend::new(size.0, size.1, 60);
     let (mut turner, mut bgrx) = (Turner::default(), Vec::new());
     let (mut pic, mut back) = (Picture::default(), Picture::default());
     let mut took = Vec::new();
     for t in 0..CHECKED {
+        if stop.load(Relaxed) {
+            return Err("the app closed".into());
+        }
         made.draw(t * 3, &mut bgrx);
         let src = Source {
             format: Format::Bgrx,
@@ -243,6 +334,10 @@ fn check(mut p: Box<dyn Packer>, size: Size) -> Result<u64, String> {
         took.push(now_us() - at);
         if (t == 0 || ask) && !key {
             return Err("it didn't start afresh when asked".into());
+        }
+        if ask {
+            // As somebody would who saw nothing of what came before.
+            reader = Av1Unpacker::new(threads()).ok_or("this PC can't read AV1 itself")?;
         }
         if reader.unpack(&data, &mut back) != Ok(true) {
             return Err(format!("picture {t} of the check couldn't be read"));
@@ -281,7 +376,6 @@ mod tests {
     use crate::plan::Wish;
     use lantern_link::video::{AV1, VP9};
     use std::sync::atomic::AtomicU32;
-    use std::time::Duration;
 
     /// A made-up card: it "packs" the clip whatever it's given, and can be
     /// told to get things wrong.
@@ -356,26 +450,26 @@ mod tests {
     fn only_a_card_that_gets_it_right_is_used() {
         let (good, n) = helper(Fake::default());
         assert_eq!(good.report(), "not tried yet");
-        assert!(good.packer(SIZE, 60, 1_000_000, false).is_some());
-        assert_eq!(good.report(), "320 x 180 works");
+        assert!(good.settled(SIZE, 60, false).is_some());
+        assert_eq!(good.report(), "320 x 192 works");
         // Checked once, then used straight away.
         assert_eq!(n.load(Relaxed), 2);
-        assert!(good.packer(SIZE, 60, 1_000_000, false).is_some());
+        assert!(good.settled(SIZE, 60, false).is_some());
         assert_eq!(n.load(Relaxed), 3);
         // Sharp text is packed another way, so it's checked for itself.
-        assert!(good.packer(SIZE, 60, 1_000_000, true).is_some());
+        assert!(good.settled(SIZE, 60, true).is_some());
         assert_eq!(n.load(Relaxed), 5);
-        assert!(good.packer(SIZE, 60, 1_000_000, true).is_some());
+        assert!(good.settled(SIZE, 60, true).is_some());
         assert_eq!(n.load(Relaxed), 6);
-        assert_eq!(good.report(), "320 x 180 works; 320 x 180 sharp works");
+        assert_eq!(good.report(), "320 x 192 works; 320 x 192 sharp works");
         // Too slow for a high speed, but not for a lower one.
         let (slow, n) = helper(Fake {
             slow_ms: 25,
             ..Fake::default()
         });
-        assert!(slow.packer(SIZE, 60, 1_000_000, false).is_none());
-        assert!(slow.packer(SIZE, 15, 1_000_000, false).is_some());
-        assert!(slow.packer(SIZE, 60, 1_000_000, false).is_none());
+        assert!(slow.settled(SIZE, 60, false).is_none());
+        assert!(slow.settled(SIZE, 15, false).is_some());
+        assert!(slow.settled(SIZE, 60, false).is_none());
         assert_eq!(n.load(Relaxed), 2);
 
         let bad = [
@@ -419,10 +513,10 @@ mod tests {
         ];
         for (f, why) in bad {
             let (h, n) = helper(f);
-            assert!(h.packer(SIZE, 60, 1_000_000, false).is_none(), "{why}");
+            assert!(h.settled(SIZE, 60, false).is_none(), "{why}");
             assert!(h.report().contains(why), "{}", h.report());
             // Not tried again.
-            assert!(h.packer(SIZE, 60, 1_000_000, false).is_none());
+            assert!(h.settled(SIZE, 60, false).is_none());
             assert_eq!(n.load(Relaxed), 1);
         }
     }
@@ -493,9 +587,56 @@ mod tests {
         out.set_codecs(VP9 | AV1);
         out.set_wanted(true);
         let codecs = run(&out, &shown, 3000);
-        assert_eq!(codecs, [AV1, VP9]);
+        // VP9 while the card is checked, and once it gave up for good.
+        assert_eq!(codecs, [VP9, AV1, VP9]);
         assert!(h.report().contains("kept failing"), "{}", h.report());
         assert!(!shown.take_broken());
         assert_eq!(out.state(), SendState::On);
+    }
+
+    #[test]
+    fn a_card_that_never_passes_is_left_alone_and_closing_ends_a_check() {
+        let (h, n) = helper(Fake {
+            none: true,
+            ..Fake::default()
+        });
+        for w in [320, 640, 960, 1280] {
+            assert!(h.settled((w, 180), 60, false).is_none());
+        }
+        assert_eq!(n.load(Relaxed), 3);
+        assert_eq!(h.report(), "not used: no such card");
+
+        /// Counts how often it's being tried.
+        struct Told(FakeCard, Arc<std::sync::atomic::AtomicI32>);
+        impl Card for Told {
+            fn packer(
+                &self,
+                w: usize,
+                h: usize,
+                fps: u32,
+                bps: u32,
+                text: bool,
+            ) -> Result<Box<dyn Packer>, String> {
+                self.0.packer(w, h, fps, bps, text)
+            }
+            fn trying(&self, begins: bool) {
+                self.1.fetch_add(if begins { 1 } else { -1 }, Relaxed);
+            }
+        }
+        let told = Arc::new(std::sync::atomic::AtomicI32::new(0));
+        let slow = Fake {
+            slow_ms: 200,
+            ..Fake::default()
+        };
+        let h = Helper::new(Box::new(Told(FakeCard(slow, Arc::default()), told.clone())));
+        while told.load(Relaxed) == 0 {
+            assert!(!h.ready(SIZE, 60, 1_000_000, false));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let from = Instant::now();
+        h.leave(from + Duration::from_secs(3));
+        assert!(from.elapsed() < Duration::from_secs(1));
+        assert_eq!(told.load(Relaxed), 0);
+        assert!(!h.ready(SIZE, 60, 1_000_000, false));
     }
 }

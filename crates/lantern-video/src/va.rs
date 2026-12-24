@@ -254,6 +254,22 @@ mod tests {
             .into_owned()
     }
 
+    /// The card without the look for it, so every kind is tried.
+    struct Unseen;
+
+    impl Card for Unseen {
+        fn packer(
+            &self,
+            w: usize,
+            h: usize,
+            fps: u32,
+            bps: u32,
+            text: bool,
+        ) -> Result<Box<dyn Packer>, String> {
+            LinuxCard.packer(w, h, fps, bps, text)
+        }
+    }
+
     /// One test: the pretend library is one for the whole program.
     #[test]
     fn a_pretend_card_is_asked_the_right_way() {
@@ -261,10 +277,10 @@ mod tests {
         for how in [0, VARIES, LOW_POWER] {
             pretend(how);
             assert!(LinuxCard.there());
-            let h = Helper::new(Box::new(LinuxCard));
-            let p = h.packer(SIZE, 60, 1_000_000, true);
+            let h = Helper::new(Box::new(Unseen));
+            let p = h.settled(SIZE, 60, true);
             assert_eq!(said(), "", "{how}");
-            assert_eq!(h.report(), "320 x 180 sharp works", "{how}");
+            assert_eq!(h.report(), "320 x 192 sharp works", "{how}");
             let mut p = p.unwrap();
             let pic = Picture::new(320, 180);
             assert!(p.pack(&pic, 1, false).unwrap().1, "it starts afresh");
@@ -291,8 +307,9 @@ mod tests {
             (OWN_HEADERS, "picture 0 of the check couldn't be read"),
         ] {
             pretend(how);
-            let h = Helper::new(Box::new(LinuxCard));
-            assert!(h.packer(SIZE, 60, 1_000_000, true).is_none(), "{how}");
+            assert_eq!(LinuxCard.there(), how != NO_CARD);
+            let h = Helper::new(Box::new(Unseen));
+            assert!(h.settled(SIZE, 60, true).is_none(), "{how}");
             assert!(h.report().contains(why), "{how}: {}", h.report());
             assert_eq!(said(), "", "{how}");
         }
