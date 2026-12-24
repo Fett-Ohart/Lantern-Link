@@ -875,6 +875,37 @@ mod live {
         println!("LIVE {rounds} rounds");
     }
 
+    /// Sound that's still on its way when a stream closes isn't handed to
+    /// what's gone by then. (With MALLOC_PERTURB_ set, that ends the program
+    /// for sure, not only now and then.)
+    #[test]
+    #[ignore]
+    fn closing_while_sound_comes_is_safe() {
+        sink("test.speakers");
+        let _mic = mic("test.mic", RIGHT);
+        let at_once: Vec<_> = (0..4)
+            .map(|i| {
+                std::thread::spawn(move || {
+                    let from = Instant::now();
+                    let mut n = 0u64;
+                    while from.elapsed() < ms(12_000) {
+                        let name = format!("lantern_link.to.test{i}");
+                        let kind = match i {
+                            0 => InKind::Apps(name, "to".into()),
+                            1 => InKind::All,
+                            _ => InKind::Mic("test.mic".into()),
+                        };
+                        Ear::new(kind).hear(60 + (n * 7 + i * 3) % 40);
+                        n += 1;
+                    }
+                    n
+                })
+            })
+            .collect();
+        let n: u64 = at_once.into_iter().map(|t| t.join().unwrap()).sum();
+        println!("LIVE {n} times");
+    }
+
     /// A capture that can't see any more what it's joined to ends, and the
     /// next one is right again.
     #[test]
