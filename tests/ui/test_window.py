@@ -1141,7 +1141,9 @@ class Window_(unittest.TestCase):
         turns = []
         info.bubbleOpenChanged.connect(lambda: turns.append(info.property("bubbleOpen")))
         for height, above in ((760, True), (1100, False)):
-            w.win.setProperty("height", height); wait(300)
+            w.win.setProperty("height", height)
+            # The test's pointer may still be there from an earlier window.
+            QTest.mouseMove(w.win, QPoint(5, 5)); wait(300)
             turns.clear()
             QTest.mouseMove(w.win, info.mapToScene(QPointF(12, 12)).toPoint()); wait(600)
             self.assertEqual(turns, [True], height)
