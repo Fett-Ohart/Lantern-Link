@@ -383,12 +383,10 @@ fn run(o: &Opts) -> i32 {
                     flush();
                     awaiting = Some(id);
                 }
-                LinkEvent::WrongCode(_) => {
-                    println!("That code didn't match. Type it again:");
-                    flush();
-                }
                 LinkEvent::PairingFailed(_) => {
-                    println!("Pairing stopped. Start pairing again on the Linux PC.");
+                    println!(
+                        "Pairing stopped. Start pairing again on the Linux PC to get a new code."
+                    );
                     flush();
                     awaiting = None;
                 }

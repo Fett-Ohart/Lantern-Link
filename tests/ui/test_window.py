@@ -122,27 +122,23 @@ class Window_(unittest.TestCase):
         self.assertTrue(w.find("away:show").isVisible())
 
     # ---- pairing -----------------------------------------------------------
-    def test_three_wrong_codes_end_pairing(self):
+    def test_a_wrong_code_ends_pairing(self):
         w = self.w
         w.page(1)
         w.call(w.link, "simIncoming", "Media PC"); wait(40)
         self.assertEqual(w.link.property("pairState"), "code")
-        for i in range(3):
-            self.assertFalse(w.call(w.link, "submitCode", "111111"))
+        self.assertFalse(w.call(w.link, "submitCode", "111111"))
         self.assertEqual(w.link.property("pairState"), "failed")
-        self.assertIn("Three wrong tries", w.link.property("pairError"))
+        self.assertIn("didn't match", w.link.property("pairError"))
         # The right code no longer helps once it has stopped.
         self.assertFalse(w.call(w.link, "submitCode", "482917"))
 
-    def test_three_wrong_codes_typed_there_end_pairing_here(self):
+    def test_a_wrong_code_typed_there_ends_pairing_here(self):
         w = self.w
         w.page(1)
         w.click("add:pair:f1")
         self.assertEqual(w.link.property("pairState"), "showing")
         w.call(w.link, "simOtherTyped", False); wait(40)
-        self.assertEqual(w.link.property("pairState"), "showing", "one wrong try there doesn't end it")
-        w.call(w.link, "simOtherTyped", False)
-        w.call(w.link, "simOtherTyped", False)
         self.assertEqual(w.link.property("pairState"), "failed")
         self.assertEqual(w.link.property("shownCode"), "")
 
@@ -189,7 +185,7 @@ class Window_(unittest.TestCase):
         w = self.w
         w.call(w.link, "startPair", "f1")
         self.assertFalse(w.call(w.link, "submitCode", "48291"))
-        self.assertEqual(w.link.property("triesLeft"), 3)   # a short code isn't a wrong try
+        self.assertEqual(w.link.property("pairState"), "showing")   # a short code isn't a wrong try
         box = w.find("code:input")
         box.setProperty("text", "12ab")                       # letters never count as a code
         self.assertFalse(box.property("acceptableInput"))
@@ -427,9 +423,8 @@ class Window_(unittest.TestCase):
         self.assertFalse(start.hasActiveFocus())
         w.page(1)
         w.call(w.link, "simIncoming", "Media PC"); wait(40)
-        for _ in range(3):
-            w.find("code:input").setProperty("text", "111111")
-            w.click("add:submit")
+        w.find("code:input").setProperty("text", "111111")
+        w.click("add:submit")
         wait(40)
         self.assertFalse(w.find("code:input").hasActiveFocus())
 
@@ -835,9 +830,8 @@ class Window_(unittest.TestCase):
         w = self.w
         w.page(1)
         w.call(w.link, "simIncoming", "Media PC"); wait(40)
-        for _ in range(3):
-            w.find("code:input").setProperty("text", "111111")
-            w.click("add:submit")
+        w.find("code:input").setProperty("text", "111111")
+        w.click("add:submit")
         wait(60)
         self.assertTrue(w.find("add:next").hasActiveFocus())
         w.click("add:next"); wait(60)
