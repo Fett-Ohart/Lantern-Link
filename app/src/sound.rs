@@ -74,6 +74,7 @@ pub struct Device {
 /// path (the first version kept only the file name, which another program
 /// may have too), and not Windows' desktop, which starts nearly all others.
 pub fn app_known(app: &str) -> bool {
+    let app = app_path(app);
     let name = app.rsplit(['\\', '/']).next().unwrap_or(app);
     !name.is_empty() && name.len() < app.len() && !name.eq_ignore_ascii_case("explorer.exe")
 }
@@ -81,7 +82,18 @@ pub fn app_known(app: &str) -> bool {
 /// Windows: whether two paths are the same app's. An update moves some to a
 /// new folder, named after the version.
 pub fn same_app(a: &str, b: &str) -> bool {
-    app_known(a) && app_known(b) && without_version(a) == without_version(b)
+    let when = |a: &str| a.split_once('|').map(|a| a.1.to_string());
+    app_known(a)
+        && app_known(b)
+        && when(a) == when(b)
+        && without_version(app_path(a)) == without_version(app_path(b))
+}
+
+/// Windows: the path in what an app is known by. For programs that run many
+/// different apps (Java, say) a "|" and when that one started come after it,
+/// since the next one may be something else.
+pub fn app_path(app: &str) -> &str {
+    app.split('|').next().unwrap_or("")
 }
 
 fn without_version(path: &str) -> Vec<String> {
@@ -508,6 +520,11 @@ mod tests {
         for (a, b) in other {
             assert!(!same_app(a, b), "{a} {b}");
         }
+        // Java runs any app: only the very one that was picked counts.
+        let java = r"C:\Java\javaw.exe";
+        assert!(same_app(&format!("{java}|12"), &format!("{java}|12")));
+        assert!(!same_app(&format!("{java}|12"), &format!("{java}|13")));
+        assert!(!same_app(&format!("{java}|12"), java));
         assert!(
             !app_known("") && !app_known("a.exe") && !app_known(r"C:\a\") && app_known(r"C:\a.exe")
         );

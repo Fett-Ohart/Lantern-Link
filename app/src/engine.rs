@@ -1150,7 +1150,13 @@ impl State {
 
     /// Whether some app with the same file name has.
     fn app_like(&self, app: &str) -> bool {
-        let name = |p: &str| p.rsplit(['\\', '/']).next().unwrap_or(p).to_lowercase();
+        let name = |p: &str| {
+            crate::sound::app_path(p)
+                .rsplit(['\\', '/'])
+                .next()
+                .unwrap_or(p)
+                .to_lowercase()
+        };
         (self.devices.apps.iter()).any(|a| name(&a.name) == name(app))
     }
 
@@ -1179,7 +1185,7 @@ impl State {
             },
             // Its name plays, but it isn't the program that was picked.
             Some(InKind::App(app)) if self.app_like(&app) && !self.app_there(&app) => {
-                "An app with that name is playing from another folder, so it isn't sent. If it's the one you want, pick it again."
+                "An app with that name is playing, but it isn't the one that was picked, so it isn't sent. If you want it, pick it again."
             }
             Some(k) => match (self.silent(&format!("in:{k:?}")), k) {
                 (None, _) => "",
@@ -1191,6 +1197,9 @@ impl State {
                 }
                 (_, InKind::All) => {
                     "Lantern Link can't get this PC's sound right now, so none is sent. It keeps trying."
+                }
+                (_, InKind::Mic(_)) if windows => {
+                    "Lantern Link can't get that microphone's sound, so none is sent. It keeps trying. Check that Windows lets desktop apps use the microphone: Settings, Privacy, Microphone."
                 }
                 (_, InKind::Mic(_)) => {
                     "Lantern Link can't get that microphone's sound, so none is sent. It keeps trying. If it stays like this, pick it again."

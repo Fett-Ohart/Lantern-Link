@@ -12,7 +12,7 @@
 #![allow(non_snake_case, clippy::upper_case_acronyms)]
 
 use crate::convert::{Format, SampleKind};
-use crate::sound::{app_known, same_app};
+use crate::sound::{app_known, app_path, same_app};
 use std::ffi::c_void;
 use std::ptr::null_mut;
 
@@ -988,8 +988,9 @@ fn started(pid: u32) -> Option<u64> {
     }
 }
 
-/// The file's name in a path ("Spotify.exe").
-pub fn file_name(path: &str) -> &str {
+/// The file's name in what an app is known by ("Spotify.exe").
+pub fn file_name(key: &str) -> &str {
+    let path = app_path(key);
     path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
 
@@ -1057,6 +1058,35 @@ fn app_of(
     (!helper(&at.2)).then_some(at.0)
 }
 
+/// Programs that run many different apps.
+const RUNNERS: [&str; 12] = [
+    "java.exe",
+    "javaw.exe",
+    "python.exe",
+    "pythonw.exe",
+    "electron.exe",
+    "node.exe",
+    "dotnet.exe",
+    "mshta.exe",
+    "wscript.exe",
+    "cscript.exe",
+    "powershell.exe",
+    "rundll32.exe",
+];
+
+/// What a running app is known by: its file's whole path, and for those that
+/// run many different ones when it started.
+fn key_of(pid: u32) -> Option<String> {
+    let path = program_path(pid)?;
+    if RUNNERS
+        .iter()
+        .any(|r| r.eq_ignore_ascii_case(file_name(&path)))
+    {
+        return Some(format!("{path}|{}", started(pid)?));
+    }
+    Some(path)
+}
+
 /// How a copy of an app sounds: not at all, with sound open that's paused,
 /// or playing now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1108,7 +1138,7 @@ fn find_app(key: &str) -> Option<u32> {
     let copies: Vec<u32> = (all.iter())
         .filter(|p| p.2.eq_ignore_ascii_case(name))
         .filter(|p| app_of(&all, p.0, &started, &program_path) == Some(p.0))
-        .filter(|p| program_path(p.0).is_some_and(|k| same_app(&k, key)))
+        .filter(|p| key_of(p.0).is_some_and(|k| same_app(&k, key)))
         .map(|p| p.0)
         .collect();
     let sounds = if copies.len() > 1 {
@@ -1140,7 +1170,7 @@ impl Running {
     pub fn find(key: &str) -> Option<Running> {
         let r = Running::keep(find_app(key)?)?;
         // It may have been another's by the time it was kept.
-        let same = program_path(r.pid).is_some_and(|k| same_app(&k, key));
+        let same = key_of(r.pid).is_some_and(|k| same_app(&k, key));
         (same && r.runs()).then_some(r)
     }
 
@@ -1177,7 +1207,7 @@ pub fn sound_apps() -> Vec<String> {
     let all = processes();
     let mut out: Vec<String> = Vec::new();
     for (pid, _) in sound_programs() {
-        if let Some(key) = app_of(&all, pid, &started, &program_path).and_then(program_path)
+        if let Some(key) = app_of(&all, pid, &started, &program_path).and_then(key_of)
             && app_known(&key)
             && !out.iter().any(|o| same_app(o, &key))
         {
@@ -1419,6 +1449,18 @@ mod tests {
         let _ = (a.kill(), a.wait());
         assert!(!first.runs());
         assert_eq!(found(&key), None);
+        // One that runs many apps: only the very one that was picked.
+        let java = folder.join("javaw.exe");
+        std::fs::copy(&system, &java).unwrap();
+        let mut one = run(&java);
+        let key = key_of(one.id()).expect("its path");
+        assert!(key.contains("javaw.exe|"), "{key}");
+        assert_eq!(file_name(&key), "javaw.exe");
+        assert_eq!(found(&key), Some(one.id()));
+        let _ = (one.kill(), one.wait());
+        let mut two = run(&java);
+        assert_eq!(found(&key), None);
+        let _ = (two.kill(), two.wait());
         // What started this program would take its own sound along.
         let me = program_path(std::process::id()).expect("its path");
         assert_eq!(found(&me), None);

@@ -469,8 +469,19 @@ fn app_labels(keys: &[String]) -> Vec<String> {
     (keys.iter().zip(&names))
         .map(|(k, n)| {
             let same = names.iter().filter(|o| o.eq_ignore_ascii_case(n)).count();
-            let folder = |k: &'_ str| k.rsplit(['\\', '/']).nth(1).unwrap_or("").to_lowercase();
-            let twice = keys.iter().filter(|o| folder(o) == folder(k)).count() > 1;
+            let k = &crate::sound::app_path(k).to_string();
+            let folder = |k: &'_ str| {
+                crate::sound::app_path(k)
+                    .rsplit(['\\', '/'])
+                    .nth(1)
+                    .unwrap_or("")
+                    .to_lowercase()
+            };
+            let twins = keys
+                .iter()
+                .zip(&names)
+                .filter(|(_, o)| o.eq_ignore_ascii_case(n));
+            let twice = twins.filter(|(o, _)| folder(o) == folder(k)).count() > 1;
             match k.rfind(['\\', '/']) {
                 Some(end) if same > 1 && twice => format!("{n} (in {})", &k[..end]),
                 Some(_) if same > 1 => {
@@ -485,12 +496,35 @@ fn app_labels(keys: &[String]) -> Vec<String> {
 /// "C:\\...\\Spotify.exe" shows as "Spotify".
 fn app_label(key: &str) -> String {
     let exe = crate::wasapi::file_name(key);
-    let l = exe.len();
-    if l > 4 && exe[l - 4..].eq_ignore_ascii_case(".exe") {
-        exe[..l - 4].to_string()
-    } else {
-        exe.to_string()
+    let end = exe.len().saturating_sub(4);
+    match (exe.get(..end), exe.get(end..)) {
+        (Some(name), Some(e)) if end > 0 && e.eq_ignore_ascii_case(".exe") => name.to_string(),
+        _ => exe.to_string(),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn apps_are_called_by_their_names() {
+    let l = |k: &[&str]| app_labels(&k.iter().map(|k| k.to_string()).collect::<Vec<_>>());
+    assert_eq!(app_label(r"C:\a\Spotify.EXE"), "Spotify");
+    assert_eq!(app_label(r"C:\a\javaw.exe|1332"), "javaw");
+    assert_eq!(
+        (app_label("音乐"), app_label("音乐.exe")),
+        ("音乐".into(), "音乐".into())
+    );
+    assert_eq!(
+        (app_label(".exe"), app_label("")),
+        (".exe".into(), String::new())
+    );
+    assert_eq!(
+        l(&[r"C:\a\x.exe", r"C:\b\X.exe", r"C:\b\y.exe"]),
+        ["x (in a)", "X (in b)", "y"]
+    );
+    assert_eq!(
+        l(&[r"C:\a\b\x.exe", r"C:\c\b\x.exe"]),
+        [r"x (in C:\a\b)", r"x (in C:\c\b)"]
+    );
 }
 
 fn sv<'v>(v: &'v Value, k: &str) -> &'v str {

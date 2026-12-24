@@ -2040,7 +2040,7 @@ fn on_windows_sound_plays_on_the_output_picked_and_one_app_can_be_sent() {
     assert_eq!(a.e.call("setApp", &[json!(id), json!(other)]), json!(true));
     assert_eq!(snap(&a)["peers"][0]["appThere"], false);
     let note = snap(&a)["peers"][0]["sendNote"].to_string();
-    assert!(note.contains("from another folder"), "{note}");
+    assert!(note.contains("isn't the one that was picked"), "{note}");
     a.e.call("setApp", &[json!(id), json!(APP)]);
     assert_eq!(
         a.e.call("setSource", &[json!(id), json!("lantern")]),

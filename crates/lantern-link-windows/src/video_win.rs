@@ -424,6 +424,16 @@ fn same_screen(before: &[(String, String)], now: &[(String, String)]) -> bool {
             && (before.iter().zip(now)).all(|(a, b)| a.0 == b.0 && same_monitor(&a.1, &b.1))
 }
 
+/// The same for one screen, picked as `(name, id)`: with an id of its own it
+/// alone has to be the same, whatever others do.
+fn still(name: &str, id: &str, before: &[(String, String)], now: &[(String, String)]) -> bool {
+    if id.starts_with(PLACE) {
+        return same_screen(before, now);
+    }
+    let mut mine = now.iter().filter(|s| s.1 == id);
+    mine.next().is_some_and(|s| s.0 == name) && mine.next().is_none()
+}
+
 /// Is `t` still there? Asked a few times a second, not for every picture.
 struct Watch {
     t: Target,
@@ -448,7 +458,9 @@ impl Watch {
 
     /// Where it is now, unless the screens were changed around.
     fn place(&mut self) -> Option<Rect> {
-        if matches!(self.t, Target::Screen(..)) && !same_screen(&self.layout, &layout()) {
+        if let Target::Screen(name, id) = &self.t
+            && !still(name, id, &self.layout, &layout())
+        {
             self.changed = true;
             return None;
         }
@@ -498,6 +510,8 @@ struct Modern {
     watch: Watch,
     /// Since when it can't be opened again.
     failing: Option<Instant>,
+    /// Opened, and not looked at yet whether it's what was picked.
+    unchecked: bool,
 }
 
 /// How long opening something again may keep failing before it's given up:
@@ -549,6 +563,7 @@ impl Modern {
             h,
             monitor,
             failing: None,
+            unchecked: true,
             watch: Watch::new(t.clone()),
         })
     }
@@ -599,7 +614,8 @@ impl Eye for Modern {
                 Some(mut new) => {
                     self.h = std::mem::replace(&mut new.h, null_mut());
                     self.monitor = new.monitor;
-                    self.failing = None;
+                    // Checked before its first picture counts.
+                    self.unchecked = true;
                 }
                 None => {
                     // A minimized window may have no picture until it's back.
@@ -619,7 +635,7 @@ impl Eye for Modern {
         }
         loop {
             // Before each picture that's taken: is it still what was picked?
-            if self.watch.due() {
+            if self.watch.due() || std::mem::take(&mut self.unchecked) {
                 self.watch.at = Instant::now();
                 if self.watch.place().is_none() {
                     self.close();
@@ -635,8 +651,21 @@ impl Eye for Modern {
             match take(out, &|p, n, w, h| unsafe {
                 ll_wgc_take(self.h, p, n, w, h)
             }) {
-                1 => return Look::New,
-                -1 => return Look::Gone,
+                1 => {
+                    self.failing = None;
+                    return Look::New;
+                }
+                // It ended, as when the graphics card's driver starts anew:
+                // opened again, unless that keeps failing.
+                -1 => {
+                    self.close();
+                    let since = *self.failing.get_or_insert_with(Instant::now);
+                    if since.elapsed() > PATIENCE {
+                        return Look::Gone;
+                    }
+                    std::thread::sleep(wait.max(Duration::from_millis(100)));
+                    return Look::Same;
+                }
                 _ => {}
             }
             let left = until.saturating_duration_since(Instant::now());
@@ -1184,6 +1213,18 @@ mod tests {
         assert!(same_screen(&some("left", "at 1"), &some("left", "at 2")));
         assert!(!same_screen(&some("at 1", "at 2"), &some("at 1", "at 3")));
         assert!(!same_screen(&some("left", "at 1"), &some("tv", "at 1")));
+        // A picked one with an id stays, whatever others do, and is gone
+        // with its name or id, or when two have it.
+        let me = |now: &[(String, String)]| still("1", "left", &two, now);
+        assert!(me(&two) && me(&one) && me(&[s("1", "left"), s("3", "tv")]));
+        assert!(!me(&[s("2", "left"), s("1", "right")]) && !me(&[s("1", "right")]));
+        assert!(!me(&[s("1", "left"), s("2", "left")]) && !me(&[]));
+        assert!(!still(
+            "1",
+            "at 1",
+            &[s("1", "at 1")],
+            &[s("1", "at 1"), s("2", "tv")]
+        ));
         // Another monitor under the same name; the same one, only smaller.
         assert!(!same_screen(&one, &[s("1", "tv")]));
         assert!(same_screen(
@@ -1207,12 +1248,13 @@ mod tests {
         // Changed around for a moment: nothing is shown, and it goes on. For
         // longer: it's over, and said why.
         let mut w = Watch::new(t);
-        let right = std::mem::replace(&mut w.layout, vec![s("9", "other")]);
+        let other = || Target::from_id("m:x|another monitor").unwrap();
+        let right = std::mem::replace(&mut w.t, other());
         assert!(w.place().is_none() && w.why().is_some());
         assert!(matches!(w.away(), Look::Same));
-        w.layout = right;
+        w.t = right;
         assert!(w.place().is_some() && w.why().is_none() && w.missing.is_none());
-        w.layout = vec![s("9", "other")];
+        w.t = other();
         assert!(w.place().is_none());
         w.missing = Some(Instant::now() - AWAY);
         assert!(matches!(w.away(), Look::Gone) && w.why().is_some());
