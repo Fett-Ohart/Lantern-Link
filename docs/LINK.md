@@ -14,9 +14,8 @@ scratch with our own original code, is unofficial and not affiliated with
 Beacn, and connects Lantern apps to each other.
 
 Lantern Audio itself stays a Linux app. For sound at home, the other PC runs
-Lantern Audio (Linux). A small Lantern Link receiver for Windows is planned
-(see below); until then, a Windows PC can run the Lantern Link test app,
-which receives test sounds (see `LINK-TEST.md`).
+Lantern Audio or Lantern Link (Linux), or Lantern Link for Windows (an early
+test version, which sends and receives).
 
 ## Where it stands (stage 7, Dec 16 2026)
 
@@ -31,7 +30,7 @@ which receives test sounds (see `LINK-TEST.md`).
 | Shared checks (`link_api::contract`) | Done. Every transport must pass them; the full Link will run the same ones. |
 | `UdpLink` (`link_udp.rs`) | Done: real UDP packets, pairing with a six-digit code through the lock, sealed sessions, 5 ms blocks, reordering, silence for lost blocks, clock matching with pings, a buffer that adapts to the connection, reports from the receiver. Saved pairings come back after a restart without a new code. Unlocked messages are refused, apart from sound at home when both switches are off (the receiver checks both switches, its own and the sender's, so unlocked sound faked from a PC whose switch is on is refused). Sound only goes to a PC that said it plays it (see "Messages between paired PCs" below). A paired PC only counts as connected from packets its key proved, and an older session start (a PC restarted with its clock behind) is taken once until locked traffic proves it, so a recorded start played back can't keep a PC looking connected. A copy of another version gets a short hello back (at most twice a second, never bigger than what came) so both sides can say "different version". |
 | Which addresses are allowed (`net.rs`) | Done: this PC, home networks and private networks (VPNs) always; ordinary internet addresses only while Link with a PC somewhere else is on. Everything else is dropped and counted. Typing an address works, and PCs at home also find each other by themselves (see "Finding PCs on the network" below). |
-| Router (`upnp.rs`) | Done: asks the home router (UPnP) to let UDP port 47800 through to this PC only while Link with a PC somewhere else is on, with a one-hour time limit renewed every half hour, and closes it when turned off. Some routers only open it with no time limit. Then it stays open until you turn the switch off, so turn it off after the test. Spots providers that share one address between homes. Only the router on the home network is asked; nothing goes to any outside service. |
+| Router (`upnp.rs`) | Done: asks the home router (UPnP) to let UDP port 47801 through to this PC only while Link with a PC somewhere else is on, with a one-hour time limit renewed every half hour, and closes it when turned off. Some routers only open it with no time limit. Then it stays open until you turn the switch off, so turn it off after the test. Spots providers that share one address between homes. Only the router on the home network is asked; nothing goes to any outside service. |
 | Test sounds (`test_sound.rs`) | Done: test tones, an original music loop, and a left-then-right beep. The receiver checks every block sample for sample. |
 | Lantern Link test app (`crates/lantern-link-tester`) | Done: Windows and Linux builds, with the real lock (a fresh key each run). Receives, plays (Windows sound, or the first of `pacat`/`aplay`/`pw-play` on Linux), shows delay and gaps, saves a report that says how the link was locked. The Linux build is one self-contained file (musl) and opens its own terminal window when double-clicked. Tested locked against Lantern Audio on Linux and under Wine 9 (Dec 16 2026): every block arrived exactly. Expected to work on real Windows; to confirm at the end. See `LINK-TEST.md`. |
 | Lantern Audio side, test (`src/link_net.rs`, Link page) | Done: "Test with a PC somewhere else" (in demo mode) lets the test app connect, pair and receive a test sound. |
@@ -187,10 +186,11 @@ Apache-2.0/MIT). We don't write our own cryptography.
   reordering, a PC leaving mid-stream) on one PC, and a long run (an hour)
   checking the delay stays steady.
 
-## Windows receiver (built alongside, receive only)
+## Windows
 
-A small separate program for the streaming PC. It only receives Lantern Link
-sound; Lantern Audio itself does not come to Windows.
+The plan it started from: a small separate program for the streaming PC.
+(Lantern Link for Windows now sends too. Lantern Audio itself does not come
+to Windows.)
 
 1. **First version:** shows a Pair code, receives the paired PC's streams and
    plays them into a sound device that already exists: an OBS source (via a

@@ -791,7 +791,16 @@ fn process_loopback(pid: u32, include: bool) -> Result<Capture, String> {
         let mut unk = null_mut();
         hr(get(op.0, &mut result, &mut unk), "Reading Windows' answer")?;
         hr(result, "Opening an app's sound")?;
-        let client = Com(unk);
+        let unk = Com(unk);
+        // What comes back is only promised to be some object.
+        let ask: unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> i32 =
+            std::mem::transmute(unk.f(0));
+        let mut client = null_mut();
+        hr(
+            ask(unk.0, &IID_IAUDIO_CLIENT, &mut client),
+            "Opening an app's sound",
+        )?;
+        let client = Com(client);
         init(
             &client,
             AUDCLNT_STREAMFLAGS_LOOPBACK
@@ -822,6 +831,21 @@ fn process_loopback(pid: u32, include: bool) -> Result<Capture, String> {
             name,
         })
     }
+}
+
+impl Capture {
+    /// For the default output: whether another one is the default now.
+    pub fn moved(&self) -> bool {
+        self._dev.as_ref().is_some_and(default_output_moved)
+    }
+}
+
+/// Whether the default output is another one than `dev` now.
+fn default_output_moved(dev: &Com) -> bool {
+    enumerator()
+        // SAFETY: the device list, as in `endpoint`.
+        .and_then(|en| unsafe { get_device(&en, E_RENDER, "") })
+        .is_ok_and(|now| device_id(&now) != device_id(dev))
 }
 
 impl Drop for Capture {
@@ -885,10 +909,7 @@ impl Render {
 
     /// For the default output: whether another one is the default now.
     pub fn moved(&self) -> bool {
-        enumerator()
-            // SAFETY: the device list, as in `open`.
-            .and_then(|en| unsafe { get_device(&en, E_RENDER, "") })
-            .is_ok_and(|now| device_id(&now) != device_id(&self._dev))
+        default_output_moved(&self._dev)
     }
 
     /// Frames still waiting to be played.

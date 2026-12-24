@@ -435,7 +435,14 @@ impl State {
                     .is_some_and(|b| b.kind() == std::io::ErrorKind::AddrInUse);
                 let _ = e;
                 self.trouble = if taken {
-                    "Another program is already using Lantern Link's network port, so this PC can't link. That's usually another copy of Lantern Link (maybe open for another person signed in on this PC), or Lantern Audio with Lantern Link turned on in it. Close that one, and Lantern Link connects by itself.".into()
+                    let audio = if self.plat == "windows" {
+                        ""
+                    } else {
+                        ", or Lantern Audio with Lantern Link turned on in it"
+                    };
+                    format!(
+                        "Another program is already using Lantern Link's network port, so this PC can't link. That's usually another copy of Lantern Link (maybe open for another person signed in on this PC){audio}. Close that one, and Lantern Link connects by itself."
+                    )
                 } else {
                     "Lantern Link couldn't start its network connection. It will keep trying."
                         .into()
@@ -1327,7 +1334,10 @@ impl State {
                 .filter(|k| matches!(k, InKind::Apps(..)) && self.kind_on(pc.away));
             // Linux: received sound gets a device of its own. Windows: it
             // plays on the output picked ("" is Windows' default).
-            let keep_out = (pc.mode.receives() && self.kind_on(pc.away)).then(|| {
+            // There an open output keeps the PC from going to sleep, so it's
+            // only open while the other PC is on.
+            let open = live || self.plat != "windows";
+            let keep_out = (pc.mode.receives() && self.kind_on(pc.away) && open).then(|| {
                 if self.plat == "windows" {
                     (pc.output.clone(), format!("Lantern Link: from {}", pc.name))
                 } else {
@@ -1782,9 +1792,10 @@ struct Blocked {
 
 impl Blocked {
     fn check(dir: &std::path::Path) -> Blocked {
-        let denied = |r: std::io::Result<()>| {
-            r.is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
-        };
+        // Any reason but "it isn't there": a backup or virus scanner can
+        // hold a file for a moment.
+        let denied =
+            |r: std::io::Result<()>| r.is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound);
         let all = denied(std::fs::read_dir(dir).map(|_| ()));
         let file = |f: &str| all || denied(std::fs::File::open(dir.join(f)).map(|_| ()));
         Blocked {
@@ -2444,7 +2455,7 @@ impl Drop for Engine {
     }
 }
 
-#[cfg(all(test, not(windows)))]
+#[cfg(all(test, live_sound))]
 #[path = "engine/live.rs"]
 mod live;
 // Named by path so Windows, which shares this file, finds it too.

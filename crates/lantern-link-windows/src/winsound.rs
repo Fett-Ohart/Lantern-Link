@@ -100,6 +100,7 @@ fn record(what: What, shared: Arc<Shared>) {
             What::Source(s) => Some(s),
             What::App(_) => app.as_ref().map(|(a, _)| Source::App(a.pid)),
         };
+        let follows = matches!(&source, Some(Source::Output(id)) if id.is_empty());
         let cap = source.and_then(|s| {
             wasapi::Capture::start(&s)
                 .map_err(|e| eprintln!("Lantern Link: {e}"))
@@ -136,6 +137,12 @@ fn record(what: What, shared: Arc<Shared>) {
             if look {
                 looked = Instant::now();
             }
+            // Everything, on a Windows that records one output: another one
+            // is the default now.
+            if look && follows && cap.moved() {
+                shared.dead.store(true, Ordering::Relaxed);
+                return;
+            }
             if (app.as_ref()).is_some_and(|(a, key)| !a.runs() || (look && a.replaced(key))) {
                 shared.dead.store(true, Ordering::Relaxed);
                 return;
@@ -143,6 +150,10 @@ fn record(what: What, shared: Arc<Shared>) {
             // Windows sends nothing while nothing plays: fill the gap with
             // silence so the other PC's sound stays steady.
             let fill = convert::gap_fill(start.elapsed(), last_packet.elapsed(), rate, got);
+            if convert::gap_too_long(fill, rate) {
+                shared.dead.store(true, Ordering::Relaxed);
+                return;
+            }
             if fill > 0 {
                 conv.push_silence(fill as usize);
                 got += fill;

@@ -20,7 +20,9 @@ can use it to:
 - listen to one PC through the headphones plugged into another
 - send sound to a friend's or a second home's PC over the internet
 
-> **Early, not released yet.** There is no download yet, so for now you
+> **Early, not finished.** For Windows there are early test downloads on
+> the [Releases page](https://github.com/Fett-Ohart/Lantern-Link/releases),
+> not signed yet. On Linux there is no download yet, so for now you
 > build it yourself (see [The app](#the-app)). The app runs on the real Link
 > code and works, but it still has [known issues](#known-issues), and help
 > is welcome (see [How to help](#how-to-help)). The shared Lantern Link code
@@ -71,12 +73,12 @@ pictures are taken from the real window, with made-up PCs.
 | --- | --- |
 | <img src="assets/app/another-home-open.png" alt="A PC in another home: the router opened the way in, the address stays hidden until Show"> | <img src="assets/app/settings.png" alt="Settings: the four looks, this PC's name, window and tray options, and Report a problem"> |
 
-| First start | Windows version (planned) |
+| First start | Windows design (preview) |
 | --- | --- |
-| <img src="assets/app/welcome.png" alt="Welcome: name this PC and two plain choices"> | <img src="assets/app/your-pcs-windows.png" alt="A preview of the planned Windows version, where you would pick where each PC plays the sound. Today's app runs on Linux, where received sound comes in on its own sound device"> |
+| <img src="assets/app/welcome.png" alt="Welcome: name this PC and two plain choices"> | <img src="assets/app/your-pcs-windows.png" alt="The Windows version, where you pick where each PC plays the sound. On Linux, received sound comes in on its own sound device"> |
 
-The Windows picture is a preview of a planned version. Today's app runs on
-Linux only. There, sound from another PC comes in on its own sound device,
+The Windows picture is a preview of the planned design; the early test
+version may look different. On Linux, sound from another PC comes in on its own sound device,
 named after that PC, which apps like OBS can pick.
 
 The other looks:
@@ -162,9 +164,8 @@ been tested between two real homes yet.
   exactly, none were lost, and the average delay was about 43 ms, with 2
   short moments where the buffer ran dry. Music and test tones played
   smoothly.
-- **Windows:** the Windows receiver has only been tested under Wine so far,
-  where every block arrived exactly with the lock on. It still needs a test
-  on a real Windows PC.
+- **Windows:** the early Windows version has only been tested under Wine so
+  far, against a Linux PC. It still needs a test on a real Windows PC.
 - **Two-way sound:** sending both ways at once has passed tests between two
   copies on one PC, but not yet between two real PCs.
 - **Two homes:** linking over the internet is built in, but hasn't been
@@ -179,9 +180,8 @@ been tested between two real homes yet.
 
 - Fix the [known issues](#known-issues) below.
 - Try two-way sound between two real PCs, and linking two real homes.
-- A download, once it's ready.
-- A small Windows app that can send and receive (today there is only the
-  Windows test app).
+- A Linux download, once it's ready.
+- A signed Windows version, checked on a real Windows PC.
 
 ## Known issues
 
@@ -192,9 +192,10 @@ These are still open:
   between two copies of the app on one PC.
 - **Linking two different homes over the internet isn't tried yet** with
   real PCs.
-- **Windows:** there is only the small test app, which receives test sound
-  and has been tried under Wine only. The Windows version in the picture
-  above is planned.
+- **Windows:** the early test version isn't signed yet, so Windows warns
+  before it runs. It's been tried under Wine only, and the Tab key doesn't
+  move between buttons yet. On Windows 10 older than version 2004,
+  "Everything you hear" also sends back what comes from the other PC.
 - **One at a time on the same PC:** Lantern Audio's built-in Link and this
   app use the same network port, so only one of them can link on a PC at
   once. On different PCs they find each other.

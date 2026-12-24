@@ -1634,6 +1634,62 @@ fn files_it_may_not_open_are_never_written_over() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Windows: something else (a backup, a virus scanner) holds the list of
+/// paired PCs while Lantern Link starts. It's read a moment later, and never
+/// written over.
+#[cfg(windows)]
+#[test]
+fn a_list_another_program_holds_is_read_later() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = folder("held");
+    let a = [7u8; lantern_link::lock::KEY_LEN];
+    let saved = vec![SavedPc::new(a, "Stream PC", "192.168.0.42:47801", false)];
+    let s = Settings {
+        first_run: false,
+        ..Default::default()
+    };
+    write_private(&dir.join("settings.json"), &s.to_json()).unwrap();
+    write_private(&dir.join("pcs.json"), &pcs_json(&saved)).unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(dir.join("pcs.json"))
+        .unwrap();
+    let e = engine_in(&dir, Arc::new(Heard::default()));
+    assert!(snap_trouble(&e).contains("your paired PCs don't show"));
+    drop(held);
+    e.skip(SAVE_AGAIN_US + 1);
+    wait_for("the list to be read", 5, || snap_trouble(&e).is_empty());
+    assert_eq!(e.snapshot()["peers"][0]["name"], "Stream PC");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Windows: an open output keeps the PC awake, so there's none while the
+/// other PC is off.
+#[test]
+fn on_windows_no_output_is_open_while_the_other_pc_is_off() {
+    for (plat, stays) in [("windows", false), ("linux", true)] {
+        let b = pc(&format!("awake-{plat}-b"), "Stream PC");
+        let dir = folder(&format!("awake-{plat}-a"));
+        let heard = Arc::new(Heard::default());
+        let e = engine_on(&dir, pretend_sound(heard.clone()), RouterLook::Off, 0, plat);
+        e.call("rename", &[json!("Desk PC")]);
+        e.call("set", &[json!("firstRun"), json!(false)]);
+        let a = Pc { e, heard, dir };
+        let (at_a, at_b) = (addr(&a), addr(&b));
+        a.e.set_find_at(vec![at_b]);
+        b.e.set_find_at(vec![at_a]);
+        pair(&a, &b);
+        wait_for("the output", 10, || a.e.with(|s| !s.outs.is_empty()));
+        drop(b.e);
+        wait_for("the other PC to be gone", 30, || {
+            a.e.snapshot()["peers"][0]["online"] == json!(false)
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(a.e.with(|s| !s.outs.is_empty()), stays, "{plat}");
+    }
+}
+
 #[test]
 fn a_failed_save_says_why() {
     let dir = folder("savewhy");
