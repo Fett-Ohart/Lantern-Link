@@ -174,6 +174,13 @@ pub fn gap_fill(
     }
 }
 
+/// A gap longer than this isn't quiet music: the PC slept, or was stuck.
+/// The recording is opened afresh then, rather than sending hours of
+/// silence at once.
+pub fn gap_too_long(fill: u64, rate: u64) -> bool {
+    fill > 2 * rate
+}
+
 /// Write 48 kHz stereo 16-bit sound as a WAV file (developers' check only).
 pub fn wav_bytes(samples: &[i16]) -> Vec<u8> {
     let data = samples.len() as u32 * 2;
@@ -402,6 +409,16 @@ mod tests {
             assert!(got <= ms * 44_100 / 1000);
         }
         assert!(got >= 59_900 * 44_100 / 1000, "{got}");
+    }
+
+    #[test]
+    fn a_night_asleep_is_not_filled() {
+        use std::time::Duration as D;
+        let night = D::from_secs(8 * 3600);
+        let fill = gap_fill(night, night, 48_000, 48_000);
+        assert!(gap_too_long(fill, 48_000));
+        let quiet = gap_fill(D::from_millis(1500), D::from_millis(500), 48_000, 48_000);
+        assert!(quiet > 0 && !gap_too_long(quiet, 48_000));
     }
 
     #[test]

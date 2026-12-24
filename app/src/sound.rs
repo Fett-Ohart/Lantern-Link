@@ -568,7 +568,7 @@ mod tests {
 }
 
 /// On a real PipeWire and WirePlumber: run by tests/helpers/sound.sh.
-#[cfg(all(test, not(windows)))]
+#[cfg(all(test, live_sound))]
 mod live {
     use super::*;
     use std::io::{Read, Write};

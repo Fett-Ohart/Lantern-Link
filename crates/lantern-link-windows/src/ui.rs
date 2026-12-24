@@ -15,7 +15,7 @@ use crate::router::RouterLook;
 use crate::settings::config_dir;
 use crate::sound::SoundSystem;
 use crate::video_window::VideoWindow;
-use lantern_link::net::LINK_PORT;
+use lantern_link::net::HOME_PORT;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -168,6 +168,9 @@ unsafe extern "system" {
         r: *mut usize,
     ) -> isize;
     fn TrackMouseEvent(t: *mut TRACKMOUSEEVENT) -> i32;
+    fn GetWindowRect(h: HWND, r: *mut RECT) -> i32;
+    fn MonitorFromWindow(h: HWND, flags: u32) -> H;
+    fn GetMonitorInfoW(m: H, i: *mut crate::video_win::MonitorInfo) -> i32;
     fn MessageBoxW(h: HWND, text: *const u16, cap: *const u16, t: u32) -> i32;
 }
 
@@ -516,6 +519,48 @@ fn app_label(key: &str) -> String {
         (Some(name), Some(e)) if end > 0 && e.eq_ignore_ascii_case(".exe") => name.to_string(),
         _ => exe.to_string(),
     }
+}
+
+/// The same port as every other copy, or they never find each other.
+#[cfg(test)]
+#[test]
+fn it_uses_the_port_other_copies_do() {
+    let o = options();
+    assert_eq!(HOME_PORT, 47801);
+    assert!(o.bind.ends_with(":47801") && o.router_port == 47801);
+    assert!(o.find_at.iter().all(|a| a.port() == 47801));
+    assert!(REFUSED.contains("port 47801 (UDP)"));
+}
+
+#[cfg(test)]
+#[test]
+fn the_first_window_fits_the_screen() {
+    let r = |left, top, right, bottom| RECT {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    // 1920 x 1080 at 150%, with the taskbar.
+    let a = r(0, 0, 1920, 1032);
+    assert_eq!(fit(200, 200, (1500, 1080), Some(&a)), (200, 0, 1500, 1032));
+    assert_eq!(fit(700, 100, (1500, 900), Some(&a)), (420, 100, 1500, 900));
+    // A second screen on the left.
+    let b = r(-1280, 0, 0, 720);
+    assert_eq!(fit(-1300, 9, (1500, 600), Some(&b)), (-1280, 9, 1280, 600));
+    assert_eq!(fit(5, 6, (7, 8), None), (5, 6, 7, 8));
+}
+
+#[cfg(test)]
+#[test]
+fn a_program_opened_inside_a_zip_is_noticed() {
+    let dir = std::env::temp_dir().join(format!("lantern-link-zip-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("Lantern Link.exe");
+    std::fs::write(&exe, b"x").unwrap();
+    assert!(in_temp(&exe));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!in_temp(std::path::Path::new(r"C:\Apps\Lantern Link.exe")));
 }
 
 #[cfg(test)]
@@ -1115,7 +1160,7 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
                 c.info(&format!("source:{id}"), "Everything you hear sends all the sound this PC plays. One app sends the app you pick and what it starts, and nothing else. A microphone sends one input, like a mic or a capture card.", ex + 8.0, cy + h - 27.0);
                 cy += h + 10.0;
                 let note = match source.as_str() {
-                    "apps" => "Sends the app you pick and what it starts, like a launcher and its games. Lantern Link remembers it and sends it whenever it plays. Needs Windows 10 (version 2004) or newer.",
+                    "apps" => "Sends the app you pick and what it starts, like a launcher and its games. Lantern Link remembers it and sends it whenever it plays. (An app that runs on Java or Python has to be picked again each time it starts.) Needs Windows 10 (version 2004) or newer.",
                     "mic" => "Sends one input, such as a microphone or a capture card.",
                     "all" => "Sends all the sound this PC plays.",
                     _ => "",
@@ -1147,7 +1192,7 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
                     let name = app_labels(&all).pop().unwrap_or_default();
                     let label = if app.is_empty() {
                         "Pick an app".to_string()
-                    } else if b(p, "appThere") {
+                    } else if b(p, "appThere") || !crate::sound::app_known(app) {
                         name
                     } else {
                         format!("{name} (not playing right now)")
@@ -1900,11 +1945,29 @@ fn away_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
                 cy - y
             }) + 18.0;
         }
-        "refused" => {
+        "stopped" => {
+            let why = sv(s, "trouble").to_string();
             y += c.card(x, y, w, &mut |c, x, y, w| {
                 let mut cy = y;
-                cy += c.note("Your router didn't open the way in, so PCs in other homes can't reach this one yet.", "router", Tone::Warn, x, cy, w, 14.0) + 10.0;
-                cy += c.note("To fix it, turn on UPnP in your router's settings, or let port 47800 (UDP) through to this PC by hand. Only one of the two PCs needs to be reachable, so if the other home's router opens the way in, you can connect to them below.", "", Tone::Plain, x, cy, w, 13.0);
+                cy += c.note("Lantern Link isn't connecting right now, so PCs in other homes can't reach this one.", "warn", Tone::Warn, x, cy, w, 14.0) + 10.0;
+                if !why.is_empty() {
+                    cy += c.note(&why, "", Tone::Plain, x, cy, w, 13.0);
+                }
+                cy - y
+            }) + 18.0;
+        }
+        "refused" | "taken" => {
+            let taken = router == "taken";
+            y += c.card(x, y, w, &mut |c, x, y, w| {
+                let mut cy = y;
+                let (what, how) = if taken {
+                    ("Your router's way in for Lantern Link is already open to another PC in your home, so PCs in other homes can't reach this one yet.",
+                     "Only one PC in a home can be reached this way at a time. To use this one, turn off \"Link with a PC in another home\" on the other PC, and this PC takes over the way in by itself in about a minute. Or, if the other home's router opens the way in, connect to them below.")
+                } else {
+                    ("Your router didn't open the way in, so PCs in other homes can't reach this one yet.", REFUSED)
+                };
+                cy += c.note(what, "router", Tone::Warn, x, cy, w, 14.0) + 10.0;
+                cy += c.note(how, "", Tone::Plain, x, cy, w, 13.0);
                 if home_on {
                     cy += 10.0 + c.note("Linking with your PCs at home still works.", "", Tone::Plain, x, cy + 10.0, w, 13.0);
                 }
@@ -1925,7 +1988,7 @@ fn away_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
         }
         _ => {}
     }
-    if router != "checking" {
+    if router != "checking" && router != "stopped" {
         y += c.card(x, y, w, &mut |c, x, y, w| {
             let mut cy = y;
             c.line("Connect to a PC in another home", x, cy, w, 22.0, 15.0, Weight::Bold, TEXT, Align::Left);
@@ -1975,7 +2038,7 @@ fn settings_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
         c.toggle("Minimize button hides to the tray", tray && b(s, "minimizeToTray"), x, cy, Act::MinTray(!b(s, "minimizeToTray")), None);
         cy += 24.0 + 12.0;
         let note = if tray {
-            "It starts in the tray. The tray menu has Quit, which really closes Lantern Link and stops all sound."
+            "When it starts with Windows, it waits in the tray. The tray menu has Quit, which really closes Lantern Link and stops all sound."
         } else {
             "Windows' tray isn't there right now, so Close quits Lantern Link and stops all sound."
         };
@@ -2240,6 +2303,11 @@ impl App {
             let Ok(exe) = std::env::current_exe() else {
                 return;
             };
+            if in_temp(&exe) {
+                self.engine.set_login_trouble("Lantern Link runs from a temporary folder, probably from inside the .zip, so it can't start with Windows. Quit it, move it out of the .zip to a folder of yours, and open it from there.");
+                self.refresh();
+                return;
+            }
             let value = wide(&format!("\"{}\" --minimized", exe.display()));
             // SAFETY: the user's own Run key, a plain text value.
             let r = unsafe {
@@ -2315,6 +2383,17 @@ impl App {
         self.tray_sign();
     }
 
+    /// A short notice from the tray icon.
+    fn tray_notice(&self, title: &str, text: &str) {
+        let mut d = self.tray_data();
+        d.flags = NIF_INFO;
+        d.info_flags = NIIF_INFO;
+        copy_wide(&mut d.info_title, title);
+        copy_wide(&mut d.info, text);
+        // SAFETY: our own icon.
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) };
+    }
+
     fn tray_remove(&mut self) {
         if self.tray_on {
             let d = self.tray_data();
@@ -2342,15 +2421,10 @@ impl App {
             ShowWindow(self.hwnd, SW_HIDE);
             if !self.told_tray {
                 self.told_tray = true;
-                let mut d = self.tray_data();
-                d.flags = NIF_INFO;
-                d.info_flags = NIIF_INFO;
-                copy_wide(&mut d.info_title, "Lantern Link is still running");
-                copy_wide(
-                    &mut d.info,
+                self.tray_notice(
+                    "Lantern Link is still running",
                     "It keeps sending and playing sound. Click its icon here to open it, or right-click it to quit.",
                 );
-                Shell_NotifyIconW(NIM_MODIFY, &d);
             }
         }
     }
@@ -3052,6 +3126,12 @@ impl App {
             self.hits = hits;
             self.place_edits(&fields, h, if self.showing.is_empty() { 0.0 } else { 44.0 });
         }
+        // The page got shorter than where it was scrolled to.
+        let was = self.scroll;
+        self.clamp_scroll();
+        if self.scroll != was {
+            self.invalidate();
+        }
     }
 
     /// Put Windows' text boxes where this frame drew their places, and
@@ -3185,6 +3265,12 @@ impl App {
                         ShowWindow(self.hwnd, SW_RESTORE);
                     }
                     FlashWindow(self.hwnd, 1);
+                    if IsWindowVisible(self.hwnd) == 0 {
+                        self.tray_notice(
+                            "Another PC wants to pair",
+                            "Click Lantern Link's icon here to type the code it shows.",
+                        );
+                    }
                 }
                 self.paint_now();
                 self.focus(Field::Code);
@@ -3495,6 +3581,31 @@ fn fail(text: &str) -> i32 {
     1
 }
 
+/// What to do when the router says no.
+const REFUSED: &str = "To fix it, turn on UPnP in your router's settings, or let port 47801 (UDP) through to this PC by hand. Only one of the two PCs needs to be reachable, so if the other home's router opens the way in, you can connect to them below.";
+
+/// Where a window of size `want` at (`x`, `y`) goes so it fits in `area`.
+fn fit(x: i32, y: i32, want: (i32, i32), area: Option<&RECT>) -> (i32, i32, i32, i32) {
+    let Some(a) = area else {
+        return (x, y, want.0, want.1);
+    };
+    let w = want.0.min(a.right - a.left);
+    let h = want.1.min(a.bottom - a.top);
+    (
+        x.min(a.right - w).max(a.left),
+        y.min(a.bottom - h).max(a.top),
+        w,
+        h,
+    )
+}
+
+/// Whether a program runs from Windows' temporary folder, as one opened from
+/// inside a .zip does.
+fn in_temp(exe: &std::path::Path) -> bool {
+    let full = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.into());
+    full(exe).starts_with(full(&std::env::temp_dir()))
+}
+
 /// Lantern Link for Windows: one copy at a time, the engine, the window.
 pub fn run() -> i32 {
     let class = wide(CLASS);
@@ -3583,15 +3694,21 @@ pub fn run() -> i32 {
             return fail("Lantern Link couldn't open its window.");
         }
         let k = window_scale(hwnd);
-        SetWindowPos(
-            hwnd,
-            null_mut(),
-            0,
-            0,
-            (1000.0 * k) as i32,
-            (720.0 * k) as i32,
-            0x2 | SWP_NOZORDER | SWP_NOACTIVATE,
-        );
+        // No bigger than the screen it's on, and all of it there.
+        let mut at = RECT::default();
+        GetWindowRect(hwnd, &mut at);
+        let mut mi: crate::video_win::MonitorInfo = std::mem::zeroed();
+        mi.size = std::mem::size_of_val(&mi) as u32;
+        let known = GetMonitorInfoW(MonitorFromWindow(hwnd, 2), &mut mi) != 0;
+        let want = ((1000.0 * k) as i32, (720.0 * k) as i32);
+        let work = RECT {
+            left: mi.work.left,
+            top: mi.work.top,
+            right: mi.work.right,
+            bottom: mi.work.bottom,
+        };
+        let (x, y, w, h) = fit(at.left, at.top, want, known.then_some(&work));
+        SetWindowPos(hwnd, null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
         // A dark title bar, in the rail's color where Windows allows it.
         let dark: i32 = 1;
         DwmSetWindowAttribute(hwnd, 20, (&dark as *const i32).cast(), 4);
@@ -3770,8 +3887,8 @@ fn options() -> Options {
     let dir = config_dir();
     let key = dir.as_ref().map(|d| d.join("link-key"));
     Options {
-        bind: format!("0.0.0.0:{LINK_PORT}"),
-        find_at: vec![SocketAddr::from(([255, 255, 255, 255], LINK_PORT))],
+        bind: format!("0.0.0.0:{HOME_PORT}"),
+        find_at: vec![SocketAddr::from(([255, 255, 255, 255], HOME_PORT))],
         dir,
         make_lock: Box::new(move || {
             let path = key
@@ -3790,7 +3907,7 @@ fn options() -> Options {
         video: crate::video_win::system(),
         sound: SoundSystem::windows(),
         router: RouterLook::Home,
-        router_port: LINK_PORT,
+        router_port: HOME_PORT,
         plat: "windows",
     }
 }

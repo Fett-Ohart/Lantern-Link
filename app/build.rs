@@ -47,6 +47,10 @@ fn qml_in(dir: &str) -> Vec<String> {
 }
 
 fn main() {
+    // The live sound tests need the PipeWire code this script builds. The
+    // Windows app shares sound.rs without it.
+    println!("cargo:rustc-check-cfg=cfg(live_sound)");
+    println!("cargo:rustc-cfg=live_sound");
     let pipewire = pipewire_includes();
     const DIR: &str = "qml/LanternLink";
     // The pretend Link in sim/ is for the tests and pictures only; the app

@@ -59,6 +59,8 @@ fn video() {
 }
 
 fn main() {
+    // Only the Linux app builds what the live sound tests use.
+    println!("cargo:rustc-check-cfg=cfg(live_sound)");
     println!("cargo:rerun-if-changed=res/app.rc");
     println!("cargo:rerun-if-changed=res/app.manifest");
     println!("cargo:rerun-if-changed=res/lantern-link.ico");

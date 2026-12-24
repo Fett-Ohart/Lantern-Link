@@ -1752,6 +1752,62 @@ fn files_it_may_not_open_are_never_written_over() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Windows: something else (a backup, a virus scanner) holds the list of
+/// paired PCs while Lantern Link starts. It's read a moment later, and never
+/// written over.
+#[cfg(windows)]
+#[test]
+fn a_list_another_program_holds_is_read_later() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = folder("held");
+    let a = [7u8; lantern_link::lock::KEY_LEN];
+    let saved = vec![SavedPc::new(a, "Stream PC", "192.168.0.42:47801", false)];
+    let s = Settings {
+        first_run: false,
+        ..Default::default()
+    };
+    write_private(&dir.join("settings.json"), &s.to_json()).unwrap();
+    write_private(&dir.join("pcs.json"), &pcs_json(&saved)).unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(dir.join("pcs.json"))
+        .unwrap();
+    let e = engine_in(&dir, Arc::new(Heard::default()));
+    assert!(snap_trouble(&e).contains("your paired PCs don't show"));
+    drop(held);
+    e.skip(SAVE_AGAIN_US + 1);
+    wait_for("the list to be read", 5, || snap_trouble(&e).is_empty());
+    assert_eq!(e.snapshot()["peers"][0]["name"], "Stream PC");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Windows: an open output keeps the PC awake, so there's none while the
+/// other PC is off.
+#[test]
+fn on_windows_no_output_is_open_while_the_other_pc_is_off() {
+    for (plat, stays) in [("windows", false), ("linux", true)] {
+        let b = pc(&format!("awake-{plat}-b"), "Stream PC");
+        let dir = folder(&format!("awake-{plat}-a"));
+        let heard = Arc::new(Heard::default());
+        let e = engine_on(&dir, pretend_sound(heard.clone()), RouterLook::Off, 0, plat);
+        e.call("rename", &[json!("Desk PC")]);
+        e.call("set", &[json!("firstRun"), json!(false)]);
+        let a = Pc { e, heard, dir };
+        let (at_a, at_b) = (addr(&a), addr(&b));
+        a.e.set_find_at(vec![at_b]);
+        b.e.set_find_at(vec![at_a]);
+        pair(&a, &b);
+        wait_for("the output", 10, || a.e.with(|s| !s.outs.is_empty()));
+        drop(b.e);
+        wait_for("the other PC to be gone", 30, || {
+            a.e.snapshot()["peers"][0]["online"] == json!(false)
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(a.e.with(|s| !s.outs.is_empty()), stays, "{plat}");
+    }
+}
+
 #[test]
 fn a_failed_save_says_why() {
     let dir = folder("savewhy");
@@ -3030,30 +3086,30 @@ fn picked_speakers_that_go_never_become_the_default_ones() {
     let mut sound = pretend_sound(heard.clone());
     let t = there.clone();
     sound.list = Box::new(move || Some(t.lock().unwrap().clone()));
-    let mut other = SavedPc::new([5; 32], "Other", "10.0.0.50:47800", false);
-    other.output = "{out-1}".into();
-    let s = Settings {
-        first_run: false,
-        ..Default::default()
-    };
-    write_private(&dir.join("settings.json"), &s.to_json()).unwrap();
-    write_private(&dir.join("pcs.json"), &pcs_json(&[other])).unwrap();
-    let key = dir.join("link-key");
-    let e = Engine::start(Options {
-        video: crate::video::pretend(),
-        bind: "127.0.0.1:0".into(),
-        find_at: vec![],
-        dir: Some(dir.clone()),
-        make_lock: Box::new(move || {
-            lantern_lock::key_file::load_or_make(&key)
-                .map(|l| Box::new(l) as Box<dyn Lock>)
-                .map_err(|e| e.to_string())
-        }),
-        sound,
-        router: RouterLook::Off,
-        router_port: 0,
-        plat: "windows",
+    let e = engine_on(&dir, sound, RouterLook::Off, 0, "windows");
+    e.call("rename", &[json!("Desk PC")]);
+    e.call("set", &[json!("firstRun"), json!(false)]);
+    // Speakers are only opened while the other PC is on.
+    let b = pc("speakers-b", "Stream PC");
+    let a = Pc { e, heard, dir };
+    let (at_a, at_b) = (addr(&a), addr(&b));
+    a.e.set_find_at(vec![at_b]);
+    b.e.set_find_at(vec![at_a]);
+    pair(&a, &b);
+    let Pc { e, heard, dir } = &a;
+    let id = e.snapshot()["peers"][0]["id"].clone();
+    wait_for("the list of speakers", 5, || {
+        e.snapshot()["outputs"][1] == "Headphones"
     });
+    assert_eq!(
+        e.call("setOutput", &[id, json!(1), json!("{out-1}")]),
+        json!(true)
+    );
+    wait_for("the headphones to be opened", 5, || {
+        let o = heard.opened_out.lock().unwrap();
+        o.last().is_some_and(|(n, _)| n == "{out-1}")
+    });
+    let before = heard.opened_out.lock().unwrap().len();
     let peer = || e.snapshot()["peers"][0].clone();
     wait_for("the list", 5, || {
         peer()["output"] == 1 && e.snapshot()["outputs"][1] == "Headphones"
@@ -3068,11 +3124,8 @@ fn picked_speakers_that_go_never_become_the_default_ones() {
     });
     assert_eq!(peer()["output"], -1);
     std::thread::sleep(Duration::from_secs(1));
-    let opened = heard.opened_out.lock().unwrap().clone();
-    assert!(
-        !opened.is_empty() && opened.iter().all(|(n, _)| n == "{out-1}"),
-        "{opened:?}"
-    );
+    let opened = heard.opened_out.lock().unwrap()[before..].to_vec();
+    assert!(opened.iter().all(|(n, _)| n == "{out-1}"), "{opened:?}");
     // The default ones only when they're picked.
     let id = peer()["id"].clone();
     assert_eq!(
@@ -3083,5 +3136,5 @@ fn picked_speakers_that_go_never_become_the_default_ones() {
         (peer()["output"].as_i64(), peer()["playNote"].as_str()),
         (Some(0), Some(""))
     );
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(dir);
 }
