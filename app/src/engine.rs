@@ -66,6 +66,9 @@ const RETRY_US: u64 = 3_000_000;
 /// How long a sound stream counts as silent after it last was: longer than
 /// it takes to be opened again and be silent again.
 const SILENT_FOR_US: u64 = 8_000_000;
+/// A device that could play for this long does play. Longer than one that
+/// was just opened takes to find out that it can't.
+const FINE_AFTER_US: u64 = 2_000_000;
 /// The most 5 ms blocks read from one device per round (half a second).
 const MAX_BLOCKS_PER_TICK: usize = 100;
 
@@ -201,6 +204,8 @@ struct State {
     /// When a stream (named as in `retry`) last couldn't get its sound, and
     /// why; `None` when it couldn't be opened.
     silent: HashMap<String, (u64, Option<Held>)>,
+    /// Since when each PC's sound could be played here.
+    outs_fine: HashMap<LinkId, u64>,
     seq: HashMap<LinkId, u32>,
     meters: HashMap<LinkId, Meter>,
     devices: Devices,
@@ -1082,10 +1087,15 @@ impl State {
     /// Why this PC doesn't play what one sends. "" when all is well.
     fn play_note(&self, pc: &SavedPc) -> &'static str {
         let out = format!("out:{}", hex(&pc.id().0));
-        if pc.mode.receives() && self.silent(&out) == Some(Some(Held::Wrong)) {
-            "An app uses this sound as its microphone without being pointed at it, so it's kept silent. Pick your microphone in this PC's sound settings."
-        } else {
-            ""
+        match self.silent(&out) {
+            _ if !pc.mode.receives() => "",
+            Some(Some(Held::Wrong)) => {
+                "An app uses this sound as its microphone without being pointed at it, so it's kept silent. Pick your microphone in this PC's sound settings."
+            }
+            Some(_) => {
+                "Lantern Link's sound device isn't ready, so nothing plays. It keeps trying."
+            }
+            None => "",
         }
     }
 
@@ -1244,6 +1254,15 @@ impl State {
             .collect();
         for (k, why) in held {
             self.silent_now(k, Some(why));
+        }
+        let outs = &self.outs;
+        let fine = |id: &LinkId| outs.get(id).is_some_and(|o| o.held().is_none());
+        self.outs_fine.retain(|id, _| fine(id));
+        for id in outs.keys().filter(|id| fine(id)) {
+            let since = *self.outs_fine.entry(*id).or_insert(now);
+            if !self.silent.is_empty() && now.saturating_sub(since) >= FINE_AFTER_US {
+                self.silent.remove(&format!("out:{}", hex(&id.0)));
+            }
         }
         let dead: Vec<String> = self
             .ins
@@ -1997,6 +2016,7 @@ impl Engine {
             sound_live: false,
             retry: HashMap::new(),
             silent: HashMap::new(),
+            outs_fine: HashMap::new(),
             seq: HashMap::new(),
             meters: HashMap::new(),
             devices: Devices::default(),

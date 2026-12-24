@@ -216,7 +216,15 @@ inline int on_setting(void *data, std::uint32_t subject, const char *key, const 
         if (is("target.object")) put(s.object);
         if (is("target.node")) put(s.node);
     }
-    if (w->read_seq != -1) return 0; // told when all of it is read
+    if (w->read_seq != -1) { // told when all of it is read
+        // Other speakers than before: what's joined now is no longer right,
+        // so nothing passes until then.
+        if (w->kind == Watch::Speakers && w->read && s.out != w->now.out && !s.out.empty()) {
+            w->read = false;
+            told(w);
+        }
+        return 0;
+    }
     w->now = s;
     told(w);
     return 0;
