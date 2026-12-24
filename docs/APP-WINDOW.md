@@ -104,7 +104,7 @@ Lantern Audio mix) is `stream`, `personal` or `chat`.
 | Call | Returns | Does |
 | --- | --- | --- |
 | `peer(id)` | object or null | one paired PC |
-| `setMode(id, mode)`, `setSource(id, source)`, `setMix(id, mix)` | bool | false for an unknown PC or value; `lantern` is refused when Lantern Audio isn't running. If Lantern Audio stops while a PC sends one of its mixes, the backend should send everything you hear instead; the window already shows it that way. |
+| `setMode(id, mode)`, `setSource(id, source)`, `setMix(id, mix)` | bool | false for an unknown PC or value; `lantern` is refused when Lantern Audio isn't running. If Lantern Audio stops while a PC sends one of its mixes, nothing is sent until it's back or something else is picked, and `sendNote` says so. |
 | `videoThings()` | object | what can be shown here, read in the background: `{ready, asksScreen, asksWindow, screens, windows, cameras}`; the lists hold `{id, label}`. `asksScreen` and `asksWindow`: the desktop's own dialog picks, so there's no list. Asked once a second while something is being picked. |
 | `videoStart(id, what, thing)` | string | "" when it started, or a plain reason. `thing` is an id from the list, or "" where the desktop asks. |
 | `videoStop(id)`, `videoWatch(id, on)` | bool | stop showing; watch or stop watching (false when nothing is offered) |
