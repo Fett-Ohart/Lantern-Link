@@ -172,18 +172,12 @@ Page {
         width: pg.contentW
         Column {
             width: parent.width; spacing: 14
-            Txt { text: Theme.pcName(pg.link ? pg.link.pairWith : "") + " wants to pair with this PC"; font.pixelSize: 15; font.weight: Font.Bold; width: parent.width; wrapMode: Text.Wrap }
+            Txt { text: (pg.link && pg.link.pairWith !== "the other PC" ? Theme.pcName(pg.link.pairWith) : "The other PC") + " wants to pair with this PC"; font.pixelSize: 15; font.weight: Font.Bold; width: parent.width; wrapMode: Text.Wrap }
             Txt { text: "Type the code shown on " + Theme.pcName(pg.link ? pg.link.pairWith : "") + ":"; color: pg.t.dim; width: parent.width; wrapMode: Text.Wrap }
             CodeBoxes { id: code; onSubmitted: pairBtn.clicked() }
-            // A wrong code can be told later (the real Link asks the other
-            // PC first), so the boxes empty when a try is used up.
-            Connections {
-                target: pg.link
-                function onTriesLeftChanged() { if (pg.step === "code" && pg.link.triesLeft < 3) code.clear() }
-            }
             Note {
                 width: parent.width
-                text: "If you didn't start pairing on that PC, press Not now. Three wrong tries and the code stops working. It works for "
+                text: "If you didn't start pairing on that PC, press Not now. Type only the code Lantern Link shows on your other PC's own screen. It's good for one try and works for "
                       + (pg.link ? Theme.clock(pg.link.secondsLeft) : "5:00") + " more."
             }
             Note { objectName: "add:codeerror"; width: parent.width; tone: "warn"; icon: "warn"; text: pg.link ? pg.link.pairError : ""; visible: text !== "" }

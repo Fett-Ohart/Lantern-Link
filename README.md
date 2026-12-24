@@ -137,7 +137,7 @@ been tested between two real homes yet.
   The code itself is never sent over the network. The two PCs use it to
   prove to each other that they know it (SPAKE2), then swap and remember
   each other's keys (Noise). After that they find each other again without
-  a new code. Three wrong codes end a pairing attempt.
+  a new code. Each code is good for one try.
 - **Locked sound:** every sound packet between paired PCs is sealed
   (ChaCha20-Poly1305) and checked against replays. Over the internet the
   sound is always locked. At home you can choose to turn the lock off for

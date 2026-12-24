@@ -47,7 +47,6 @@ QtObject {
     property string shownCode: ""
     property bool _pairAway: false
     property string pairWith: ""
-    property int triesLeft: 3
     property int secondsLeft: 300
     property string pairError: ""
     readonly property string simCode: "482917"   // the code in this pretend version, shown here or "shown" on the other PC
@@ -142,7 +141,7 @@ QtObject {
                 pairWith = found[i].name
                 _pairAway = false
                 shownCode = simCode
-                pairState = "showing"; triesLeft = 3; secondsLeft = 300; pairError = ""
+                pairState = "showing"; secondsLeft = 300; pairError = ""
                 return true
             }
         }
@@ -178,7 +177,7 @@ QtObject {
         _pairAway = !!overInternet
         pairWith = "the other PC"
         shownCode = simCode
-        pairState = "showing"; triesLeft = 3; secondsLeft = 300; pairError = ""
+        pairState = "showing"; secondsLeft = 300; pairError = ""
         return ""
     }
     function submitCode(code) {
@@ -186,13 +185,8 @@ QtObject {
         var c = String(code).replace(/\s/g, "")
         if (!/^\d{6}$/.test(c)) { pairError = "The code has six digits."; return false }
         if (c === simCode) { _paired(); return true }
-        triesLeft -= 1
-        if (triesLeft <= 0) {
-            pairState = "failed"
-            pairError = "Three wrong tries, so this code has stopped working. To try again, start pairing on the other PC."
-        } else {
-            pairError = "That code didn't match. " + (triesLeft === 1 ? "One more try." : "Two more tries.")
-        }
+        pairState = "failed"
+        pairError = "That code didn't match, or the other PC stopped pairing, so it no longer works. To try again, start pairing on the other PC to get a new code."
         return false
     }
     function _paired() {
@@ -214,20 +208,15 @@ QtObject {
     function simIncoming(otherName) {
         if (!homeOn || firstRun || pairState === "code" || pairState === "showing") return false
         pairWith = otherName; _pairAway = false; shownCode = ""
-        pairState = "code"; triesLeft = 3; secondsLeft = 300; pairError = ""
+        pairState = "code"; secondsLeft = 300; pairError = ""
         return true
     }
     // Pretend only: the other PC types the code shown here, right or wrong.
     function simOtherTyped(right) {
         if (pairState !== "showing") return
         if (right) { _paired(); return }
-        triesLeft -= 1
-        if (triesLeft <= 0) {
-            pairState = "failed"; shownCode = ""
-            pairError = "The code was typed wrong three times on the other PC, so it has stopped working. Start pairing again to get a new code."
-        }
-        // Like the real Link, a wrong try there isn't told here; only the
-        // end of the pairing is.
+        pairState = "failed"; shownCode = ""
+        pairError = "A code that didn't match was typed, so this one has stopped working. Start pairing again to get a new code. If you typed it right, or didn't type it yet, another PC on your network tried."
     }
 
     // ---- Settings --------------------------------------------------------
