@@ -337,8 +337,10 @@ inline void on_global_remove(void *data, std::uint32_t id) {
         drop_node(n->second);
         w->nodes.erase(n);
         // Its number may be given to another.
-        w->now.object.erase(id);
-        w->now.node.erase(id);
+        for (auto *s : {&w->now, &w->reading}) {
+            s->object.erase(id);
+            s->node.erase(id);
+        }
     } else if (w->links.erase(id) + w->monitors.erase(id) == 0) {
         return;
     }
@@ -542,8 +544,10 @@ inline void Watch::follow_default() {
     auto *m = reinterpret_cast<pw_metadata *>(settings);
     if (o) pw_metadata_set_property(m, me, "target.object", "Spa:Id", "-1");
     if (n) pw_metadata_set_property(m, me, "target.node", "Spa:Id", "-1");
-    now.object.erase(me);
-    now.node.erase(me);
+    for (auto *s : {&now, &reading}) {
+        s->object.erase(me);
+        s->node.erase(me);
+    }
     read_soon();
 }
 
