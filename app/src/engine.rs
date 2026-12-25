@@ -28,8 +28,8 @@ use crate::settings::clean_name;
 use crate::sound::{Devices, Held, InKind, SoundIn, SoundOut, SoundSystem, lantern_mix_node};
 use lantern_link::link_api::*;
 use lantern_link::link_udp::UdpLink;
-use lantern_link::loud::Loud;
 use lantern_link::lock::Lock;
+use lantern_link::loud::Loud;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -1807,7 +1807,14 @@ impl State {
             let line = |what: &str, t: &LinkStats| {
                 format!(
                     "  {what}: {} received, {} lost, {} late, ran empty {} times, {} skipped, delay {:.0} ms now and {:.0} ms at most, waiting {:.0} ms\n",
-                    t.received, t.lost, t.late, t.underruns, t.trimmed, t.delay_ms_avg, t.delay_ms_max, t.buffer_ms
+                    t.received,
+                    t.lost,
+                    t.late,
+                    t.underruns,
+                    t.trimmed,
+                    t.delay_ms_avg,
+                    t.delay_ms_max,
+                    t.buffer_ms
                 )
             };
             let here = l.stats(id);

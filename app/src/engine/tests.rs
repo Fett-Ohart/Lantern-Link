@@ -2169,7 +2169,14 @@ fn what_was_picked_is_sent_or_nothing_is() {
         sound.open_in = Box::new(move |k| {
             h.opened_in.lock().unwrap().push(k.clone());
             let (t, since) = (0, Instant::now());
-            Some(Box::new(Quiet(FakeIn { t, since, heard: Arc::default() }, quiet.clone())))
+            Some(Box::new(Quiet(
+                FakeIn {
+                    t,
+                    since,
+                    heard: Arc::default(),
+                },
+                quiet.clone(),
+            )))
         });
         let p = play.clone();
         sound.open_out = Box::new(move |_, _| {
@@ -2290,6 +2297,11 @@ fn off_ends_the_connection_on_both_pcs_until_its_switched_on_again() {
     a.e.call("setMode", &[json!(id), json!("both")]);
     wait_for("it to come back", 10, || online(&a) && online(&b));
     assert_eq!(snap(&b)["peers"][0]["offThere"], false);
+    // Sound flows again, so both ends have finished connecting.
+    let before = b.heard.played.load(Ordering::Relaxed);
+    wait_for("sound again", 10, || {
+        b.heard.played.load(Ordering::Relaxed) > before + 4800
+    });
     // Closing Lantern Link says so too.
     drop(a);
     wait_for("the other to know at once", 3, || !online(&b));
@@ -2299,7 +2311,9 @@ fn off_ends_the_connection_on_both_pcs_until_its_switched_on_again() {
 fn a_howl_is_stopped_until_play_again() {
     let (a, b) = two("howl");
     pair(&a, &b);
-    wait_for("sound", 10, || b.heard.played.load(Ordering::Relaxed) > 48_000);
+    wait_for("sound", 10, || {
+        b.heard.played.load(Ordering::Relaxed) > 48_000
+    });
     let peer = |k: &str| snap(&b)["peers"][0][k].clone();
     assert_eq!(peer("tooLoud"), false);
     a.heard.howls.store(true, Ordering::Relaxed);
