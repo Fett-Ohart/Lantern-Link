@@ -2110,6 +2110,8 @@ impl LinkTransport for UdpLink {
         }
         let addr = p.addr;
         p.unpair();
+        // Paired again later, it isn't "Off" any more.
+        self.off.remove(&peer);
         for pkt in out {
             let _ = self.send_to(addr, &pkt);
         }
@@ -4710,6 +4712,17 @@ mod tests {
         assert!(settle_udp(&mut a, &mut b, |a, b| a.peers[&bi].ready()
             && b.peers[&ai].ready()));
         assert!(!b.off_there(ai));
+    }
+
+    /// Removing a PC that was switched off lifts "Off" too, or pairing with
+    /// it again could never finish.
+    #[test]
+    fn a_removed_pc_isnt_off_any_more() {
+        let (mut a, b) = ready_pair();
+        let bi = b.id();
+        a.set_off(bi, true);
+        a.forget(bi).unwrap();
+        assert!(!a.off.contains(&bi));
     }
 
     /// What a PC wants is asked again with every new session (it may have

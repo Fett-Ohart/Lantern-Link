@@ -1115,7 +1115,7 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
             } else if b(p, "offThere") {
                 "Not connected · closed or switched off on that PC"
             } else {
-                "Not on right now · reconnects by itself"
+                "Not on, or switched off there · reconnects by itself"
             }
         } else if paused {
             "Paused"

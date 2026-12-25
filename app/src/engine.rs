@@ -1031,7 +1031,7 @@ impl State {
                         .is_some_and(|p| p.away)
                 };
                 if let Some(s) = self.saved_mut(id) {
-                    let before = (s.key, s.address.clone(), s.name.clone(), s.away);
+                    let before = (s.key, s.address.clone(), s.name.clone(), s.away, s.mode);
                     s.key = key;
                     if ours {
                         s.name = clean_name(&name);
@@ -1046,7 +1046,7 @@ impl State {
                     }
                     // Only write the file when something changed, not on
                     // every reconnect.
-                    if before != (s.key, s.address.clone(), s.name.clone(), s.away) {
+                    if before != (s.key, s.address.clone(), s.name.clone(), s.away, s.mode) {
                         self.save_pcs();
                     }
                 } else if ours {
@@ -1542,8 +1542,13 @@ impl State {
         }
         // Play what paired PCs send, when this PC is set to play it.
         let clock = self.link.as_ref().map(|l| l.clock()).unwrap_or(now);
-        self.loud
-            .retain(|id, _| plans.iter().any(|p| p.id == *id && p.plays));
+        // (One that was stopped stays stopped, through a dropout or a pause
+        // too, until "Play again".)
+        let saved = &self.saved;
+        self.loud.retain(|id, l| {
+            plans.iter().any(|p| p.id == *id && p.plays)
+                || (l.tripped() && saved.iter().any(|pc| pc.id() == *id && pc.mode.receives()))
+        });
         for p in &plans {
             while let Some(mut b) = self.link.as_mut().and_then(|l| l.play(p.id, clock)) {
                 if !p.plays {

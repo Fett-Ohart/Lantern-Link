@@ -57,7 +57,7 @@ Card {
                                                                       : "Off · linking with my PCs at home is off")
                                                         : pc.peer.mode === "off" ? "Not connected · switched off here"
                                                         : pc.peer.offThere === true ? "Not connected · closed or switched off on that PC"
-                                                        : "Not on right now · reconnects by itself")
+                                                        : "Not on, or switched off there · reconnects by itself")
                           : pc.peer.paused ? "Paused"
                           : "● Connected"
                 }
