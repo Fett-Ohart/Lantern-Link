@@ -17,12 +17,15 @@ pub(super) struct Heard {
     pub loudest: Mutex<i16>,
     opened_in: Mutex<Vec<InKind>>,
     opened_out: Mutex<Vec<(String, String)>>,
+    /// The microphone howls: as loud as it gets.
+    howls: AtomicBool,
 }
 
 /// A pretend device: a loud square wave, one 5 ms block every 5 ms.
 struct FakeIn {
     t: u64,
     since: Instant,
+    heard: Arc<Heard>,
 }
 impl SoundIn for FakeIn {
     fn take_block(&mut self) -> Option<Vec<i16>> {
@@ -30,10 +33,15 @@ impl SoundIn for FakeIn {
             return None;
         }
         self.t += 1;
-        let v = if self.t.is_multiple_of(2) {
-            8000
+        let loud = if self.heard.howls.load(Ordering::Relaxed) {
+            32_000
         } else {
-            -8000
+            8000
+        };
+        let v = if self.t.is_multiple_of(2) {
+            loud
+        } else {
+            -loud
         };
         Some(vec![v; BLOCK_SAMPLES])
     }
@@ -61,6 +69,7 @@ fn pretend_sound(heard: Arc<Heard>) -> SoundSystem {
             Some(Box::new(FakeIn {
                 t: 0,
                 since: Instant::now(),
+                heard: h_in.clone(),
             }) as Box<dyn SoundIn>)
         }),
         open_out: Box::new(move |name, label| {
@@ -2160,7 +2169,7 @@ fn what_was_picked_is_sent_or_nothing_is() {
         sound.open_in = Box::new(move |k| {
             h.opened_in.lock().unwrap().push(k.clone());
             let (t, since) = (0, Instant::now());
-            Some(Box::new(Quiet(FakeIn { t, since }, quiet.clone())))
+            Some(Box::new(Quiet(FakeIn { t, since, heard: Arc::default() }, quiet.clone())))
         });
         let p = play.clone();
         sound.open_out = Box::new(move |_, _| {
@@ -2260,4 +2269,51 @@ fn what_was_picked_is_sent_or_nothing_is() {
         // (One that couldn't be opened is tried again after three seconds.)
         wait_for("it to play", 7, || played().is_empty());
     }
+}
+
+#[test]
+fn off_ends_the_connection_on_both_pcs_until_its_switched_on_again() {
+    let (a, b) = two("off");
+    let id = pair(&a, &b);
+    let online = |p: &Pc| snap(p)["peers"][0]["online"] == true;
+    wait_for("both to be online", 10, || online(&a) && online(&b));
+    a.e.call("setMode", &[json!(id), json!("off")]);
+    wait_for("both to show it", 3, || !online(&a) && !online(&b));
+    wait_for("why", 3, || snap(&b)["peers"][0]["offThere"] == true);
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(!online(&a) && !online(&b), "it doesn't come back by itself");
+    assert_eq!(
+        snap(&b)["peers"].as_array().unwrap().len(),
+        1,
+        "still paired"
+    );
+    a.e.call("setMode", &[json!(id), json!("both")]);
+    wait_for("it to come back", 10, || online(&a) && online(&b));
+    assert_eq!(snap(&b)["peers"][0]["offThere"], false);
+    // Closing Lantern Link says so too.
+    drop(a);
+    wait_for("the other to know at once", 3, || !online(&b));
+}
+
+#[test]
+fn a_howl_is_stopped_until_play_again() {
+    let (a, b) = two("howl");
+    pair(&a, &b);
+    wait_for("sound", 10, || b.heard.played.load(Ordering::Relaxed) > 48_000);
+    let peer = |k: &str| snap(&b)["peers"][0][k].clone();
+    assert_eq!(peer("tooLoud"), false);
+    a.heard.howls.store(true, Ordering::Relaxed);
+    wait_for("the howl to be stopped", 5, || peer("tooLoud") == true);
+    assert!(peer("playNote").as_str().unwrap().contains("Play again"));
+    std::thread::sleep(Duration::from_millis(300));
+    *b.heard.loudest.lock().unwrap() = 0;
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(*b.heard.loudest.lock().unwrap(), 0, "silence");
+    a.heard.howls.store(false, Ordering::Relaxed);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(b.e.call("playAgain", &[json!(peer("id"))]), json!(true));
+    wait_for("the sound again", 5, || {
+        *b.heard.loudest.lock().unwrap() >= 7000
+    });
+    assert_eq!(peer("tooLoud"), false);
 }

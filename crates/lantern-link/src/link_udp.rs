@@ -49,6 +49,8 @@ const CALM_BLOCKS_MAX: u64 = 12_000;
 const TRIM_SLACK: usize = 12;
 /// How often (in blocks played, 1 s) unneeded extra sound is trimmed.
 const SETTLE_BLOCKS: u64 = 200;
+/// The delay shown is about the last two seconds'.
+const DELAY_BLOCKS: u64 = 400;
 /// Longest run of missing blocks filled with silence (1 s). A bigger jump in
 /// the sequence numbers skips straight to the next block that arrived, so a
 /// broken or hostile sender can't make this PC play silence for days.
@@ -66,6 +68,10 @@ const PING_PLAIN_OK: u8 = 1;
 /// should send it. Without it nothing is sent, so a PC set to Off or Send
 /// only gets no sound at all.
 const PING_WANTS: u8 = 2;
+/// Set in the last pings to a PC that was switched off here: the connection
+/// ends, the pairing stays. (Copies that don't know it see this PC go
+/// quiet.)
+const PING_OFF: u8 = 4;
 /// Most PCs kept in the list at once, so a flood of made-up PCs can't use up
 /// memory. A PC that hasn't paired and has been quiet for STALE_US makes room.
 const MAX_PEERS: usize = 32;
@@ -185,7 +191,7 @@ pub(crate) struct Buffer {
     blocks: BTreeMap<u32, Block>,
     playing: bool,
     pub(crate) stats: LinkStats,
-    delay_sum: f64,
+    /// Blocks the shown delay is averaged over so far (see DELAY_BLOCKS).
     delay_count: u64,
     /// Blocks to hold back before playing; adapts to the connection.
     target: usize,
@@ -257,7 +263,6 @@ impl Default for Buffer {
             blocks: BTreeMap::new(),
             playing: false,
             stats: LinkStats::default(),
-            delay_sum: 0.0,
             delay_count: 0,
             target: TARGET_DEPTH,
             calm: 0,
@@ -430,9 +435,11 @@ impl Buffer {
             // When the sender made it, on this PC's clock.
             let sent_here = b.sent_us as i128 - offset as i128;
             let d = ((now as i128 - sent_here).max(0) as f64) / 1000.0;
-            self.delay_sum += d;
-            self.delay_count += 1;
-            self.stats.delay_ms_avg = self.delay_sum / self.delay_count as f64;
+            // The delay lately, not since the PCs connected: that average
+            // would still show a bad moment an hour later.
+            self.delay_count = (self.delay_count + 1).min(DELAY_BLOCKS);
+            self.stats.delay_ms_avg +=
+                (d - self.stats.delay_ms_avg) / self.delay_count as f64;
             self.stats.delay_ms_max = self.stats.delay_ms_max.max(d);
             return Some(b);
         }
@@ -538,6 +545,9 @@ struct Peer {
     /// The other PC said it plays this PC's sound (see `PING_WANTS`). No
     /// sound goes to it until it says so.
     wants: bool,
+    /// The other PC switched this one off: it isn't gone, and won't answer
+    /// until it's switched on again there.
+    off_there: bool,
     buffer: Buffer,
     /// Recent (round trip, clock difference) measurements, in microseconds.
     pings: Vec<(u64, i64)>,
@@ -581,6 +591,7 @@ impl Peer {
             opened: 0,
             plain_ok: false,
             wants: false,
+            off_there: false,
             buffer: Buffer::default(),
             pings: Vec::new(),
             last_ping: 0,
@@ -610,6 +621,7 @@ impl Peer {
     /// may have restarted with other choices), so nothing goes to it until
     /// its first ping, and this PC pings it at once.
     fn new_session(&mut self) {
+        self.off_there = false;
         self.wants = false;
         self.plain_ok = false;
         self.last_ping = 0;
@@ -649,6 +661,16 @@ impl Peer {
             self.failed_ask = Some(a.ask);
         }
         self.confirm = None;
+    }
+
+    /// End the session, and keep the key.
+    fn hang_up(&mut self) {
+        self.session = None;
+        self.handshake = None;
+        self.maybe = None;
+        self.reply_cache = None;
+        self.wants = false;
+        self.reset_sound();
     }
 
     /// Drop the saved key and session: not paired any more.
@@ -700,6 +722,8 @@ pub struct UdpLink {
     /// ping. `None` until the app first says (see `set_wants_sound`): such
     /// a copy takes sound from every paired PC, as copies did before.
     wants_sound: Option<HashSet<LinkId>>,
+    /// Paired PCs switched off here: no session, nothing sent, no answers.
+    off: HashSet<LinkId>,
     /// Addresses whose last session start the lock turned down, and when.
     held_starts: HashMap<SocketAddr, u64>,
     /// Session starts checked by the lock in the second that began at
@@ -760,6 +784,7 @@ impl UdpLink {
             allow_home: true,
             lock_sound: true,
             wants_sound: None,
+            off: HashSet::new(),
             held_starts: HashMap::new(),
             start_budget: (0, 0),
             last_version_answer: 0,
@@ -848,6 +873,46 @@ impl UdpLink {
             self.wants_sound = Some(HashSet::new());
             self.ping_soon(None);
         }
+    }
+
+    /// End the connection to a paired PC and keep it ended (the pairing
+    /// stays), or let it start again. The other PC is told.
+    pub fn set_off(&mut self, peer: LinkId, off: bool) {
+        if !off {
+            if self.off.remove(&peer)
+                && let Some(p) = self.peers.get_mut(&peer)
+            {
+                // Now, not at the next try.
+                p.hs_sent = 0;
+            }
+            return;
+        }
+        if !self.off.insert(peer) {
+            return;
+        }
+        let (me, now) = (self.id, self.clock());
+        let flags = self.ping_flags(peer) & !PING_WANTS | PING_OFF;
+        let hello = self.hello_body();
+        let Some(p) = self.peers.get_mut(&peer) else {
+            return;
+        };
+        let mut body = now.to_le_bytes().to_vec();
+        body.push(flags);
+        body.extend_from_slice(&hello);
+        // Three times, as one can go missing.
+        let bye: Vec<Vec<u8>> = (0..3)
+            .filter_map(|_| seal(me, p, Kind::Ping, &body))
+            .collect();
+        let addr = p.addr;
+        p.hang_up();
+        for b in bye {
+            let _ = self.send_to(addr, &b);
+        }
+    }
+
+    /// The other PC switched this one off.
+    pub fn off_there(&self, peer: LinkId) -> bool {
+        self.peers.get(&peer).is_some_and(|p| p.off_there)
     }
 
     /// What this copy tells `peer` in its pings.
@@ -1080,6 +1145,9 @@ impl UdpLink {
                 p.session = None;
                 p.hs_sent = 0;
                 p.reply_cache = None;
+            }
+            if self.off.contains(&id) {
+                continue;
             }
             // A session with a saved key, started (again) when there isn't
             // one, until the other PC answers.
@@ -1577,6 +1645,8 @@ impl UdpLink {
                 p.info.state = p.resting();
                 self.events.push(LinkEvent::PairingFailed(sender));
             }
+            // Switched off here: not even a no.
+            Kind::SessionInit | Kind::SessionReply if self.off.contains(&sender) => {}
             Kind::SessionInit => {
                 let p = self.peers.get_mut(&sender).unwrap();
                 let Some(key) = p.key else {
@@ -1836,6 +1906,12 @@ impl UdpLink {
                 let flags = body[8];
                 p.plain_ok = flags & PING_PLAIN_OK != 0;
                 p.wants = flags & PING_WANTS != 0;
+                if flags & PING_OFF != 0 {
+                    p.hang_up();
+                    p.off_there = true;
+                    p.hs_sent = now.max(1);
+                    return;
+                }
                 let mut b = body[..8].to_vec();
                 b.extend_from_slice(&now.to_le_bytes());
                 if let Some(pkt) = seal(me, p, Kind::Pong, &b) {
@@ -4614,6 +4690,26 @@ mod tests {
         assert_eq!(b.stats(ai).received, received);
         // a never said which sound it plays, so it takes all, as before.
         assert!(b.peer_wants_sound(ai));
+    }
+
+    /// Switched off here, a PC gets and gives nothing, and it stays that way
+    /// until it's switched on again; the pairing holds.
+    #[test]
+    fn a_pc_switched_off_is_let_go_and_comes_back() {
+        let (mut a, mut b) = ready_pair();
+        let (ai, bi) = (a.id(), b.id());
+        a.set_off(bi, true);
+        assert!(settle_udp(&mut a, &mut b, |_, b| b.off_there(ai)));
+        assert!(!a.peers[&bi].ready() && !b.peers[&ai].ready());
+        // b knocks (it's told to right away here): no answer, no session.
+        b.peers.get_mut(&ai).unwrap().hs_sent = 0;
+        assert!(!settle_udp(&mut a, &mut b, |a, b| a.peers[&bi].ready()
+            || b.peers[&ai].ready()));
+        assert!(a.peers[&bi].key.is_some() && b.peers[&ai].key.is_some());
+        a.set_off(bi, false);
+        assert!(settle_udp(&mut a, &mut b, |a, b| a.peers[&bi].ready()
+            && b.peers[&ai].ready()));
+        assert!(!b.off_there(ai));
     }
 
     /// What a PC wants is asked again with every new session (it may have

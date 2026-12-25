@@ -73,7 +73,7 @@ shows up through the properties. `revision` goes up whenever `peers` or
 | `style` | string | the saved look: `midnight`, `ember`, `daylight` or `console` |
 | `metering` | bool | set by the window: true only while Your PCs is on screen and a paired PC is online, not paused and not set to Off. False while hidden, minimized or on another page, so meters stop. |
 | `revision`, `levelTick` | int | change counters for redraws |
-| `peers` | list | paired PCs: `{id, name, online, paused, mode, source, mic, mix, output, delayMs, away, locked}`; `away` is true for a PC in another home (its sound is always locked); `locked` (optional) is whether its sound is locked right now, which needs both PCs to turn the lock off before it's false. Without it the card goes by `lockOn`. `mic` and `output` are -1 while the one picked isn't there; nothing else is used in its place. `sendNote` (optional) is a sentence on why no sound is sent, when something on this PC is in the way: the microphone picked was unplugged, or the app is one kept only by its file name. `playNote` (optional) is the same for sound that comes in. |
+| `peers` | list | paired PCs: `{id, name, online, paused, mode, source, mic, mix, output, delayMs, away, locked}`; `away` is true for a PC in another home (its sound is always locked); `locked` (optional) is whether its sound is locked right now, which needs both PCs to turn the lock off before it's false. Without it the card goes by `lockOn`. `mic` and `output` are -1 while the one picked isn't there; nothing else is used in its place. `sendNote` (optional) is a sentence on why no sound is sent, when something on this PC is in the way: the microphone picked was unplugged, or the app is one kept only by its file name. `playNote` (optional) is the same for sound that comes in. `tooLoud` (optional) is true while its sound is stopped for being dangerously loud (the card offers Play again). `offThere` (optional) is true when that PC said it was closed or switched this one off. |
 | `found` | list | unpaired PCs at home running Lantern Link: `{id, name}` |
 | `mics`, `outputs` | list of strings | microphones to send, outputs to play on |
 | `pairState` | string | `idle`, `showing` (this PC started pairing with Pair or Connect: show `shownCode` for the other PC to type), `code` (another PC asked to pair: type the code it shows; the window opens Add a PC and comes up from the tray, a minimized state or behind other windows), `done`, `failed`. This is the way round the Link core pairs: the PC that starts shows the code. Only one pairing runs at a time: a second request is refused while one is `showing` or `code`, and none is taken while the welcome page is up. |
@@ -90,7 +90,9 @@ shows up through the properties. `revision` goes up whenever `peers` or
 | `trouble` | string | a plain sentence when something needs the person to know, else "": Link can't run (its network port is taken, say), changes couldn't be saved, or the start-at-login entry couldn't be written. Your PCs shows it. |
 | `soundWorks` | bool | false when this PC's sound system couldn't be reached. Your PCs says so; paired PCs stay paired. |
 
-`mode` is `send`, `receive`, `both` or `off`. `source` (what this PC sends)
+`mode` is `send`, `receive`, `both` or `off`. Off ends the connection to that
+PC (it stays paired, and both sides show it), so the card keeps this choice
+while the PC isn't connected. `source` (what this PC sends)
 is `all` (everything you hear), `apps`, `mic` or `lantern`. `mix` (which
 Lantern Audio mix) is `stream`, `personal` or `chat`.
 
@@ -102,6 +104,7 @@ Lantern Audio mix) is `stream`, `personal` or `chat`.
 | `setMode(id, mode)`, `setSource(id, source)`, `setMix(id, mix)` | bool | false for an unknown PC or value; `lantern` is refused when Lantern Audio isn't running. If Lantern Audio stops while a PC sends one of its mixes, nothing is sent until it's back or something else is picked, and `sendNote` says so. |
 | `setMic(id, index)`, `setOutput(id, index)` | bool | index into `mics` / `outputs`; the working one also passes on the id of the device shown there, and picks nothing when the list has changed since |
 | `setPaused(id, on)` | bool | pause one PC's sound |
+| `playAgain(id)` | bool | play a PC's sound again that was stopped for being dangerously loud (`tooLoud`) |
 | `remove(id)` | bool | forget a paired PC and its keys (the window asks first) |
 | `level(id, channel)` | number 0..1 | meter level for a connected PC, 0 when paused or off |
 | `rename(text)` | string | strips control characters, trims, keeps 40 characters; empty means "Lantern PC"; returns the name kept |
