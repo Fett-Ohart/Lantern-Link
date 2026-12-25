@@ -8,9 +8,9 @@ Written December 25, 2026. A short note for picking the work back up. The
 | Branch | What it is |
 | --- | --- |
 | `main` | The public Linux code, sound only. |
-| `windows` | The public Windows code, sound only. |
+| `windows` | The public Windows code, sound only, with the pairing fix. |
 | `pairing-one-try` | `main` plus the pairing fix. Ready to merge. |
-| `windows-0.1.1` | `windows` plus the pairing fix. Ready to become the next Windows download. |
+| `windows-0.1.1`, `windows-release` | The same as `windows`. The Windows 0.1.1 download was built from it. |
 | `video-test-5` | **The newest Linux code:** sound and video, with the pairing fix. |
 | `video-test-5-windows` | **The newest Windows code:** the same, for Windows. |
 
@@ -31,17 +31,13 @@ Every test passes on the newest branches, but only between pretend PCs.
 
 ## What's broken or not finished
 
-- **Pairing in `main`, `windows` and the 0.1.0 Windows download is weaker than
-  it should be.** Until a new download is out, only pair PCs on a home network
-  where you trust everyone. The other four branches above have the fix.
-- **The 0.1.0 Windows download can pick up a different microphone or speaker
-  than the one you chose,** for example when yours is unplugged. That's fixed on
-  `windows` and everything after it.
-- The 0.1.0 Windows download doesn't find Linux PCs by itself when pairing. You
-  have to type the address. That's fixed on `windows-0.1.1` and
-  `video-test-5-windows`.
-- `windows` and the 0.1.0 Windows download can freeze or stop when the PC wakes
-  from sleep, and can keep the PC awake. That's fixed on the same two branches.
+- **Pairing in `main` is weaker than it should be.** Until `pairing-one-try` is
+  merged, only pair PCs with it on a home network where you trust everyone. All
+  the other branches above have the fix.
+- **The old 0.1.0 Windows download has the same pairing problem,** can pick up a
+  different microphone or speaker than the one you chose, and can freeze or stop
+  when the PC wakes from sleep. Use 0.1.1 or newer from the
+  [Releases page](https://github.com/Fett-Ohart/Lantern-Link/releases).
 - Not tried yet: a real Windows PC, video between two real PCs, real graphics
   cards and cameras, two-way sound between two real PCs, and two homes over the
   internet.
@@ -51,7 +47,7 @@ Every test passes on the newest branches, but only between pretend PCs.
 
 ## What's next
 
-1. Merge `pairing-one-try` and `windows-0.1.1`, and put out Windows 0.1.1.
+1. Merge `pairing-one-try` into `main`.
 2. Try video test 5 between two real PCs.
 3. Try the Windows app on a real Windows PC.
 4. Merge the video work and make the first Linux download.

@@ -22,7 +22,7 @@ can use it to:
 
 > **Early, not released yet.** On Linux there is no download yet, so for
 > now you build it yourself (see [The app](#the-app)). For Windows there is
-> an [early test download](https://github.com/Fett-Ohart/Lantern-Link/releases/tag/link-windows-v0.1.0-early), not signed yet. The app runs on the real Link
+> an [early test download](https://github.com/Fett-Ohart/Lantern-Link/releases/tag/windows-v0.1.1-early), not signed yet. The app runs on the real Link
 > code and works, but it still has [known issues](#known-issues), and help
 > is welcome (see [How to help](#how-to-help)). The shared Lantern Link code
 > (pairing, the lock and the sound link), its test app and the standalone
@@ -80,7 +80,7 @@ pictures are taken from the real window, with made-up PCs.
 | <img src="assets/app/welcome.png" alt="Welcome: name this PC and two plain choices"> | <img src="assets/app/your-pcs-windows.png" alt="A preview of the planned Windows version, where you would pick where each PC plays the sound. Today's app runs on Linux, where received sound comes in on its own sound device"> |
 
 The Windows picture is a preview of the planned design. The first
-[early Windows test version](https://github.com/Fett-Ohart/Lantern-Link/releases/tag/link-windows-v0.1.0-early) is out, and it may look different. On
+[early Windows test version](https://github.com/Fett-Ohart/Lantern-Link/releases/tag/windows-v0.1.1-early) is out, and it may look different. On
 Linux, sound from another PC comes in on its own sound device,
 named after that PC, which apps like OBS can pick.
 
