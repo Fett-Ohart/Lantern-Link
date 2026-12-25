@@ -413,6 +413,7 @@ enum Act {
     Output(String),
     App(String),
     Pause(String, bool),
+    PlayAgain(String),
     Remove(String),
     RemoveYes(String),
     Keep,
@@ -1109,8 +1110,12 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
         let state = if !online {
             if kind_off {
                 if away { "Off · linking with a PC in another home is off" } else { "Off · linking with my PCs at home is off" }
+            } else if mode == "off" {
+                "Not connected · switched off here"
+            } else if b(p, "offThere") {
+                "Not connected · closed or switched off on that PC"
             } else {
-                "Not on right now · reconnects by itself"
+                "Not on, or switched off there · reconnects by itself"
             }
         } else if paused {
             "Paused"
@@ -1131,15 +1136,16 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
         }
         cy += 20.0 + 14.0;
         let lx = x + LABEL_W + 8.0;
-        if online {
+        // (Off ends the connection, so the choice has to stay to come back.)
+        if online || (mode == "off" && !kind_off) {
             c.line("This PC", x, cy, LABEL_W, 36.0, 13.0, Weight::Regular, DIM, Align::Left);
             let modes = [("send", "Sends to it"), ("receive", "Receives from it"), ("both", "Both"), ("off", "Off")];
             let pid = id.to_string();
             let (h, ex) = c.choice(&modes, &mode, lx, cy, w - LABEL_W - 8.0 - 32.0, &|k| Act::Mode(pid.clone(), k.into()));
-            let help = format!("Pick whether this PC sends its sound to {name}, plays the sound it sends, or both at once. Off keeps the pairing, but no sound goes either way.");
+            let help = format!("Pick whether this PC sends its sound to {name}, plays the sound it sends, or both at once. Off ends the connection to that PC. It stays paired and doesn't come back by itself.");
             c.info(&format!("direction:{id}"), &help, ex + 8.0, cy + h - 27.0);
             cy += h + 14.0;
-            if sending {
+            if online && sending {
                 c.line("Send", x, cy, LABEL_W, 36.0, 13.0, Weight::Regular, DIM, Align::Left);
                 let sources = [("all", "Everything you hear"), ("apps", "One app"), ("mic", "A microphone")];
                 let (h, ex) = c.choice(&sources, &source, lx, cy, w - LABEL_W - 8.0 - 32.0, &|k| Act::Source(pid.clone(), k.into()));
@@ -1188,7 +1194,7 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
                 }
                 cy += 4.0;
             }
-            if receiving {
+            if online && receiving {
                 c.line("Plays on", x, cy, LABEL_W, 34.0, 13.0, Weight::Regular, DIM, Align::Left);
                 let outs = s["outputs"].as_array().cloned().unwrap_or_default();
                 // -1: the ones picked aren't there.
@@ -1204,6 +1210,10 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
                 let why = s_of(p, "playNote");
                 if !why.is_empty() && !paused {
                     cy += c.note(why, "", Tone::Warn, lx, cy, (w - LABEL_W - 8.0).min(600.0), 13.0) + 8.0;
+                }
+                if b(p, "tooLoud") {
+                    c.pill("Play again", "play", true, lx, cy, 36.0, Act::PlayAgain(pid.clone()));
+                    cy += 36.0 + 10.0;
                 }
                 cy += c.note("Pick where this PC plays the sound. For OBS, pick a virtual cable.", "", Tone::Plain, lx, cy, (w - LABEL_W - 8.0).min(600.0), 13.0) + 14.0;
             }
@@ -2159,6 +2169,9 @@ impl App {
             }
             Act::Pause(id, on) => {
                 self.call("setPaused", json!([id, on]));
+            }
+            Act::PlayAgain(id) => {
+                self.call("playAgain", json!([id]));
             }
             Act::Remove(id) => self.confirm = Some(id),
             Act::RemoveYes(id) => {

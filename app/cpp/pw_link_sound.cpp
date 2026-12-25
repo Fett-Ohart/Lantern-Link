@@ -441,6 +441,11 @@ void on_core_error(void *data, uint32_t, int, int, const char *) {
     api().signal(l->loop, false);
 }
 
+// How big the pieces of sound may be (about 21 ms). The smallest piece any
+// program asks for is what the whole PC's sound then runs at. Asking for 5 ms
+// made a busy PC's sound crackle, on both ends.
+constexpr const char *kPiece = "1024/48000";
+
 } // namespace
 
 // target "" means the default output (with capture_sink) or the default
@@ -461,7 +466,7 @@ void *ll_capture_new(const char *target, int capture_sink) {
         PW_KEY_APP_NAME, "Lantern Link",
         PW_KEY_NODE_NAME, "lantern_link.send",
         PW_KEY_NODE_DESCRIPTION, "Lantern Link (sending)",
-        PW_KEY_NODE_LATENCY, "240/48000",
+        PW_KEY_NODE_LATENCY, kPiece,
         nullptr);
     if (props && target && *target) {
         // A chosen device: stay on it, don't wander to another.
@@ -490,7 +495,7 @@ void *ll_sink_new(const char *node_name, const char *description, const char *st
         PW_KEY_APP_NAME, "Lantern Link",
         PW_KEY_NODE_NAME, node_name,
         PW_KEY_NODE_DESCRIPTION, description && *description ? description : "Lantern Link",
-        PW_KEY_NODE_LATENCY, "240/48000",
+        PW_KEY_NODE_LATENCY, kPiece,
         nullptr);
     auto flags = static_cast<pw_stream_flags>(PW_STREAM_FLAG_MAP_BUFFERS);
     if (props) a.props_set(props, PW_KEY_PRIORITY_SESSION, stand_in && *stand_in ? kLast : kBeforeLast);
@@ -506,7 +511,7 @@ void *ll_source_new(const char *node_name, const char *description, const char *
         PW_KEY_APP_NAME, "Lantern Link",
         PW_KEY_NODE_NAME, node_name,
         PW_KEY_NODE_DESCRIPTION, description && *description ? description : "Lantern Link",
-        PW_KEY_NODE_LATENCY, "240/48000",
+        PW_KEY_NODE_LATENCY, kPiece,
         nullptr);
     auto flags = static_cast<pw_stream_flags>(PW_STREAM_FLAG_MAP_BUFFERS);
     if (props) a.props_set(props, PW_KEY_PRIORITY_SESSION, stand_in && *stand_in ? kLast : kBeforeLast);

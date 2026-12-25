@@ -10,7 +10,8 @@
 #      notes itself.
 #   2. Push that commit to the branch "windows-release".
 #   3. This workflow runs the tests, builds the .exe (and a .zip of it),
-#      adds SHA256SUMS and makes a draft release with all of it attached.
+#      starts it on real Windows machines, and only if it stays open there
+#      makes a draft release with it and SHA256SUMS attached.
 #      A dash after the version (windows-v0.2.0-early) makes a pre-release.
 #   4. The project owner opens the draft on the Releases page and presses
 #      Publish. Nothing is public until then, and the tag is made then.
@@ -19,6 +20,13 @@
 #
 # "Run workflow" on the Actions page only builds and checks; it never
 # makes a release.
+#
+# Rust is held at RUST below on purpose. Newer ones keep each thread's own
+# data the Windows way, and the MinGW linker here (binutils 2.41) then lists
+# those places as addresses to move. Windows moves them, and the program
+# crashes before its first line; Wine loads it where it was linked, so it
+# runs fine there. 0.1.1 went out like that. The "no wrong addresses" step
+# and the start on real Windows catch it if RUST is raised too early.
 name: Release (Windows)
 
 on:
@@ -29,6 +37,9 @@ on:
 permissions:
   contents: read
 
+env:
+  RUST: "1.90"
+
 concurrency:
   group: release-windows-${{ github.ref }}
   cancel-in-progress: false
@@ -37,8 +48,10 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    permissions:
-      contents: write   # only the last step uses it, to make the draft
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      name: ${{ steps.version.outputs.name }}
+      notes: ${{ steps.version.outputs.notes }}
     steps:
       - name: Get the code
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -68,8 +81,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 zip
-          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-gnu
-          rustup default stable
+          rustup toolchain install "$RUST" --profile minimal --target x86_64-pc-windows-gnu
+          rustup default "$RUST"
           rustc --version
 
       - name: Run the tests
@@ -91,19 +104,81 @@ jobs:
             || { file "$out/$exe"; echo "::error::Not a Windows GUI program"; exit 1; }
           x86_64-w64-mingw32-objdump -h "$out/$exe" | grep -q '\.rsrc' \
             || { echo "::error::The icon and manifest are missing"; exit 1; }
+          # No wrong addresses: a 64-bit program moves only 64-bit ones (DIR64).
+          if x86_64-w64-mingw32-objdump -p "$out/$exe" | grep -E 'reloc +[0-9]+ offset' | grep -vE 'DIR64|ABSOLUTE' | head -5 | grep .; then
+            echo "::error::Windows would break this program as it loads it (see RUST at the top)"; exit 1
+          fi
+          x86_64-w64-mingw32-objdump -p "$out/$exe" | grep -q DIR64 || { echo "::error::Couldn't read the program's address list"; exit 1; }
           cd "$out"
           zip -q -X "Lantern-Link-for-Windows-$NAME.zip" "$exe"
           sha256sum "$exe" "Lantern-Link-for-Windows-$NAME.zip" > SHA256SUMS
           ls -l
           cat SHA256SUMS
 
+      - name: Hand it to the next jobs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: lantern-link-windows
+          path: ${{ runner.temp }}/out
+          retention-days: 7
+
+  start:
+    name: Start it on real Windows
+    needs: build
+    strategy:
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: lantern-link-windows
+          path: out
+      - name: It opens its window and stays open
+        shell: pwsh
+        run: |
+          $exe = (Get-ChildItem out\*.exe).FullName
+          $p = Start-Process $exe -PassThru
+          if ($p.WaitForExit(15000)) { "::error::It ended by itself with 0x{0:x8}" -f $p.ExitCode; exit 1 }
+          $p.Refresh()
+          "Open after 15 seconds, window: '$($p.MainWindowTitle)', answers: $($p.Responding)"
+          if (-not $p.Responding -or $p.MainWindowTitle -notlike '*Lantern Link*') { "::error::No working window"; exit 1 }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $shot = New-Object Drawing.Bitmap $b.Width, $b.Height
+          [Drawing.Graphics]::FromImage($shot).CopyFromScreen(0, 0, 0, 0, $shot.Size)
+          $shot.Save("$pwd\window.png")
+          Stop-Process -Id $p.Id
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: window-${{ matrix.os }}
+          path: window.png
+          retention-days: 7
+
+  draft:
+    name: Make the draft release
+    needs: [build, start]
+    if: github.ref_name == 'windows-release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write   # to make the draft
+    steps:
+      - name: Get the notes
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: lantern-link-windows
+          path: ${{ runner.temp }}/out
       - name: Make the draft release
-        if: github.ref_name == 'windows-release'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
-          NAME: ${{ steps.version.outputs.name }}
-          NOTES: ${{ steps.version.outputs.notes }}
+          TAG: ${{ needs.build.outputs.tag }}
+          NAME: ${{ needs.build.outputs.name }}
+          NOTES: ${{ needs.build.outputs.notes }}
         run: |
           tag=$TAG
           set -- --draft --target "$GITHUB_SHA" --latest=false

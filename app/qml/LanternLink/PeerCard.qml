@@ -55,7 +55,9 @@ Card {
                     color: pc.peer.online && !pc.peer.paused ? pc.t.ok : pc.t.dim
                     text: !pc.peer.online ? (pc.kindOff ? (pc.peer.away ? "Off · linking with a PC in another home is off"
                                                                       : "Off · linking with my PCs at home is off")
-                                                        : "Not on right now · reconnects by itself")
+                                                        : pc.peer.mode === "off" ? "Not connected · switched off here"
+                                                        : pc.peer.offThere === true ? "Not connected · closed or switched off on that PC"
+                                                        : "Not on, or switched off there · reconnects by itself")
                           : pc.peer.paused ? "Paused"
                           : "● Connected"
                 }
@@ -85,7 +87,8 @@ Card {
 
         // Direction
         Row {
-            visible: pc.peer.online === true
+            // (Off ends the connection, so the choice has to stay to come back.)
+            visible: pc.peer.online === true || (pc.peer.mode === "off" && !pc.kindOff)
             spacing: 8
             Txt { width: pc.labelW; text: "This PC"; color: pc.t.dim; anchors.verticalCenter: parent.verticalCenter }
             Choice {
@@ -96,7 +99,7 @@ Card {
                 value: pc.peer.mode || "off"
                 onPicked: (v) => pc.link.setMode(pc.pid, v)
             }
-            Info { name: "direction"; anchors.verticalCenter: parent.verticalCenter; text: "Pick whether this PC sends its sound to " + Theme.pcName(pc.peer.name) + ", plays the sound it sends, or both at once. Off keeps the pairing, but no sound goes either way." }
+            Info { name: "direction"; anchors.verticalCenter: parent.verticalCenter; text: "Pick whether this PC sends its sound to " + Theme.pcName(pc.peer.name) + ", plays the sound it sends, or both at once. Off ends the connection to that PC. It stays paired and doesn't come back by itself." }
         }
 
         // What to send
@@ -180,6 +183,7 @@ Card {
                 x: pc.labelW + 8; width: Math.min(600, parent.width - x)
                 tone: "warn"; text: pc.peer.playNote || ""
             }
+            PillButton { visible: pc.peer.tooLoud === true; x: pc.labelW + 8; objectName: "playAgain:" + pc.pid; about: Theme.pcName(pc.peer.name); icon: "play"; primary: true; text: "Play again"; onClicked: pc.link.playAgain(pc.pid) }
             Note {
                 x: pc.labelW + 8; width: Math.min(600, parent.width - x)
                 text: pc.windows ? "Pick where this PC plays the sound. For OBS, pick a virtual cable. Lantern Link can't add its own sound device on Windows yet."

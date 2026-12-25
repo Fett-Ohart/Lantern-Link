@@ -107,6 +107,7 @@ QtObject {
     function setMic(id, index) { return index >= 0 && index < mics.length ? _change(id, "mic", index) : false }
     function setOutput(id, index) { return index >= 0 && index < outputs.length ? _change(id, "output", index) : false }
     function setPaused(id, on) { return _change(id, "paused", !!on) }
+    function playAgain(id) { return _change(id, "tooLoud", false) }
     function remove(id) {
         var i = _peer(id)
         if (i < 0) return false

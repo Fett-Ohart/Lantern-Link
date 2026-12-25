@@ -29,6 +29,7 @@ use crate::sound::{Devices, Held, InKind, SoundIn, SoundOut, SoundSystem, lanter
 use lantern_link::link_api::*;
 use lantern_link::link_udp::UdpLink;
 use lantern_link::lock::Lock;
+use lantern_link::loud::Loud;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -207,6 +208,8 @@ struct State {
     closing: Vec<RouterRun>,
     ins: HashMap<InKind, Box<dyn SoundIn>>,
     outs: HashMap<LinkId, Box<dyn SoundOut>>,
+    /// Looks after the ears: stops a PC's sound that runs away.
+    loud: HashMap<LinkId, Loud>,
     /// A paired PC is online and gets or plays sound right now, so the
     /// engine looks every millisecond (otherwise less often, to save power).
     sound_live: bool,
@@ -367,6 +370,9 @@ impl State {
         let id = pc.id();
         self.kind_on(pc.away)
             && self.paired_here(id)
+            // Switched off here, or it said goodbye.
+            && (pc.mode != Mode::Off || self.pairing_with(id))
+            && !self.link.as_ref().is_some_and(|l| l.off_there(id))
             && self
                 .link
                 .as_ref()
@@ -421,6 +427,7 @@ impl State {
                 for p in self.saved.iter().filter(|p| self.kind_on(p.away)) {
                     let _ = link.remember(p.id(), p.key, &p.name, &p.address);
                     link.set_wants_sound(p.id(), self.wants_sound(p));
+                    link.set_off(p.id(), p.mode == Mode::Off);
                 }
                 link.keep_used_codes(std::mem::take(&mut self.used_codes));
                 self.link = Some(link);
@@ -465,10 +472,27 @@ impl State {
         }
     }
 
+    /// Tell the paired PCs that this one goes (they stay paired), so they
+    /// don't show it as connected until they notice.
+    fn say_goodbye(&mut self) {
+        let ids: Vec<LinkId> = self.saved.iter().map(|p| p.id()).collect();
+        if let Some(l) = self.link.as_mut() {
+            for id in ids {
+                l.set_off(id, true);
+            }
+        }
+    }
+
+    /// The PC being paired with, when "Off" is lifted for it.
+    fn pairing_with(&self, id: LinkId) -> bool {
+        self.pair.peer() == Some(id)
+    }
+
     fn stop_link(&mut self) {
         if self.pair.busy() {
             self.fail_pairing("Pairing stopped because Lantern Link's connection was turned off.");
         }
+        self.say_goodbye();
         if let Some(l) = self.link.take() {
             self.used_codes = l.used_codes();
         }
@@ -592,6 +616,7 @@ impl State {
         let Some(link) = self.link.as_mut() else {
             return false;
         };
+        link.set_off(id, false);
         match link.start_pairing(id) {
             Ok(code) => {
                 self.begin(Step::Showing(id), false, &name);
@@ -1006,18 +1031,22 @@ impl State {
                         .is_some_and(|p| p.away)
                 };
                 if let Some(s) = self.saved_mut(id) {
-                    let before = (s.key, s.address.clone(), s.name.clone(), s.away);
+                    let before = (s.key, s.address.clone(), s.name.clone(), s.away, s.mode);
                     s.key = key;
                     if ours {
                         s.name = clean_name(&name);
                         s.away = away;
+                        // Paired again to be used again.
+                        if s.mode == Mode::Off {
+                            s.mode = SavedPc::new(key, "", "", away).mode;
+                        }
                     }
                     if address_fits(s.away, &address) {
                         s.address = address;
                     }
                     // Only write the file when something changed, not on
                     // every reconnect.
-                    if before != (s.key, s.address.clone(), s.name.clone(), s.away) {
+                    if before != (s.key, s.address.clone(), s.name.clone(), s.away, s.mode) {
                         self.save_pcs();
                     }
                 } else if ours {
@@ -1207,6 +1236,10 @@ impl State {
         }
     }
 
+    fn too_loud(&self, id: LinkId) -> bool {
+        self.loud.get(&id).is_some_and(Loud::tripped)
+    }
+
     /// Why this PC doesn't play what one sends. "" when all is well.
     fn play_note(&self, pc: &SavedPc) -> &'static str {
         if !pc.mode.receives() || !self.devices_known {
@@ -1214,6 +1247,9 @@ impl State {
         }
         let gone =
             !pc.output.is_empty() && !self.devices.outputs.iter().any(|o| o.name == pc.output);
+        if self.too_loud(pc.id()) {
+            return "This PC's sound got dangerously loud, so Lantern Link stopped it to protect your ears. This can happen when a microphone hears its own sound from the other PC's speakers. Turn those speakers down or mute the microphone, then press Play again.";
+        }
         match self.silent(&format!("out:{}", hex(&pc.id().0))) {
             _ if self.plat == "windows" && gone => {
                 "The speakers you picked aren't there right now, so nothing plays. Plug them in, or pick others."
@@ -1357,14 +1393,20 @@ impl State {
         }
         // Tell each PC whether this one plays its sound, so a PC set to Off
         // or Sends to it (or paused) gets none sent at all.
-        let wants: Vec<(LinkId, bool)> = self
+        // One set to Off is let go of altogether: "Off" ends the connection
+        // to that PC, and both sides show it.
+        let wants: Vec<(LinkId, bool, bool)> = self
             .saved
             .iter()
-            .map(|p| (p.id(), self.wants_sound(p)))
+            .map(|p| {
+                let off = p.mode == Mode::Off && !self.pairing_with(p.id());
+                (p.id(), self.wants_sound(p), off)
+            })
             .collect();
         if let Some(l) = self.link.as_mut() {
-            for (id, on) in wants {
+            for (id, on, off) in wants {
                 l.set_wants_sound(id, on);
+                l.set_off(id, off);
             }
         }
         self.sound_live = plans.iter().any(|p| p.sends.is_some() || p.plays);
@@ -1500,11 +1542,22 @@ impl State {
         }
         // Play what paired PCs send, when this PC is set to play it.
         let clock = self.link.as_ref().map(|l| l.clock()).unwrap_or(now);
+        // (One that was stopped stays stopped, through a dropout or a pause
+        // too, until "Play again".)
+        let saved = &self.saved;
+        self.loud.retain(|id, l| {
+            plans.iter().any(|p| p.id == *id && p.plays)
+                || (l.tripped() && saved.iter().any(|pc| pc.id() == *id && pc.mode.receives()))
+        });
         for p in &plans {
-            while let Some(b) = self.link.as_mut().and_then(|l| l.play(p.id, clock)) {
+            while let Some(mut b) = self.link.as_mut().and_then(|l| l.play(p.id, clock)) {
                 if !p.plays {
                     continue;
                 }
+                self.loud
+                    .entry(p.id)
+                    .or_insert_with(Loud::new)
+                    .through(&mut b.samples);
                 meter(&mut self.meters, p.id, b.peaks(), now);
                 if let Some(o) = self.outs.get_mut(&p.id) {
                     o.push(&b.samples);
@@ -1615,7 +1668,8 @@ impl State {
                 };
                 let locked = self.link.as_ref().and_then(|l| l.sound_locked(id)).unwrap_or(true);
                 json!({ "id": hex(&id.0), "name": p.name, "online": online, "locked": locked, "paused": p.paused, "mode": p.mode.key(), "source": p.source,
-                        "mic": mic_index(&p.mic), "mix": p.mix, "output": output_index(&p.output), "app": p.app, "appThere": self.app_there(&p.app), "sendNote": self.send_note(p), "playNote": self.play_note(p), "delayMs": delay, "away": p.away })
+                        "mic": mic_index(&p.mic), "mix": p.mix, "output": output_index(&p.output), "app": p.app, "appThere": self.app_there(&p.app), "sendNote": self.send_note(p), "playNote": self.play_note(p), "tooLoud": self.too_loud(id),
+                        "offThere": self.link.as_ref().is_some_and(|l| l.off_there(id)), "delayMs": delay, "away": p.away })
             })
             .collect();
         let found: Vec<Value> = self
@@ -1744,6 +1798,41 @@ impl State {
             "Packets: {} sent, {} refused, {} from outside allowed networks, {} unreadable\n",
             t.sent, t.refused, t.outside, t.malformed
         );
+        // Each paired PC as a number: no names, addresses or ids.
+        for (i, p) in self.saved.iter().enumerate() {
+            let Some(l) = self.link.as_ref() else { break };
+            let (id, on) = (p.id(), self.online(p));
+            s += &format!(
+                "PC {}: {}, {}{}\n",
+                i + 1,
+                if on { "connected" } else { "not connected" },
+                p.mode.key(),
+                if p.paused { ", paused" } else { "" }
+            );
+            let line = |what: &str, t: &LinkStats| {
+                format!(
+                    "  {what}: {} received, {} lost, {} late, ran empty {} times, {} skipped, delay {:.0} ms now and {:.0} ms at most, waiting {:.0} ms\n",
+                    t.received,
+                    t.lost,
+                    t.late,
+                    t.underruns,
+                    t.trimmed,
+                    t.delay_ms_avg,
+                    t.delay_ms_max,
+                    t.buffer_ms
+                )
+            };
+            let here = l.stats(id);
+            if here.received > 0 {
+                s += &line("Its sound here", &here);
+            }
+            if let Some(there) = l.remote_stats(id).filter(|t| t.received > 0) {
+                s += &line("This PC's sound there", &there);
+            }
+            if self.too_loud(id) {
+                s += "  Stopped for being dangerously loud\n";
+            }
+        }
         if !self.last_problem.is_empty() {
             s += &format!("Last problem: {}\n", self.last_problem);
         }
@@ -2083,6 +2172,7 @@ impl Engine {
             closing: Vec::new(),
             ins: HashMap::new(),
             outs: HashMap::new(),
+            loud: HashMap::new(),
             sound_live: false,
             retry: HashMap::new(),
             silent: HashMap::new(),
@@ -2272,6 +2362,11 @@ impl Engine {
                         true
                     })
                 }
+                "playAgain" => {
+                    let Some(l) = id_of(s, 0).and_then(|id| s.loud.get_mut(&id)) else { return json!(false) };
+                    l.again();
+                    json!(true)
+                }
                 "remove" => {
                     let Some(id) = id_of(s, 0) else { return json!(false) };
                     if let Some(l) = s.link.as_mut() {
@@ -2446,6 +2541,7 @@ impl Drop for Engine {
         // Close the router's opening (if any), waiting for it since the app
         // is about to end, and Link's port.
         let (router, closing) = self.with(|s| {
+            s.say_goodbye();
             s.link = None;
             (s.router.take(), std::mem::take(&mut s.closing))
         });
