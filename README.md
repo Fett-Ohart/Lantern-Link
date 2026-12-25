@@ -30,6 +30,9 @@ can use it to:
 > [Lantern Audio](https://github.com/Fett-Ohart/Lantern-Audio) builds on the
 > same code (see [Moving the code here](docs/MOVING-THE-CODE.md)).
 
+**Picking this up or building it?** [STATUS.md](STATUS.md) says what works,
+what's broken, what's next and how to build it.
+
 ## What it can do
 
 - **Pair once with a code:** one PC shows a six-digit code, you type it on
