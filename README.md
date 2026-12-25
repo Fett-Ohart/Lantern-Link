@@ -20,9 +20,10 @@ can use it to:
 - listen to one PC through the headphones plugged into another
 - send sound to a friend's or a second home's PC over the internet
 
-> **Early, not released yet.** On Linux there is no download yet, so for
-> now you build it yourself (see [The app](#the-app)). For Windows there is
-> an [early test download](https://github.com/Fett-Ohart/Lantern-Link/releases/tag/windows-v0.1.1-early), not signed yet. The app runs on the real Link
+> **Early, not finished.** For Windows there are early test downloads on
+> the [Releases page](https://github.com/Fett-Ohart/Lantern-Link/releases),
+> not signed yet. On Linux there is no download yet, so for now you
+> build it yourself (see [The app](#the-app)). The app runs on the real Link
 > code and works, but it still has [known issues](#known-issues), and help
 > is welcome (see [How to help](#how-to-help)). The shared Lantern Link code
 > (pairing, the lock and the sound link), its test app and the standalone
@@ -77,11 +78,10 @@ pictures are taken from the real window, with made-up PCs.
 
 | First start | Windows design (preview) |
 | --- | --- |
-| <img src="assets/app/welcome.png" alt="Welcome: name this PC and two plain choices"> | <img src="assets/app/your-pcs-windows.png" alt="A preview of the planned Windows version, where you would pick where each PC plays the sound. Today's app runs on Linux, where received sound comes in on its own sound device"> |
+| <img src="assets/app/welcome.png" alt="Welcome: name this PC and two plain choices"> | <img src="assets/app/your-pcs-windows.png" alt="The Windows version, where you pick where each PC plays the sound. On Linux, received sound comes in on its own sound device"> |
 
-The Windows picture is a preview of the planned design. The first
-[early Windows test version](https://github.com/Fett-Ohart/Lantern-Link/releases/tag/windows-v0.1.1-early) is out, and it may look different. On
-Linux, sound from another PC comes in on its own sound device,
+The Windows picture is a preview of the planned design; the early test
+version may look different. On Linux, sound from another PC comes in on its own sound device,
 named after that PC, which apps like OBS can pick.
 
 The other looks:
@@ -140,7 +140,7 @@ been tested between two real homes yet.
   The code itself is never sent over the network. The two PCs use it to
   prove to each other that they know it (SPAKE2), then swap and remember
   each other's keys (Noise). After that they find each other again without
-  a new code. Three wrong codes end a pairing attempt.
+  a new code. Each code is good for one try.
 - **Locked sound:** every sound packet between paired PCs is sealed
   (ChaCha20-Poly1305) and checked against replays. Over the internet the
   sound is always locked. At home you can choose to turn the lock off for
@@ -167,9 +167,8 @@ been tested between two real homes yet.
   exactly, none were lost, and the average delay was about 43 ms, with 2
   short moments where the buffer ran dry. Music and test tones played
   smoothly.
-- **Windows:** the early Windows version has only been tested under Wine
-  so far, against a Linux PC: pairing, sound both ways and reconnecting all
-  worked. It still needs a test on a real Windows PC.
+- **Windows:** the early Windows version has only been tested under Wine so
+  far, against a Linux PC. It still needs a test on a real Windows PC.
 - **Two-way sound:** sending both ways at once has passed tests between two
   copies on one PC, but not yet between two real PCs.
 - **Two homes:** linking over the internet is built in, but hasn't been
@@ -177,7 +176,7 @@ been tested between two real homes yet.
 - **Automated tests:** every build runs unit tests, shared checks for the
   network code, tests with hostile packets, a test where two separate
   copies pair and send sound both ways, and tests that click through the
-  whole window: 80 tests for the app, 106 for the shared core and 129 for the
+  whole window: 84 tests for the app, 105 for the shared core and 130 for the
   window.
 
 ## Plans
@@ -197,9 +196,9 @@ These are still open:
 - **Linking two different homes over the internet isn't tried yet** with
   real PCs.
 - **Windows:** the early test version isn't signed yet, so Windows warns
-  before it runs. It's been tried under Wine only, the Tab key doesn't move
-  between buttons yet, and "Everything you hear" and "One app" haven't been
-  tried on a real Windows PC.
+  before it runs. It's been tried under Wine only, and the Tab key doesn't
+  move between buttons yet. On Windows 10 older than version 2004,
+  "Everything you hear" also sends back what comes from the other PC.
 - **One at a time on the same PC:** Lantern Audio's built-in Link and this
   app use the same network port, so only one of them can link on a PC at
   once. On different PCs they find each other.

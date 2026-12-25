@@ -7,15 +7,14 @@ Written December 25, 2026. A short note for picking the work back up. The
 
 | Branch | What it is |
 | --- | --- |
-| `main` | The public Linux code, sound only. |
+| `main` | The public Linux code, sound only, with the pairing fix. |
 | `windows` | The public Windows code, sound only, with the pairing fix. |
-| `pairing-one-try` | `main` plus the pairing fix. Ready to merge. |
 | `windows-0.1.1`, `windows-release` | The same as `windows`. The Windows 0.1.1 download was built from it. |
 | `video-test-5` | **The newest Linux code:** sound and video, with the pairing fix. |
 | `video-test-5-windows` | **The newest Windows code:** the same, for Windows. |
 
-`link-sound-fix`, `sound-fix-2` and `windows-sound-fix` are already merged.
-`downloads-temp`, `release-setup` and `windows-release-setup` are leftovers.
+`pairing-one-try`, `link-sound-fix`, `sound-fix-2` and `windows-sound-fix` are
+already merged. `downloads-temp`, `release-setup` and `windows-release-setup` are leftovers.
 All of these can be deleted.
 
 ## What works
@@ -31,12 +30,9 @@ Every test passes on the newest branches, but only between pretend PCs.
 
 ## What's broken or not finished
 
-- **Pairing in `main` is weaker than it should be.** Until `pairing-one-try` is
-  merged, only pair PCs with it on a home network where you trust everyone. All
-  the other branches above have the fix.
-- **The old 0.1.0 Windows download has the same pairing problem,** can pick up a
-  different microphone or speaker than the one you chose, and can freeze or stop
-  when the PC wakes from sleep. Use 0.1.1 or newer from the
+- **The old 0.1.0 Windows download** is weaker at pairing than it should be, can
+  pick up a different microphone or speaker than the one you chose, and can
+  freeze or stop when the PC wakes from sleep. Use 0.1.1 or newer from the
   [Releases page](https://github.com/Fett-Ohart/Lantern-Link/releases).
 - Not tried yet: a real Windows PC, video between two real PCs, real graphics
   cards and cameras, two-way sound between two real PCs, and two homes over the
@@ -47,10 +43,9 @@ Every test passes on the newest branches, but only between pretend PCs.
 
 ## What's next
 
-1. Merge `pairing-one-try` into `main`.
-2. Try video test 5 between two real PCs.
-3. Try the Windows app on a real Windows PC.
-4. Merge the video work and make the first Linux download.
+1. Try video test 5 between two real PCs.
+2. Try the Windows app on a real Windows PC.
+3. Merge the video work and make the first Linux download.
 
 ## How to build it
 

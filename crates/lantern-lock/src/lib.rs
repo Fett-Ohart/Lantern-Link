@@ -15,7 +15,7 @@
 //!
 //! The code never crosses the network, and someone watching can't test
 //! guesses offline: each try at the code costs a whole pairing, and Link
-//! stops a pairing after three wrong tries.
+//! lets each code be tried once.
 //!
 //! Sessions use Noise `IK` locked to the saved keys, carrying the starter's
 //! clock so an old handshake played back isn't taken as new. Packets are

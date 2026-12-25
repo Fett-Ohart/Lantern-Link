@@ -293,7 +293,7 @@ fn pairing_with_a_pc_at_home_and_sound_both_ways() {
 }
 
 #[test]
-fn a_wrong_code_counts_down_and_three_stop_the_pairing() {
+fn a_wrong_code_stops_the_pairing_on_both_pcs() {
     let (a, b) = two("wrong");
     let id = found_id(&a, "Stream PC");
     assert_eq!(a.e.call("startPair", &[json!(id)]), json!(true));
@@ -302,41 +302,108 @@ fn a_wrong_code_counts_down_and_three_stop_the_pairing() {
     wait_for("the code page", 10, || state(&b) == "code");
     assert_eq!(b.e.call("submitCode", &[json!("12")]), json!(false));
     assert_eq!(snap(&b)["pairError"], "The code has six digits.");
-    for left in [2, 1] {
-        b.e.call("submitCode", &[json!(wrong)]);
-        wait_for("the wrong code to be noticed", 10, || {
-            snap(&b)["triesLeft"] == left
-        });
-        assert!(
-            snap(&b)["pairError"]
-                .as_str()
-                .unwrap()
-                .starts_with("That code didn't match.")
-        );
-        assert_eq!(state(&b), "code");
-    }
     b.e.call("submitCode", &[json!(wrong)]);
     wait_for("the pairing to stop", 10, || {
         state(&b) == "failed" && state(&a) == "failed"
     });
-    assert!(
-        snap(&a)["pairError"]
-            .as_str()
-            .unwrap()
-            .contains("three times"),
-        "{}",
-        snap(&a)["pairError"]
-    );
+    for (p, says) in [
+        (&a, "A code that didn't match was typed"),
+        (
+            &b,
+            "That code didn't match, or the other PC stopped pairing, so it no longer works.",
+        ),
+    ] {
+        let why = snap(p)["pairError"].as_str().unwrap().to_string();
+        assert!(why.starts_with(says), "{why}");
+    }
     assert_eq!(
         snap(&a)["shownCode"],
         "",
         "a stopped code isn't shown any more"
     );
     assert_eq!(snap(&a)["peers"].as_array().unwrap().len(), 0);
-    // A fresh code works.
+    // A fresh code works, and the wrong one isn't sent again.
     assert_eq!(a.e.call("cancelPair", &[]), json!(true));
     b.e.call("cancelPair", &[]);
-    pair(&a, &b);
+    // Not even after a rename, which starts the link again.
+    b.e.call("rename", &[json!("Renamed PC")]);
+    let id = found_id(&a, "Renamed PC");
+    a.e.call("startPair", &[json!(id)]);
+    wait_for("the next code page", 15, || state(&b) == "code");
+    assert_eq!(b.e.call("submitCode", &[json!(wrong)]), json!(false));
+    assert_eq!(
+        snap(&b)["pairError"],
+        "That code was tried already. Start pairing again on the other PC to get a new one."
+    );
+    let next = snap(&a)["shownCode"].clone();
+    assert_eq!(b.e.call("submitCode", &[next]), json!(true));
+    wait_for("both to be paired", 10, || {
+        state(&a) == "done" && state(&b) == "done"
+    });
+}
+
+/// A PC's name is never a way to hand the person a code.
+#[test]
+fn a_name_that_looks_like_a_code_isnt_shown() {
+    for bad in ["Stream PC (code 482 917)", "٤٨٢٩١٧", "4-8-2-9-1-7"] {
+        assert_eq!(asker(bad), "", "{bad}");
+    }
+    for good in ["Stream PC", "DESKTOP-4F7A219", "PC 2024"] {
+        assert_eq!(asker(good), good);
+    }
+}
+
+/// While one PC's question is open, another PC's is turned away and that's
+/// said; and questions that ended without pairing come back slower and
+/// slower.
+#[test]
+fn another_pcs_ask_is_turned_away_and_asking_over_and_over_slows_down() {
+    let (a, b) = two("crowd");
+    let c = pc("crowd-c", "Stream PC");
+    c.e.set_find_at(vec![addr(&a)]);
+    let (at_b, at_c) = (found_id(&b, "Desk PC"), found_id(&c, "Desk PC"));
+    b.e.call("startPair", &[json!(at_b)]);
+    wait_for("the code page", 10, || state(&a) == "code");
+    c.e.call("startPair", &[json!(at_c)]);
+    wait_for("the second ask to be told", 10, || {
+        snap(&a)["pairError"].as_str().unwrap().starts_with(
+            "Another PC, \"Stream PC\", asked to pair at the same time and was turned away.",
+        )
+    });
+    assert_eq!(state(&a), "code");
+    // "Not now": the first one is over for good, and the second only comes
+    // after a quiet moment.
+    let t = Instant::now();
+    a.e.call("cancelPair", &[]);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(state(&a), "idle");
+    wait_for("the other question", 15, || state(&a) == "code");
+    assert!(t.elapsed() >= Duration::from_millis(4500));
+    let code = snap(&c)["shownCode"].clone();
+    a.e.call("submitCode", &[code]);
+    wait_for("the right PC to be paired", 10, || {
+        state(&a) == "done" && state(&c) == "done"
+    });
+    // A made-up PC asking again and again: the waits grow to a minute.
+    let waits: Vec<u64> = a.e.with(|s| {
+        (0..7)
+            .map(|_| {
+                s.begin(Step::Code(LinkId([1; 16])), false, "x");
+                s.cancel_pair();
+                (s.asks_after - s.now()).div_ceil(1_000_000)
+            })
+            .collect()
+    });
+    assert_eq!(waits, [5, 10, 20, 40, 60, 600, 600]);
+    let v = snap(&a);
+    assert_eq!(state(&a), "failed", "the long wait is said, not silent");
+    assert!(v["pairError"].as_str().unwrap().contains("10 minutes"));
+    let why = a.e.with(|s| {
+        s.begin(Step::Code(LinkId([1; 16])), false, "x");
+        s.fail_pairing("Stopped.");
+        s.pair.error.clone()
+    });
+    assert!(why.starts_with("Stopped. That was one time too many. For the next 10 minutes"));
 }
 
 #[test]
