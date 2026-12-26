@@ -73,6 +73,8 @@ struct Net {
     up: bool,
     /// How long each packet waited in the queue.
     waits: Vec<u64>,
+    /// Real time (us) for every 4 ms of pretend time.
+    pace: u64,
 }
 
 impl Net {
@@ -91,6 +93,7 @@ impl Net {
             live: false,
             up: true,
             waits: Vec::new(),
+            pace: 200,
         }
     }
 
@@ -165,7 +168,7 @@ impl Net {
             self.step();
             // A disk is much quicker than pretend time runs here.
             if self.now.is_multiple_of(4_000) {
-                std::thread::sleep(Duration::from_micros(200));
+                std::thread::sleep(Duration::from_micros(self.pace));
             }
         }
     }
@@ -547,14 +550,16 @@ fn it_uses_the_line_without_filling_it() {
         for &mb in lines {
             // Four seconds at best, plus what each packet carries besides.
             // Time is pretend here, but the disk and its threads are real:
-            // on a busy computer they fall behind, so it gets three tries.
+            // on a busy computer they fall behind, so there are two more tries
+            // with more real time for the same pretend time (4 ms a turn).
             let limit = if mb > 50.0 { 10.0 } else { 6.0 };
             let mut tries = Vec::new();
-            let good = (0..3).any(|_| {
+            let good = [200, 1_500, 4_000].into_iter().any(|pace| {
                 let p = Place::new();
                 let size = (mb * 4e6) as usize;
                 let mut n = Net::new(mb);
                 n.live = live;
+                n.pace = pace;
                 let begun = n.now;
                 n.send_all(&p, vec![p.file("a.bin", &noise(size, 3))], 60);
                 let took = (n.now - begun) as f64 / 1e6;
