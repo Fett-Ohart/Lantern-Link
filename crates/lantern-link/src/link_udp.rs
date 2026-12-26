@@ -1220,7 +1220,10 @@ impl UdpLink {
             .collect();
         let addr = p.addr;
         p.hang_up();
-        self.files.gone(peer, "This PC's link to it was switched off, so it stopped.");
+        self.files.gone(
+            peer,
+            "This PC's link to it was switched off, so it stopped.",
+        );
         for b in bye {
             let _ = self.send_to(addr, &b);
         }
@@ -1280,7 +1283,9 @@ impl UdpLink {
         let name = self.name_of(peer);
         match self.peer_takes_files(peer) {
             None => Err(format!("{name} isn't on right now.")),
-            Some(false) => Err(format!("To send files to {name}, update Lantern Link there.")),
+            Some(false) => Err(format!(
+                "To send files to {name}, update Lantern Link there."
+            )),
             Some(true) => self.files.send(peer, now, paths),
         }
     }

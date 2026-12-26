@@ -226,7 +226,7 @@ pub(super) fn addr(p: &Pc) -> SocketAddr {
 }
 
 /// Two PCs that can find each other at home.
-fn two(tag: &str) -> (Pc, Pc) {
+pub(super) fn two(tag: &str) -> (Pc, Pc) {
     let a = pc(&format!("{tag}-a"), "Desk PC");
     let b = pc(&format!("{tag}-b"), "Stream PC");
     let (aa, ba) = (addr(&a), addr(&b));

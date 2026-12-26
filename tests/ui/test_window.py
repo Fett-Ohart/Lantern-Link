@@ -102,6 +102,73 @@ class Window_(unittest.TestCase):
         self.assertFalse(w.find("video:p1:nothing").property("visible"))
         self.assertTrue(w.find("video:p1:notyet").property("visible"))
 
+    # ---- files -------------------------------------------------------------
+    def f(self, pid="p1"):
+        return peer(self.w, pid)["files"]
+
+    def test_files_are_offered_and_can_be_stopped(self):
+        w = self.w
+        self.assertTrue(w.find("files:p1:send").isVisible())
+        self.assertFalse(w.find("files:p2:send").isVisible(), "that PC isn't there")
+        w.click("files:p1:send")
+        wait(500)
+        self.assertEqual(self.f()["out"]["state"], "asking")
+        self.assertIn("holiday.zip", w.find("files:p1:out:title").property("text"))
+        self.assertFalse(w.find("files:p1:send").isVisible(), "one lot at a time")
+        self.assertFalse(w.find("files:p1:out:yes").isVisible())
+        w.call(w.link, "simFile", "p1", "out", {"state": "going", "part": 0.4, "title": "Sending", "detail": "x"})
+        wait(500)
+        self.assertTrue(w.find("files:p1:out:bar").isVisible())
+        self.assertEqual(w.find("files:p1:out:no").property("text"), "Stop")
+        w.click("files:p1:out:no")
+        wait(500)
+        self.assertEqual(w.find("files:p1:out:no").property("text"), "OK")
+        self.assertTrue(w.find("files:p1:send").isVisible(), "another try right away")
+        w.click("files:p1:out:no")
+        self.assertIsNone(self.f()["out"])
+
+    def test_files_from_another_pc_wait_for_a_yes(self):
+        w = self.w
+        w.call(w.link, "simFile", "p1", "in", {})
+        yes, no = w.find("files:p1:in:yes"), w.find("files:p1:in:no")
+        self.assertEqual((yes.property("text"), no.property("text")), ("Save", "No thanks"))
+        self.assertIn("Only save files you expect", w.find("files:p1:in:where").property("text"))
+        # A press in the first moment was meant for something else.
+        w.click("files:p1:in:yes")
+        self.assertEqual(self.f()["into"]["state"], "asking")
+        wait(450)
+        yes.forceActiveFocus()
+        QTest.keyClick(w.win, Qt.Key_Space)
+        wait(450)
+        self.assertEqual(self.f()["into"]["state"], "going")
+        self.assertTrue(no.property("activeFocus"), "the keyboard goes on to Stop")
+        w.call(w.link, "simFile", "p1", "in", {"state": "done", "saved": True, "title": "Saved."})
+        wait(450)
+        self.assertEqual((yes.property("text"), no.property("text")), ("Show in folder", "OK"))
+        w.click("files:p1:in:yes")
+        self.assertEqual(plain(w.link.property("simShown")), ["p1"])
+        w.click("files:p1:in:no")
+        self.assertIsNone(self.f()["into"])
+        w.call(w.link, "simFile", "p1", "in", {"batch": "8"})
+        wait(450)
+        w.click("files:p1:in:no")
+        self.assertIsNone(self.f()["into"], "No thanks puts the question away")
+
+    def test_files_stay_to_be_seen_while_their_pc_is_away(self):
+        w = self.w
+        w.call(w.link, "simFile", "p1", "in", {"state": "going", "title": "Trying to reach Stream PC..."})
+        w.call(w.link, "_change", "p1", "online", False)
+        wait(40)
+        self.assertTrue(w.find("files:p1:in:title").isVisible())
+
+    def test_a_pc_that_cant_take_files_is_explained(self):
+        w = self.w
+        w.call(w.link, "_files", "p1", {"can": False, "old": True})
+        wait(40)
+        self.assertFalse(w.find("files:p1:send").isVisible())
+        self.assertFalse(w.find("files:p1:droparea").property("enabled"))
+        self.assertIn("update Lantern Link there", w.find("files:p1:cant").property("text"))
+
     # ---- the lock --------------------------------------------------------
     def test_lock_is_on_by_default_and_off_shows_a_calm_note(self):
         w = self.w
@@ -582,6 +649,8 @@ class Window_(unittest.TestCase):
 
     def test_remove_question_and_help_bubble_close_when_the_page_is_left(self):
         w = self.w
+        # Room for the whole page, so the bubble's (?) is on screen.
+        w.win.setProperty("height", 1000); wait(60)
         w.click("peer:p1:remove")
         info = w.find("info:lock")
         w.call(info, "toggle")
@@ -1163,7 +1232,7 @@ class Window_(unittest.TestCase):
         from PySide6.QtTest import QTest
         w = self.w
         # A shorter card, so the bubble's (?) is on screen.
-        w.call(w.link, "setMode", "p1", "send"); wait(60)
+        w.call(w.link, "setMode", "p1", "off"); wait(60)
         info = w.find("info:lock")
         # A busy machine takes a moment to finish opening the page.
         wait(500)
@@ -1181,7 +1250,7 @@ class Window_(unittest.TestCase):
         from PySide6.QtTest import QTest
         w = self.w
         # A shorter card, so the bubble's (?) is on screen.
-        w.call(w.link, "setMode", "p1", "send"); wait(60)
+        w.call(w.link, "setMode", "p1", "off"); wait(60)
         info = w.find("info:lock")
         wait(500)
         turns = []

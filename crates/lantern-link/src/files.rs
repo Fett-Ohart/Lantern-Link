@@ -633,7 +633,9 @@ impl Saver {
                         return Err(Self::broken());
                     }
                     if let Some(f) = s.file.as_ref() {
-                        let _ = f.set_modified(UNIX_EPOCH + Duration::from_secs(s.modified.min(1 << 40)));
+                        let _ = f.set_modified(
+                            UNIX_EPOCH + Duration::from_secs(s.modified.min(1 << 40)),
+                        );
                     }
                     let to = take_name(&self.dir, &s.name).map_err(|e| cant_write(&e))?;
                     // Closed first: Windows doesn't rename an open file.
@@ -736,7 +738,16 @@ impl Pace {
         }
     }
 
-    fn came(&mut self, now: u64, rtt: Option<u64>, came: u32, lost: u32, passed: u32, next: u32, live: bool) {
+    fn came(
+        &mut self,
+        now: u64,
+        rtt: Option<u64>,
+        came: u32,
+        lost: u32,
+        passed: u32,
+        next: u32,
+        live: bool,
+    ) {
         self.came += came;
         self.lost += lost;
         if let Some(rtt) = rtt {
@@ -800,7 +811,11 @@ enum OutStep {
     Asking,
     Going,
     /// Over, and what to say about it.
-    Over { done: bool, no: bool, note: String },
+    Over {
+        done: bool,
+        no: bool,
+        note: String,
+    },
 }
 
 struct Out {
@@ -974,7 +989,11 @@ impl Out {
             .spawn(move || read_all(&plan, to));
         if begun.is_err() {
             self.stop_left = STOP_TRIES;
-            self.over(false, false, "This PC couldn't start reading the files.".into());
+            self.over(
+                false,
+                false,
+                "This PC couldn't start reading the files.".into(),
+            );
             return;
         }
         self.reads = Some(from);
@@ -1169,7 +1188,9 @@ impl Out {
         let what = what_words(&self.names, self.count);
         let (done, no, note) = match say {
             Say::Asking => return,
-            Say::Saved if self.base >= self.pieces => {
+            // Once it's saved there, the last word on the pieces may be
+            // missing here. They must all have gone out, though.
+            Say::Saved if self.base + self.sent.len() as u32 >= self.pieces => {
                 (true, false, format!("Sent {what} to {them}."))
             }
             Say::No => (false, true, format!("{them} said no to {what}.")),
@@ -1203,7 +1224,11 @@ impl Out {
         let what = what_words(&self.names, self.count);
         let quiet = now.saturating_sub(self.heard) > QUIET_US;
         let (state, title, detail) = match &self.step {
-            OutStep::Looking(_) => ("looking", "Looking at the files...".to_string(), String::new()),
+            OutStep::Looking(_) => (
+                "looking",
+                "Looking at the files...".to_string(),
+                String::new(),
+            ),
             OutStep::Asking if quiet => (
                 "asking",
                 format!("Trying to reach {them}..."),
@@ -1217,7 +1242,11 @@ impl Out {
             OutStep::Going if quiet => (
                 "going",
                 format!("Trying to reach {them}..."),
-                format!("{what} goes on by itself. {} of {} so far.", size_words(self.done()), size_words(self.total)),
+                format!(
+                    "{what} goes on by itself. {} of {} so far.",
+                    size_words(self.done()),
+                    size_words(self.total)
+                ),
             ),
             OutStep::Going if self.base >= self.pieces => {
                 ("going", format!("{them} is saving {what}"), String::new())
@@ -1307,7 +1336,8 @@ impl In {
             InStep::Asking => {
                 let mut d = size_words(self.total);
                 if self.count > 1 {
-                    let names: Vec<String> = self.names.iter().take(4).map(|(n, _)| short(n)).collect();
+                    let names: Vec<String> =
+                        self.names.iter().take(4).map(|(n, _)| short(n)).collect();
                     d += &format!(": {}", names.join(", "));
                     if self.count > names.len() {
                         d += &format!(" and {} more", self.count - names.len());
@@ -1325,7 +1355,11 @@ impl In {
                     (
                         "going",
                         format!("Trying to reach {them}..."),
-                        format!("{what} goes on by itself. {} of {} so far.", size_words(done), size_words(self.total)),
+                        format!(
+                            "{what} goes on by itself. {} of {} so far.",
+                            size_words(done),
+                            size_words(self.total)
+                        ),
                     )
                 } else {
                     (
@@ -1336,7 +1370,11 @@ impl In {
                 }
             }
             InStep::Over { done, note } => {
-                folder = self.saved.first().and_then(|p| p.parent()).map(Path::to_path_buf);
+                folder = self
+                    .saved
+                    .first()
+                    .and_then(|p| p.parent())
+                    .map(Path::to_path_buf);
                 (
                     if *done { "done" } else { "failed" },
                     note.clone(),
@@ -1523,7 +1561,9 @@ impl Files {
             return Err("Pick at least one file.".into());
         }
         if paths.len() > MAX_FILES {
-            return Err(format!("That's more than {MAX_FILES} files. Pack them into a .zip file and send that."));
+            return Err(format!(
+                "That's more than {MAX_FILES} files. Pack them into a .zip file and send that."
+            ));
         }
         let (tell, look) = channel();
         let count = paths.len();
@@ -1583,7 +1623,11 @@ impl Files {
         let (to, data) = channel::<Vec<u8>>();
         let (tell, end) = channel();
         let written = Arc::new(AtomicU64::new(0));
-        let (w, dir, size) = (written.clone(), folder.clone(), (i.count, i.total, i.stream));
+        let (w, dir, size) = (
+            written.clone(),
+            folder.clone(),
+            (i.count, i.total, i.stream),
+        );
         let saver = self.savers.clone();
         let begun = std::thread::Builder::new()
             .name("lantern-link-save".into())
@@ -1594,7 +1638,11 @@ impl Files {
                 drop(saver);
             });
         if begun.is_err() {
-            pc.end_in(Say::Failed, false, "This PC couldn't start saving the files.".into());
+            pc.end_in(
+                Say::Failed,
+                false,
+                "This PC couldn't start saving the files.".into(),
+            );
             return true;
         }
         i.heard = now;
@@ -1714,7 +1762,14 @@ impl Files {
 
     /// A message from a paired PC, after its lock was checked. False when it
     /// makes no sense.
-    pub(crate) fn message(&mut self, from: LinkId, now: u64, b: &[u8], live: bool, them: &str) -> bool {
+    pub(crate) fn message(
+        &mut self,
+        from: LinkId,
+        now: u64,
+        b: &[u8],
+        live: bool,
+        them: &str,
+    ) -> bool {
         if b.len() < 9 {
             return false;
         }
@@ -1802,7 +1857,10 @@ impl Files {
                     o.over(
                         false,
                         false,
-                        format!("{} couldn't be reached for 10 minutes, so it stopped.", name(*id)),
+                        format!(
+                            "{} couldn't be reached for 10 minutes, so it stopped.",
+                            name(*id)
+                        ),
                     );
                 }
             }
@@ -1823,7 +1881,11 @@ impl Files {
                                 _ => what,
                             };
                             i.saved = saved;
-                            pc.end_in(Say::Saved, true, format!("Saved {what} from {}.", name(*id)));
+                            pc.end_in(
+                                Say::Saved,
+                                true,
+                                format!("Saved {what} from {}.", name(*id)),
+                            );
                         }
                         Ok(Err(Unsaved(say, note))) => pc.end_in(say, false, note),
                         Err(TryRecvError::Disconnected) => pc.end_in(
@@ -1938,6 +2000,166 @@ impl WithPc {
         });
         self.say(id, Say::Asking);
         true
+    }
+}
+
+// ---- Where files go on this PC ---------------------------------------------------
+
+/// Where files from other PCs are saved: "Lantern Link" in this person's
+/// Downloads folder, wherever that is. It's made when it's first needed.
+pub fn save_folder() -> Option<PathBuf> {
+    downloads().map(|d| d.join("Lantern Link"))
+}
+
+#[cfg(not(windows))]
+fn downloads() -> Option<PathBuf> {
+    let set = |k: &str| {
+        std::env::var_os(k)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    let home = set("HOME")?;
+    let dirs = set("XDG_CONFIG_HOME")
+        .unwrap_or_else(|| home.join(".config"))
+        .join("user-dirs.dirs");
+    let picked = std::fs::read_to_string(dirs)
+        .ok()
+        .and_then(|t| downloads_in(&t, &home));
+    Some(picked.unwrap_or_else(|| home.join("Downloads")))
+}
+
+/// The Downloads folder in the desktop's own list of folders, which has it in
+/// the person's language: `XDG_DOWNLOAD_DIR="$HOME/Hentet"`.
+#[cfg(not(windows))]
+fn downloads_in(list: &str, home: &Path) -> Option<PathBuf> {
+    let v = list
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("XDG_DOWNLOAD_DIR="))
+        .next_back()?
+        .trim()
+        .trim_matches('"');
+    let p = match v.strip_prefix("$HOME") {
+        Some(rest) => home.join(rest.trim_start_matches('/')),
+        None => PathBuf::from(v),
+    };
+    p.is_absolute().then_some(p)
+}
+
+#[cfg(windows)]
+fn downloads() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    #[repr(C)]
+    struct Guid(u32, u16, u16, [u8; 8]);
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SHGetKnownFolderPath(
+            id: *const Guid,
+            flags: u32,
+            token: *mut std::ffi::c_void,
+            out: *mut *mut u16,
+        ) -> i32;
+    }
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoTaskMemFree(p: *mut std::ffi::c_void);
+    }
+    // FOLDERID_Downloads
+    const DOWNLOADS: Guid = Guid(
+        0x374d_e290,
+        0x123f,
+        0x4565,
+        [0x91, 0x64, 0x39, 0xc4, 0x92, 0x5e, 0x46, 0x7b],
+    );
+    let mut out = std::ptr::null_mut::<u16>();
+    // SAFETY: a folder's id, and a place for the text's address.
+    let r = unsafe { SHGetKnownFolderPath(&DOWNLOADS, 0, std::ptr::null_mut(), &mut out) };
+    let mut found = None;
+    if r == 0 && !out.is_null() {
+        // SAFETY: Windows gave a text that ends with a zero.
+        let text = unsafe {
+            let len = (0..).take_while(|i| *out.add(*i) != 0).count();
+            std::slice::from_raw_parts(out, len)
+        };
+        found = Some(PathBuf::from(std::ffi::OsString::from_wide(text)));
+    }
+    // SAFETY: it's ours to give back, and nothing (null) is fine too.
+    unsafe { CoTaskMemFree(out.cast()) };
+    found
+        .filter(|p| p.is_absolute())
+        .or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join("Downloads")))
+}
+
+/// Open the folder files were saved in, with the file picked out where that's
+/// possible. False when nothing could be opened.
+pub fn show_saved(side: &Side) -> bool {
+    let Some(folder) = side.folder.as_deref().filter(|f| f.is_dir()) else {
+        return false;
+    };
+    #[cfg(windows)]
+    let mut c = {
+        use std::os::windows::process::CommandExt;
+        let mut c = std::process::Command::new("explorer.exe");
+        match side.file.as_deref().filter(|f| f.exists()) {
+            // A name on Windows never holds a quote mark.
+            Some(f) => c.raw_arg(format!("/select,\"{}\"", f.display())),
+            None => c.arg(folder),
+        };
+        c
+    };
+    #[cfg(not(windows))]
+    let mut c = {
+        let mut c = std::process::Command::new("xdg-open");
+        // An AppImage's own libraries aren't for the file manager.
+        c.arg(folder).env_remove("LD_LIBRARY_PATH");
+        c
+    };
+    use std::process::Stdio;
+    let run = (c.stdin(Stdio::null()))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    // Waited for elsewhere, so nothing is left behind and nothing waits.
+    run.is_ok_and(|mut child| {
+        std::thread::Builder::new()
+            .name("lantern-link-show".into())
+            .spawn(move || child.wait())
+            .is_ok()
+    })
+}
+
+/// A file as the desktop hands it over ("file:///home/me/a%20b.txt"), as a
+/// path. `None` for anything that isn't a file on this PC.
+pub fn path_from_url(url: &str) -> Option<PathBuf> {
+    let rest = url.strip_prefix("file://")?;
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    if !rest.starts_with('/') {
+        return None;
+    }
+    let b = rest.as_bytes();
+    let hex = |i: usize| (*b.get(i)? as char).to_digit(16);
+    let (mut out, mut i) = (Vec::with_capacity(b.len()), 0);
+    while i < b.len() {
+        if b[i] == b'%' {
+            out.push((hex(i + 1)? * 16 + hex(i + 2)?) as u8);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    if out.contains(&0) {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        Some(PathBuf::from(std::ffi::OsString::from_vec(out)))
+    }
+    #[cfg(not(unix))]
+    {
+        // "/C:/Users/me" there.
+        let t = String::from_utf8(out).ok()?;
+        Some(PathBuf::from(t.trim_start_matches('/')))
     }
 }
 

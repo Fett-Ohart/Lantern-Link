@@ -49,6 +49,14 @@ pub mod qobject {
         #[qinvokable]
         fn tray_ready(self: &LinkCore) -> bool;
 
+        /// Open the desktop's window for picking files to send to a PC.
+        #[qinvokable]
+        fn pick_files(self: &LinkCore, pc: &QString, title: &QString);
+
+        /// They were picked: one address on each line.
+        #[qsignal]
+        fn files_picked(self: Pin<&mut LinkCore>, pc: QString, list: QString);
+
         /// Lantern Link was opened again: show the window.
         #[qsignal]
         fn show_requested(self: Pin<&mut LinkCore>);
@@ -208,6 +216,15 @@ impl qobject::LinkCore {
         unsafe { lantern_link_tray_available() != 0 }
     }
 
+    pub fn pick_files(&self, pc: &QString, title: &QString) {
+        *PICKING.lock().unwrap_or_else(|e| e.into_inner()) = Some(self.qt_thread());
+        let text = |t: &QString| std::ffi::CString::new(t.to_string().replace('\0', ""));
+        if let (Ok(pc), Ok(title)) = (text(pc), text(title)) {
+            // SAFETY: two C strings, on the window's thread.
+            unsafe { lantern_link_pick_files(pc.as_ptr(), title.as_ptr()) };
+        }
+    }
+
     pub fn picture_path(&self) -> QString {
         QString::from(&std::env::var("LANTERN_LINK_PICTURE").unwrap_or_default())
     }
@@ -225,6 +242,32 @@ impl qobject::LinkCore {
             let qt = self.qt_thread();
             app_instance::serve(listener, move || qt.queue(|me| me.show_requested()).is_ok());
         }
+    }
+}
+
+/// Where the picked files go.
+static PICKING: std::sync::Mutex<Option<cxx_qt::CxxQtThread<qobject::LinkCore>>> =
+    std::sync::Mutex::new(None);
+
+/// For cpp/widgets_app.cpp: the files picked. The window hears of it a moment
+/// later, when nothing else is using it.
+///
+/// # Safety
+/// Both are C strings.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn lantern_link_files_picked(
+    pc: *const std::ffi::c_char,
+    list: *const std::ffi::c_char,
+) {
+    // SAFETY: the caller's promise.
+    let text = |p| {
+        unsafe { std::ffi::CStr::from_ptr(p) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    let (pc, list) = (text(pc), text(list));
+    if let Some(qt) = &*PICKING.lock().unwrap_or_else(|e| e.into_inner()) {
+        let _ = qt.queue(move |me| me.files_picked(QString::from(&pc), QString::from(&list)));
     }
 }
 
@@ -270,6 +313,7 @@ unsafe extern "C" fn lantern_link_picture_done(shot: *const Shot) {
 unsafe extern "C" {
     /// cpp/widgets_app.cpp
     fn lantern_link_tray_available() -> i32;
+    fn lantern_link_pick_files(pc: *const std::ffi::c_char, title: *const std::ffi::c_char);
 }
 
 #[cfg(test)]

@@ -25,8 +25,8 @@ QtObject {
     // mode: "send" | "receive" | "both" | "off"
     // source: "all" | "apps" | "mic" | "lantern"; mix: "stream" | "personal" | "chat"
     property var peers: [
-        { id: "p1", name: "Stream PC", online: true, paused: false, mode: "both", source: "all", mic: 0, mix: "stream", hear: true, level: 1, output: 0, delayMs: 41, video: _noVideo(true) },
-        { id: "p2", name: "Laptop", online: false, paused: false, mode: "receive", source: "all", mic: 0, mix: "stream", hear: true, level: 1, output: 0, delayMs: 0, video: _noVideo(false) }
+        { id: "p1", name: "Stream PC", online: true, paused: false, mode: "both", source: "all", mic: 0, mix: "stream", hear: true, level: 1, output: 0, delayMs: 41, video: _noVideo(true), files: _noFiles(true) },
+        { id: "p2", name: "Laptop", online: false, paused: false, mode: "receive", source: "all", mic: 0, mix: "stream", hear: true, level: 1, output: 0, delayMs: 0, video: _noVideo(false), files: _noFiles(false) }
     ]
     // The working one says what else can be in the way of sending.
     onLanternAudioRunningChanged: {
@@ -113,6 +113,42 @@ QtObject {
     function setHear(id, on, level) { return level >= 0 && level <= 1 ? _change(id, "hear", !!on) && _change(id, "level", level) : false }
     // Pausing stops video, and Resume doesn't start it again.
     function setPaused(id, on) { if (on) { videoStop(id); videoWatch(id, false) } return _change(id, "paused", !!on) }
+
+    // ---- Files -----------------------------------------------------------
+    // out, into: null, or {state, title, detail, part, batch, saved} as the
+    // core says it (docs/FILES.md). The words here are only examples.
+    signal filesPicked(string id, var urls)
+    property var simPicks: ["file:///home/me/holiday.zip"]   // what the file picker answers
+    property var simShown: []                                // Show in folder was pressed for these
+    function _noFiles(can) { return { can: can, old: false, out: null, into: null } }
+    function _files(id, over) { var p = peer(id); return p && p.files ? _change(id, "files", Object.assign({}, p.files, over)) : false }
+    function filesPick(id) { if (simPicks.length > 0) filesPicked(id, simPicks); return true }
+    function filesSend(id, urls) {
+        var p = peer(id)
+        if (!p || !p.online) return "That PC isn't on right now."
+        if (urls.length === 0) return "Pick at least one file."
+        _files(id, { can: true, out: { state: "asking", title: "Waiting for someone at " + p.name + " to accept \"holiday.zip\"", detail: "1.4 GB", part: 0, batch: "1", saved: false } })
+        return ""
+    }
+    function filesAnswer(id, batch, yes) {
+        var p = peer(id)
+        if (!p || !p.files.into || p.files.into.batch !== batch || p.files.into.state !== "asking") return false
+        return _files(id, { into: yes ? { state: "going", title: "Getting \"holiday.zip\" from " + p.name, detail: "0 MB of 1.4 GB", part: 0, batch: batch, saved: false } : null })
+    }
+    function filesStop(id, way) {
+        var p = peer(id), s = p && p.files ? (way === "out" ? p.files.out : p.files.into) : null
+        if (!s) return false
+        var runs = ["looking", "asking", "going"].indexOf(s.state) >= 0
+        var left = runs ? { state: "failed", title: "You stopped it.", detail: "", part: 0, batch: s.batch, saved: false } : null
+        return _files(id, way === "out" ? { out: left } : { into: left })
+    }
+    function filesShow(id) { simShown = simShown.concat([id]); return true }
+    // Pretend only: the other PC wants to send something, and how it goes.
+    function simFile(id, way, over) {
+        var p = peer(id), was = (way === "out" ? p.files.out : p.files.into) || {}
+        var s = Object.assign({ state: "asking", title: p.name + " wants to send you \"holiday.zip\"", detail: "1.4 GB", part: 0, batch: "7", saved: false }, was, over)
+        return _files(id, way === "out" ? { out: s } : { into: s })
+    }
 
     // ---- Video -----------------------------------------------------------
     // out: "" | "opening" | "waiting" | "on"; what, offered: "screen" |
@@ -235,7 +271,7 @@ QtObject {
         var name = pairWith === "the other PC" ? "Media PC" : pairWith
         var n = 1
         while (_peer("p" + n) >= 0) n++
-        peers = peers.concat([{ id: "p" + n, name: name, online: true, paused: false, mode: "both", source: "all", mic: 0, mix: "stream", hear: true, level: 1, output: 0, delayMs: 38, away: _pairAway, video: _noVideo(true) }])
+        peers = peers.concat([{ id: "p" + n, name: name, online: true, paused: false, mode: "both", source: "all", mic: 0, mix: "stream", hear: true, level: 1, output: 0, delayMs: 38, away: _pairAway, video: _noVideo(true), files: _noFiles(true) }])
         pairWith = name
         found = found.filter(function (f) { return f.name !== name })
         revision++

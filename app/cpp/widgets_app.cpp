@@ -6,10 +6,15 @@
 // builds the tray menu out of Qt Widgets, and Qt stops the whole app at
 // start-up if Widgets wasn't set up first. The window itself is all QML.
 #include <QtWidgets/QApplication>
+#include <QtWidgets/QFileDialog>
 #include <QtWidgets/QSystemTrayIcon>
 #include <QtGui/QIcon>
 #include <QtGui/QSessionManager>
+#include <QtGui/QWindow>
+#include <QtCore/QPointer>
+#include <QtCore/QStandardPaths>
 #include <QtCore/QString>
+#include <QtCore/QUrl>
 #include <QtQml/QQmlApplicationEngine>
 #include <QtCore/QSocketNotifier>
 
@@ -40,6 +45,43 @@ void on_signal(int)
 }
 
 extern "C" {
+
+// src/core.rs: the files picked, one address on each line.
+void lantern_link_files_picked(const char* pc, const char* list);
+
+// The desktop's own window for picking files. It answers later, through
+// lantern_link_files_picked; closing it answers nothing.
+void lantern_link_pick_files(const char* pc_utf8, const char* title_utf8)
+{
+    static QPointer<QFileDialog> open;
+    static QUrl last;
+    if (open) {
+        open->raise();
+        open->activateWindow();
+        return;
+    }
+    auto* d = new QFileDialog(nullptr, QString::fromUtf8(title_utf8));
+    open = d;
+    d->setAttribute(Qt::WA_DeleteOnClose);
+    d->setFileMode(QFileDialog::ExistingFiles);
+    d->setDirectoryUrl(last.isValid() ? last
+                                      : QUrl::fromLocalFile(QStandardPaths::writableLocation(QStandardPaths::HomeLocation)));
+    const QByteArray pc(pc_utf8);
+    QObject::connect(d, &QFileDialog::urlsSelected, d, [pc, d](const QList<QUrl>& urls) {
+        last = d->directoryUrl();
+        QByteArray list;
+        for (const QUrl& u : urls)
+            list += u.toEncoded() + '\n';
+        lantern_link_files_picked(pc.constData(), list.constData());
+    });
+    if (QWindow* w = QGuiApplication::focusWindow()) {
+        d->winId(); // makes its window, so it can belong to ours
+        if (d->windowHandle())
+            d->windowHandle()->setTransientParent(w);
+    }
+    d->setWindowModality(Qt::ApplicationModal);
+    d->open();
+}
 
 void* lantern_link_app_new(const char* name_utf8)
 {

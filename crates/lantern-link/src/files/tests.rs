@@ -207,7 +207,10 @@ fn files_arrive_whole_with_their_names() {
         .unwrap();
     let mut n = Net::new(20.0);
     n.send_all(&p, files, 20);
-    assert_eq!(p.saved(), ["a.bin", "empty.txt", "exact.bin", "ünïcode name.txt"]);
+    assert_eq!(
+        p.saved(),
+        ["a.bin", "empty.txt", "exact.bin", "ünïcode name.txt"]
+    );
     assert_eq!(std::fs::read(p.to().join("a.bin")).unwrap(), big);
     let t = p.to().join("ünïcode name.txt");
     assert_eq!(std::fs::read(&t).unwrap(), b"hello");
@@ -256,7 +259,10 @@ fn an_existing_file_is_never_replaced() {
     assert_eq!(std::fs::read(p.to().join("folder (2).txt")).unwrap(), b"f");
     let one = vec![p.0.join("from/a.txt")];
     n.send_all(&p, one, 10);
-    assert_eq!(n.getting().unwrap().title, "Saved \"a (3).txt\" from Desk PC.");
+    assert_eq!(
+        n.getting().unwrap().title,
+        "Saved \"a (3).txt\" from Desk PC."
+    );
 }
 
 #[test]
@@ -357,8 +363,18 @@ fn it_goes_on_after_a_break() {
     for _ in 0..90_000 {
         n.step();
     }
-    assert!(n.sending().unwrap().title.starts_with("Trying to reach Laptop"));
-    assert!(n.getting().unwrap().title.starts_with("Trying to reach Desk PC"));
+    assert!(
+        n.sending()
+            .unwrap()
+            .title
+            .starts_with("Trying to reach Laptop")
+    );
+    assert!(
+        n.getting()
+            .unwrap()
+            .title
+            .starts_with("Trying to reach Desk PC")
+    );
     n.up = true;
     n.until(20, "the end", |n| Net::state(n.sending()) == "done");
     assert_eq!(std::fs::read(p.to().join("a.bin")).unwrap(), data);
@@ -400,9 +416,15 @@ fn either_side_can_stop_it() {
         });
         let (s, g) = (n.sending().unwrap().title, n.getting().unwrap().title);
         if sender {
-            assert_eq!((&s[..], &g[..]), ("You stopped it.", "Desk PC stopped sending."));
+            assert_eq!(
+                (&s[..], &g[..]),
+                ("You stopped it.", "Desk PC stopped sending.")
+            );
         } else {
-            assert_eq!((&s[..], &g[..]), ("It was stopped on Laptop.", "You stopped it."));
+            assert_eq!(
+                (&s[..], &g[..]),
+                ("It was stopped on Laptop.", "You stopped it.")
+            );
         }
         // The next one works.
         let next = vec![p.file("b.txt", b"b")];
@@ -489,7 +511,9 @@ fn a_full_disk_is_found_out_before_anything_comes() {
         return;
     };
     assert!(free > 1 << 20 && free < 1 << 60, "{free}");
-    let e = Saver::new(&std::env::temp_dir(), 1, free + 1).err().unwrap();
+    let e = Saver::new(&std::env::temp_dir(), 1, free + 1)
+        .err()
+        .unwrap();
     assert!(e.0 == Say::Full && e.1.contains("is free"));
 }
 
@@ -578,5 +602,37 @@ fn sizes_and_times_read_well() {
         (7000.0, "about 2 hours left"),
     ] {
         assert_eq!(time_words(t), s);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_downloads_folder_is_the_desktops_own() {
+    let home = Path::new("/home/me");
+    let is = |t: &str| downloads_in(t, home).map(|p| p.to_string_lossy().into_owned());
+    assert_eq!(
+        is("# x\nXDG_DESKTOP_DIR=\"$HOME/Skrivebord\"\nXDG_DOWNLOAD_DIR=\"$HOME/Hentede filer\"\n"),
+        Some("/home/me/Hentede filer".into())
+    );
+    assert_eq!(is("XDG_DOWNLOAD_DIR=\"/big/dl\""), Some("/big/dl".into()));
+    assert_eq!(is("#XDG_DOWNLOAD_DIR=\"/big/dl\""), None);
+    assert_eq!(is("XDG_DOWNLOAD_DIR=\"dl\""), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn dropped_files_become_paths() {
+    let is = |t: &str| path_from_url(t).map(|p| p.to_string_lossy().into_owned());
+    assert_eq!(is("file:///a/b%20c%23.txt"), Some("/a/b c#.txt".into()));
+    assert_eq!(is("file://localhost/a%C3%A9"), Some("/aé".into()));
+    for no in [
+        "https://x/a",
+        "file://other/a",
+        "/a",
+        "file:///a%2",
+        "file:///a%00b",
+        "",
+    ] {
+        assert_eq!(is(no), None, "{no}");
     }
 }

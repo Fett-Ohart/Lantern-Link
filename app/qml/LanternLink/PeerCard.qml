@@ -34,6 +34,31 @@ Card {
     // Off because linking of its kind is switched off here, not because it's off.
     readonly property bool kindOff: link ? (peer.away ? !link.awayOn : !link.homeOn) : false
 
+    // What was picked in the desktop's file window.
+    Connections {
+        target: pc.link; ignoreUnknownSignals: true
+        function onFilesPicked(id, urls) { if (id === pc.pid) filesPart.send(urls) }
+    }
+    // Files dropped anywhere on the card go to this PC.
+    overlay: [
+        DropArea {
+            id: drop
+            objectName: "files:" + pc.pid + ":droparea"
+            anchors.fill: parent
+            enabled: filesPart.visible && filesPart.ready
+            keys: ["text/uri-list"]
+            onDropped: (d) => { if (d.hasUrls) { d.accept(Qt.CopyAction); filesPart.send(d.urls) } }
+        },
+        Rectangle {
+            anchors.fill: parent; visible: drop.containsDrag; radius: pc.radius
+            color: Theme.tint(pc.t.accent, 0.16); border.color: pc.t.accent; border.width: 2
+            Rectangle {
+                anchors.centerIn: parent; width: dropText.width + 32; height: 44; radius: 10; color: pc.t.accent
+                Txt { id: dropText; anchors.centerIn: parent; font.pixelSize: 16; font.weight: Font.Bold; color: pc.t.onAccent; text: "Drop to send to " + Theme.pcName(pc.peer.name); width: Math.min(naturalWidth + 2, pc.width - 80); elide: Text.ElideRight }
+            }
+        }
+    ]
+
     Column {
         width: parent.width; spacing: 14
 
@@ -89,6 +114,14 @@ Card {
                 levelL: pc.link ? (pc.link.levelTick, pc.link.level(pc.pid, 0)) : 0
                 levelR: pc.link ? (pc.link.levelTick, pc.link.level(pc.pid, 1)) : 0
             }
+        }
+
+        // Files from it: a question has to be seen, so it's up here.
+        FilesPart {
+            incoming: true
+            visible: some
+            width: parent.width; roomW: pc.width - 40; labelW: pc.labelW
+            link: pc.link; peer: pc.peer
         }
 
         // Lantern Audio and Lantern Link on one PC each pair by themselves,
@@ -229,6 +262,15 @@ Card {
         // Video, both ways
         VideoPart {
             visible: pc.peer.online === true && !pc.peer.paused && pc.peer.video !== undefined
+            width: parent.width; roomW: pc.width - 40; labelW: pc.labelW
+            link: pc.link; peer: pc.peer
+        }
+
+        // Files to it. What's on its way stays to be seen while the PC is out
+        // of reach for a while.
+        FilesPart {
+            id: filesPart
+            visible: some
             width: parent.width; roomW: pc.width - 40; labelW: pc.labelW
             link: pc.link; peer: pc.peer
         }

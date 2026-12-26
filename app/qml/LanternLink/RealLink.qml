@@ -173,6 +173,17 @@ QtObject {
     // The part of the app that draws the pictures (see VideoWindow.qml).
     readonly property url videoSource: Qt.resolvedUrl("VideoPicture.qml")
     function videoThings() { return _ask("videoThings", []) || null }
+    signal filesPicked(string id, var urls)
+    property Connections _picks: Connections {
+        target: LinkCore; ignoreUnknownSignals: true
+        function onFiles_picked(id, list) { link.filesPicked(id, String(list).split("\n").filter(function (u) { return u !== "" })) }
+    }
+    // Files: the picker is the desktop's own, and answers later.
+    function filesPick(id) { LinkCore.pick_files(id, "Send files to " + ((peer(id) || ({})).name || "the other PC")); return true }
+    function filesSend(id, urls) { return String(_call("filesSend", [id, urls]) || "") }
+    function filesAnswer(id, batch, yes) { return _call("filesAnswer", [id, String(batch), !!yes]) === true }
+    function filesStop(id, way) { return _call("filesStop", [id, way]) === true }
+    function filesShow(id) { return _ask("filesShow", [id]) === true }
     function videoStart(id, what, thing) { var v = _call("videoStart", [id, String(what), String(thing)]); return typeof v === "string" ? v : "That didn't work. Try again." }
     function videoStop(id) { return _call("videoStop", [id]) === true }
     function videoWatch(id, on) { return _call("videoWatch", [id, !!on]) === true }
