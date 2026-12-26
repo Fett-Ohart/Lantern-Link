@@ -54,7 +54,9 @@ QtObject {
     // otherwise "".
     property string trouble: ""
     property string loginTrouble: ""
-    property bool videoCard: true
+    property string filesFolder: ""
+    property string filesWhere: "the folder \"Lantern Link\" in your Downloads"
+    property bool videoCard: false
     property bool videoCardThere: false
     property string videoCardNote: ""
     // This PC's key file is damaged, so a new key is offered.
@@ -121,6 +123,8 @@ QtObject {
         trouble = s.trouble; soundWorks = s.soundWorks
         keyDamaged = s.keyDamaged === true
         loginTrouble = typeof s.loginTrouble === "string" ? s.loginTrouble : ""
+        if (typeof s.filesFolder === "string") filesFolder = s.filesFolder
+        if (typeof s.filesWhere === "string") filesWhere = s.filesWhere
         // Older cores don't say anything about graphics cards.
         videoCardThere = s.videoCardThere === true
         videoCardNote = typeof s.videoCardNote === "string" ? s.videoCardNote : ""
@@ -173,6 +177,31 @@ QtObject {
     // The part of the app that draws the pictures (see VideoWindow.qml).
     readonly property url videoSource: Qt.resolvedUrl("VideoPicture.qml")
     function videoThings() { return _ask("videoThings", []) || null }
+    signal filesPicked(string id, var urls)
+    // A folder was picked: for the files `batch` from a PC.
+    signal folderPicked(string id, string batch, string folder)
+    property Connections _picks: Connections {
+        target: LinkCore; ignoreUnknownSignals: true
+        function onFiles_picked(what, list) {
+            var urls = String(list).split("\n").filter(function (u) { return u !== "" })
+            var w = String(what).split(":")
+            if (w[0] === "folder") { if (urls.length === 1) link.folderPicked(w[1], w[2], urls[0]) }
+            else if (w[0] === "always") { if (urls.length === 1) link.setFilesFolder(urls[0]) }
+            else link.filesPicked(what, urls)
+        }
+    }
+    // Files: the picker is the desktop's own, and answers later.
+    function filesPick(id) { LinkCore.pick_files(id, "Send files to " + ((peer(id) || ({})).name || "the other PC")); return true }
+    function filesSend(id, urls) { return String(_call("filesSend", [id, urls]) || "") }
+    // `folder` (optional) is where to save just these.
+    function filesAnswer(id, batch, yes, folder) { return _call("filesAnswer", [id, String(batch), !!yes, folder === undefined ? null : String(folder)]) === true }
+    function filesPickFolder(id, batch) { LinkCore.pick_folder("folder:" + id + ":" + batch, "Pick a folder for these files"); return true }
+    function filesPickAlways() { LinkCore.pick_folder("always", "Pick a folder for files from your PCs"); return true }
+    function setFilesFolder(folder) { return _call("filesFolder", [String(folder)]) === true }
+    function filesAlways(id, on) { return _call("filesAlways", [id, !!on]) === true }
+    function filesReveal(id, batch) { return _call("filesReveal", [id, String(batch)]) === true }
+    function filesStop(id, way) { return _call("filesStop", [id, way]) === true }
+    function filesShow(id) { return _ask("filesShow", [id]) === true }
     function videoStart(id, what, thing) { var v = _call("videoStart", [id, String(what), String(thing)]); return typeof v === "string" ? v : "That didn't work. Try again." }
     function videoStop(id) { return _call("videoStop", [id]) === true }
     function videoWatch(id, on) { return _call("videoWatch", [id, !!on]) === true }

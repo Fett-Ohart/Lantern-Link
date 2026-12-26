@@ -83,6 +83,9 @@ pub struct Settings {
     pub own_title_bar: bool,
     /// Let a graphics card that can pack AV1 make the video.
     pub video_card: bool,
+    /// Where files from other PCs go, when the person picked a folder. Empty:
+    /// "Lantern Link" in their Downloads.
+    pub files_folder: String,
 }
 
 impl Default for Settings {
@@ -98,7 +101,8 @@ impl Default for Settings {
             close_to_tray: true,
             minimize_to_tray: true,
             own_title_bar: true,
-            video_card: true,
+            video_card: false,
+            files_folder: String::new(),
         }
     }
 }
@@ -125,6 +129,11 @@ impl Settings {
             minimize_to_tray: b("minimizeToTray", d.minimize_to_tray),
             own_title_bar: b("ownTitleBar", d.own_title_bar),
             video_card: b("videoCard", d.video_card),
+            files_folder: v["filesFolder"]
+                .as_str()
+                .filter(|f| Path::new(f).is_absolute())
+                .map(String::from)
+                .unwrap_or_default(),
         }
     }
 
@@ -133,7 +142,7 @@ impl Settings {
             "name": self.name, "homeOn": self.home_on, "lockOn": self.lock_on, "awayOn": self.away_on,
             "firstRun": self.first_run, "style": self.style, "startAtLogin": self.start_at_login,
             "closeToTray": self.close_to_tray, "minimizeToTray": self.minimize_to_tray, "ownTitleBar": self.own_title_bar,
-            "videoCard": self.video_card,
+            "videoCard": self.video_card, "filesFolder": self.files_folder,
         })
     }
 

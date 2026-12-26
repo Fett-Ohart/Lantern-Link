@@ -191,10 +191,10 @@ ApplicationWindow {
     // The same message about a PC comes once in 20 seconds at most, however
     // often that PC changes its mind.
     property var toldAt: ({})
-    function tellOnce(key, title, text) {
+    function tellOnce(key, title, text, always) {
         var now = Date.now()
         if (toldAt[key] !== undefined && now - toldAt[key] < 20000) return
-        if (tell(title, text)) toldAt[key] = now
+        if (tell(title, text, always)) toldAt[key] = now
     }
     function followVideo() {
         var said = {}
@@ -213,15 +213,32 @@ ApplicationWindow {
         for (var j = watching.count - 1; j >= 0; j--) if (!link || !link.peer(watching.get(j).wid)) watching.remove(j)
         saidOf = said
     }
+    // Files: a question that waits, and how it ended, each told once.
+    property var filesOf: ({})
+    function followFiles() {
+        var said = {}
+        for (var i = 0; link && i < link.peers.length; i++) {
+            var p = link.peers[i], f = p.files || ({}), ways = ["into", "out"]
+            for (var k = 0; k < 2; k++) {
+                var s = f[ways[k]], key = p.id + ":" + ways[k]
+                if (!s) continue
+                said[key] = s.batch + ":" + s.state
+                if (said[key] === filesOf[key]) continue
+                if (ways[k] === "into" && s.state === "asking") tellOnce(key + ":ask", s.title, "Open Lantern Link to say yes or no.", page !== 0)
+                else if (s.state === "done" || s.state === "no" || (s.state === "failed" && filesOf[key] !== undefined)) tell(s.title, s.state === "done" && ways[k] === "into" ? (s.where ? "In " + s.where + "." : "") : "")
+            }
+        }
+        filesOf = said
+    }
     function videoWords(p, what, its, a) { return (p.name || "The other PC") + " " + (what === "window" ? a : its) + " " + (what === "window" ? "window" : what) }
-    // A small desktop message, only while the window isn't in front. Whether
-    // it was shown.
-    function tell(title, text) {
-        if (inFront || !trayLoader.item || !trayLoader.item.available) return false
+    // A small desktop message, only while the window isn't in front (or
+    // `always`). Whether it was shown.
+    function tell(title, text, always) {
+        if ((inFront && !always) || !trayLoader.item || !trayLoader.item.available) return false
         trayLoader.item.showMessage(title, text)
         return true
     }
-    Connections { target: window.link; function onRevisionChanged() { window.followVideo() } }
+    Connections { target: window.link; function onRevisionChanged() { window.followVideo(); window.followFiles() } }
     // Meters only move while they can be seen: Your PCs on screen, with a
     // PC online that sound can move with (not paused or set to Off).
     Binding {

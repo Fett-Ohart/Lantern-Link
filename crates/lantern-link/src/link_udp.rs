@@ -23,9 +23,13 @@
 //! always locked, only goes to a PC that asked to see it, and only while
 //! this PC offers it.
 //!
+//! And files (see `files.rs` and docs/FILES.md): always locked too, and only
+//! saved after the person on the other PC said yes.
+//!
 //! Packet layout (all numbers little-endian):
 //! `"LLNK"`, version (1), kind, sender id (16 bytes), then the body.
 
+use crate::files::{Files, Side};
 use crate::link_api::*;
 use crate::lock::{Handshake, KEY_LEN, Lock, Pairing, PretendLock, ReplayWindow, Sealer};
 use crate::video::{Packed, Report, VideoIn, VideoOut, VideoStats, What};
@@ -85,6 +89,12 @@ const PING_WANTS: u8 = 2;
 const PING_OFF: u8 = 4;
 /// This PC shows the video of the PC the ping went to.
 const PING_WANTS_VIDEO: u8 = 8;
+/// This PC can be offered files.
+const PING_FILES: u8 = 16;
+/// Files keep out of the way for this long after sound or video moved.
+const LIVE_US: u64 = 2_000_000;
+/// Longest time spent on sending files before everything else gets its turn.
+const FILES_FOR: std::time::Duration = std::time::Duration::from_micros(1_500);
 /// Sound is held back at most this many blocks (120 ms) to stay in step
 /// with video, and only while video is shown.
 const MAX_STEP: usize = 24;
@@ -177,6 +187,8 @@ enum Kind {
     /// about the video it gets.
     Video = 16,
     VideoReport = 17,
+    /// Locked only: everything about files (see `files.rs`).
+    Files = 18,
 }
 
 impl Kind {
@@ -199,6 +211,7 @@ impl Kind {
             15 => Kind::Sealed,
             16 => Kind::Video,
             17 => Kind::VideoReport,
+            18 => Kind::Files,
             _ => return None,
         })
     }
@@ -214,6 +227,7 @@ impl Kind {
                 | Kind::Report
                 | Kind::Video
                 | Kind::VideoReport
+                | Kind::Files
         )
     }
 }
@@ -761,6 +775,8 @@ struct Peer {
     /// It said so in this session: 0 then means an older version.
     said_video: bool,
     wants_video: bool,
+    /// It can be offered files.
+    takes_files: bool,
     offers: Option<What>,
     /// What this PC offers it, and the video going each way.
     my_offer: Option<What>,
@@ -821,6 +837,7 @@ impl Peer {
             video_codecs: 0,
             said_video: false,
             wants_video: false,
+            takes_files: false,
             offers: None,
             my_offer: None,
             video_out: None,
@@ -859,6 +876,7 @@ impl Peer {
         self.off_there = false;
         self.wants = false;
         self.plain_ok = false;
+        self.takes_files = false;
         self.last_ping = 0;
         self.forget_video();
     }
@@ -1037,6 +1055,13 @@ pub struct UdpLink {
     /// it shows. None until the app says so.
     video_codecs: u8,
     shows_video: HashSet<LinkId>,
+    /// This copy can be offered files. Off until the app says so.
+    takes_files: bool,
+    files: Files,
+    /// A packet of files the system had no room for.
+    unsent_file: Option<(LinkId, Vec<u8>)>,
+    /// When sound or video last went to or came from any PC.
+    live_at: u64,
     /// Video packets the system had no room for, sent first next time.
     /// The PC it goes to, for what shows video.
     unsent: VecDeque<(SocketAddr, Vec<u8>, Option<LinkId>)>,
@@ -1105,6 +1130,10 @@ impl UdpLink {
             off: HashSet::new(),
             video_codecs: 0,
             shows_video: HashSet::new(),
+            takes_files: false,
+            files: Files::default(),
+            unsent_file: None,
+            live_at: 0,
             unsent: VecDeque::new(),
             held_starts: HashMap::new(),
             start_budget: (0, 0),
@@ -1226,6 +1255,10 @@ impl UdpLink {
             .collect();
         let addr = p.addr;
         p.hang_up();
+        self.files.gone(
+            peer,
+            "This PC's link to it was switched off, so it stopped.",
+        );
         for b in bye {
             let _ = self.send_to(addr, &b);
         }
@@ -1268,7 +1301,178 @@ impl UdpLink {
         if self.video_codecs != 0 && self.shows_video.contains(&peer) {
             f |= PING_WANTS_VIDEO;
         }
+        if self.takes_files {
+            f |= PING_FILES;
+        }
         f
+    }
+
+    // ---- Files ------------------------------------------------------------
+    //
+    // The work is in `files.rs`. Here its messages are locked, sent, and
+    // kept behind sound and video.
+
+    /// Let paired PCs offer files to this one. An app that has no place to
+    /// ask the person leaves it off.
+    pub fn set_takes_files(&mut self, on: bool) {
+        if self.takes_files != on {
+            self.takes_files = on;
+            self.ping_soon(None);
+        }
+    }
+
+    /// Whether a paired PC can be offered files; `None` while that isn't
+    /// known (it isn't connected, or just came back).
+    pub fn peer_takes_files(&self, peer: LinkId) -> Option<bool> {
+        let p = self.peers.get(&peer).filter(|p| p.ready())?;
+        p.said_video.then_some(p.takes_files)
+    }
+
+    /// Offer files to a paired PC. An error is a sentence for the window.
+    pub fn send_files(
+        &mut self,
+        peer: LinkId,
+        paths: Vec<std::path::PathBuf>,
+    ) -> Result<(), String> {
+        let now = self.clock();
+        let name = self.name_of(peer);
+        match self.peer_takes_files(peer) {
+            None => Err(format!("{name} isn't on right now.")),
+            Some(false) => Err(format!(
+                "To send files to {name}, update Lantern Link there."
+            )),
+            Some(true) => self.files.send(peer, now, paths),
+        }
+    }
+
+    /// The person's answer about the files `batch` from this PC: a folder to
+    /// save them in, or `None` for no.
+    pub fn answer_files(
+        &mut self,
+        peer: LinkId,
+        batch: u64,
+        to: Option<crate::files::SaveTo>,
+    ) -> bool {
+        let now = self.clock();
+        self.files.answer(peer, now, batch, to)
+    }
+
+    /// Stop sending files to this PC (`out`) or getting them from it. Once
+    /// that's over, this puts the last word about it away.
+    pub fn stop_files(&mut self, peer: LinkId, out: bool) {
+        if out {
+            self.files.stop_out(peer);
+        } else {
+            self.files.stop_in(peer);
+        }
+    }
+
+    /// Files going to and coming from this PC, for the window.
+    pub fn files(&self, peer: LinkId) -> (Option<Side>, Option<Side>) {
+        self.files
+            .view(peer, self.clock(), &self.name_of(peer), false)
+    }
+
+    /// The same, with no name of a file that comes from there: for while
+    /// this PC shows its screen, a window or a camera.
+    pub fn files_unnamed(&self, peer: LinkId) -> (Option<Side>, Option<Side>) {
+        self.files
+            .view(peer, self.clock(), &self.name_of(peer), true)
+    }
+
+    /// Files are moving: poll about every millisecond.
+    pub fn files_busy(&self) -> bool {
+        self.files.busy()
+    }
+
+    /// Everything about files, to give to the next copy when Link starts
+    /// again (after a new name, say), so they go on by themselves.
+    pub fn take_files(&mut self) -> Files {
+        std::mem::take(&mut self.files)
+    }
+    pub fn keep_files(&mut self, files: Files) {
+        self.files = files;
+    }
+
+    fn name_of(&self, peer: LinkId) -> String {
+        self.peers
+            .get(&peer)
+            .map(|p| p.info.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "the other PC".into())
+    }
+
+    /// Send what files have waiting, once sound and video had their turn.
+    fn move_files(&mut self) {
+        let now = self.clock();
+        let me = self.id;
+        let peers = &self.peers;
+        self.files.pass_time(now, |id| {
+            peers
+                .get(&id)
+                .map_or("The other PC".into(), |p| p.info.name.clone())
+        });
+        let ready: Vec<LinkId> = self
+            .files
+            .pcs()
+            .into_iter()
+            .filter(|id| self.in_touch(*id))
+            .collect();
+        for id in &ready {
+            for body in self.files.tick(*id, now) {
+                let Some(p) = self.peers.get_mut(id) else {
+                    continue;
+                };
+                let addr = p.addr;
+                if let Some(pkt) = seal(me, p, Kind::Files, &body) {
+                    let _ = self.send_to(addr, &pkt);
+                }
+            }
+            self.files.fill(*id, now);
+        }
+        if !self.unsent.is_empty() || !self.files_busy() {
+            return;
+        }
+        crate::net::in_a_hurry(&self.sock, false);
+        self.pass_files_on(&ready);
+        crate::net::in_a_hurry(&self.sock, true);
+    }
+
+    fn pass_files_on(&mut self, ready: &[LinkId]) {
+        let me = self.id;
+        let begun = std::time::Instant::now();
+        // One packet for each PC in turn, so none waits for another.
+        for n in 0.. {
+            let mut any = false;
+            for id in ready {
+                let kept = self.unsent_file.take_if(|(to, _)| to == id).map(|k| k.1);
+                let now = self.clock();
+                let Some(p) = self.peers.get_mut(id) else {
+                    continue;
+                };
+                let addr = p.addr;
+                let pkt = match kept {
+                    Some(pkt) => Some(pkt),
+                    None => self
+                        .files
+                        .next(*id, now)
+                        .and_then(|body| seal(me, p, Kind::Files, &body)),
+                };
+                let Some(pkt) = pkt.filter(|_| self.accepts(addr.ip())) else {
+                    continue;
+                };
+                any = true;
+                if let Err(e) = self.sock.send_to(&pkt, addr)
+                    && e.kind() == std::io::ErrorKind::WouldBlock
+                {
+                    self.unsent_file = Some((*id, pkt));
+                    return;
+                }
+            }
+            if !any || (n % 8 == 7 && begun.elapsed() > FILES_FOR) {
+                return;
+            }
+        }
     }
 
     // ---- Video ------------------------------------------------------------
@@ -1402,6 +1606,7 @@ impl UdpLink {
         if p.my_offer.is_none() || !p.wants_video || p.video_codecs & frame.codec == 0 {
             return Ok(false);
         }
+        self.live_at = now;
         Ok(p.video_out.as_mut().is_some_and(|v| v.push(now, frame)))
     }
 
@@ -2521,7 +2726,8 @@ impl UdpLink {
             | Kind::Pong
             | Kind::Report
             | Kind::Video
-            | Kind::VideoReport => {
+            | Kind::VideoReport
+            | Kind::Files => {
                 // Only ever accepted locked.
                 self.totals.refused += 1;
             }
@@ -2541,6 +2747,7 @@ impl UdpLink {
         match kind {
             Kind::Forget => {
                 p.unpair();
+                self.files.forget(sender);
                 self.events.push(LinkEvent::Forgotten(sender));
             }
             Kind::Ping => {
@@ -2560,8 +2767,14 @@ impl UdpLink {
                 let flags = body[8];
                 p.plain_ok = flags & PING_PLAIN_OK != 0;
                 p.wants = flags & PING_WANTS != 0;
+                p.takes_files = flags & PING_FILES != 0;
                 if flags & PING_OFF != 0 {
                     p.hang_up();
+                    let why = format!(
+                        "Lantern Link was closed or switched off on {}, so it stopped.",
+                        p.info.name
+                    );
+                    self.files.gone(sender, &why);
                     p.off_there = true;
                     p.hs_sent = now.max(1);
                     return;
@@ -2625,7 +2838,19 @@ impl UdpLink {
                 Some(s) => p.remote = Some(s),
                 None => self.totals.malformed += 1,
             },
+            Kind::Files => {
+                // Only for a copy that said it takes them, or sends some.
+                if !self.takes_files {
+                    return;
+                }
+                let live = now.saturating_sub(self.live_at) < LIVE_US;
+                let name = p.info.name.clone();
+                if !self.files.message(sender, now, body, live, &name) {
+                    self.totals.malformed += 1;
+                }
+            }
             Kind::Audio => {
+                self.live_at = now;
                 let Some(block) = parse_audio(body) else {
                     self.totals.malformed += 1;
                     return;
@@ -2639,6 +2864,7 @@ impl UdpLink {
                     // Not asked for (or a late piece after Hide): dropped.
                     return;
                 }
+                self.live_at = now;
                 let offset = (!p.pings.is_empty()).then(|| p.offset());
                 if !p.video_in.packet(now, body, offset) {
                     self.totals.malformed += 1;
@@ -2832,6 +3058,7 @@ impl LinkTransport for UdpLink {
         }
         let addr = p.addr;
         p.unpair();
+        self.files.forget(peer);
         // Paired again later, it isn't "Off" any more.
         self.off.remove(&peer);
         for pkt in out {
@@ -2867,6 +3094,7 @@ impl LinkTransport for UdpLink {
             seal(me, p, Kind::Audio, &audio_body(block)).ok_or(LinkError::NotPaired)?
         };
         self.totals.sent += 1;
+        self.live_at = self.clock();
         let w = self.weather.clone();
         if w.drop_every > 0 && block.seq % w.drop_every == w.drop_every - 1 {
             return Ok(());
@@ -2933,6 +3161,7 @@ impl LinkTransport for UdpLink {
         }
         self.keep_in_touch();
         self.move_video();
+        self.move_files();
         std::mem::take(&mut self.events)
     }
 
@@ -5856,8 +6085,14 @@ mod tests {
     #[test]
     fn ping_flags_keep_their_meaning() {
         assert_eq!(
-            [PING_PLAIN_OK, PING_WANTS, PING_OFF, PING_WANTS_VIDEO],
-            [1, 2, 4, 8]
+            [
+                PING_PLAIN_OK,
+                PING_WANTS,
+                PING_OFF,
+                PING_WANTS_VIDEO,
+                PING_FILES
+            ],
+            [1, 2, 4, 8, 16]
         );
     }
 
@@ -5902,6 +6137,146 @@ mod tests {
             .is_none()));
         assert!(!a.peer_shows_video(bi));
         assert_eq!(a.send_video(bi, f), Ok(false));
+    }
+
+    /// Two paired copies that take files, and a folder with one file of
+    /// `size` bytes to send.
+    fn files_pair(size: usize) -> (UdpLink, UdpLink, std::path::PathBuf) {
+        let (mut a, mut b) = pair();
+        a.set_takes_files(true);
+        b.set_takes_files(true);
+        let (ai, bi) = (a.id(), b.id());
+        assert!(settle_udp(&mut a, &mut b, |a, b| {
+            a.peer_takes_files(bi) == Some(true) && b.peer_takes_files(ai) == Some(true)
+        }));
+        let id = u64::from_le_bytes(random_bytes());
+        let dir = std::env::temp_dir().join(format!("lantern-files-udp-{id:016x}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let data: Vec<u8> = (0..size as u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        std::fs::write(dir.join("big.bin"), data).unwrap();
+        (a, b, dir)
+    }
+
+    fn offer_and_take(a: &mut UdpLink, b: &mut UdpLink, dir: &std::path::Path) {
+        let (ai, bi) = (a.id(), b.id());
+        a.send_files(bi, vec![dir.join("big.bin")]).unwrap();
+        assert!(settle_udp(a, b, |_, b| b.files(ai).1.is_some()));
+        let q = b.files(ai).1.unwrap();
+        assert_eq!(q.state, "asking");
+        let to = crate::files::SaveTo {
+            folder: dir.join("to"),
+            make: true,
+        };
+        assert!(b.answer_files(ai, q.batch, Some(to)));
+    }
+
+    fn over(l: &UdpLink, peer: LinkId, out: bool) -> bool {
+        let (o, i) = l.files(peer);
+        (if out { o } else { i }).is_some_and(|s| s.state == "done")
+    }
+
+    #[test]
+    fn files_and_sound_go_together() {
+        let (mut a, mut b, dir) = files_pair(40_000_000);
+        let (ai, bi) = (a.id(), b.id());
+        offer_and_take(&mut a, &mut b, &dir);
+        let begun = now_us();
+        let (mut seq, mut played) = (0, 0u32);
+        while !(over(&a, bi, true) && over(&b, ai, false) && seq > 200) {
+            assert!(now_us() - begun < 60_000_000, "{:?}", a.files(bi));
+            while (seq as u64) * BLOCK_US < now_us() - begun {
+                let at = a.clock();
+                a.send(bi, &demo_block(seq, at)).unwrap();
+                seq += 1;
+            }
+            a.poll();
+            b.poll();
+            let now = b.clock();
+            while let Some(block) = b.play_due(ai, now) {
+                played += 1;
+                assert_eq!(block.samples, demo_block(block.seq, 0).samples);
+            }
+            std::thread::sleep(std::time::Duration::from_micros(500));
+        }
+        assert!(played > 150);
+        assert_eq!(b.stats(ai).lost, 0);
+        assert_eq!(
+            std::fs::read(dir.join("to/big.bin")).unwrap(),
+            std::fs::read(dir.join("big.bin")).unwrap()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn files_go_on_when_link_starts_again() {
+        let (mut a, mut b, dir) = files_pair(30_000_000);
+        let (ai, bi) = (a.id(), b.id());
+        offer_and_take(&mut a, &mut b, &dir);
+        assert!(settle_udp(&mut a, &mut b, |a, _| {
+            a.files(bi).0.is_some_and(|s| s.part > 0.1)
+        }));
+        // A new session, and a new copy's empty hands filled again.
+        let kept = a.take_files();
+        assert!(!a.files_busy());
+        a.peers.get_mut(&bi).unwrap().session = None;
+        contract::pump(&mut a, &mut b, 50);
+        a.keep_files(kept);
+        let until = now_us() + 60_000_000;
+        while !(over(&a, bi, true) && over(&b, ai, false)) {
+            assert!(now_us() < until, "{:?} {:?}", a.files(bi), b.files(ai));
+            a.poll();
+            b.poll();
+            std::thread::sleep(std::time::Duration::from_micros(500));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_pc_switched_off_ends_the_files_on_both() {
+        let (mut a, mut b, dir) = files_pair(30_000_000);
+        let (ai, bi) = (a.id(), b.id());
+        offer_and_take(&mut a, &mut b, &dir);
+        assert!(settle_udp(&mut a, &mut b, |a, _| {
+            a.files(bi).0.is_some_and(|s| s.part > 0.05)
+        }));
+        a.set_off(bi, true);
+        assert!(settle_udp(&mut a, &mut b, |a, b| {
+            a.files(bi).0.is_some_and(|s| s.state == "failed")
+                && b.files(ai).1.is_some_and(|s| s.state == "failed")
+        }));
+        assert!(a.send_files(bi, vec![dir.join("big.bin")]).is_err());
+        b.take_files().finish();
+        assert_eq!(std::fs::read_dir(dir.join("to")).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_copy_without_files_is_never_offered_any() {
+        // b never says it takes files, like an older copy.
+        let (mut a, mut b) = pair();
+        let (ai, bi) = (a.id(), b.id());
+        a.set_takes_files(true);
+        contract::pump(&mut a, &mut b, 100);
+        assert_eq!(a.peer_takes_files(bi), Some(false));
+        assert!(
+            a.send_files(bi, vec!["x".into()])
+                .is_err_and(|e| e.contains("update Lantern Link there"))
+        );
+        // Nor does it take what's sent all the same, locked or not.
+        let mut body = vec![1u8];
+        body.resize(60, 0);
+        let p = a.peers.get_mut(&bi).unwrap();
+        let pkt = seal(ai, p, Kind::Files, &body).unwrap();
+        let from = a.sock.local_addr().unwrap();
+        b.handle(from, &pkt);
+        assert_eq!(b.files(ai), (None, None));
+        b.set_takes_files(true);
+        let refused = b.totals().refused;
+        b.handle(from, &packet(ai, Kind::Files, &body));
+        assert_eq!(b.totals().refused, refused + 1);
+        assert_eq!(b.files(ai), (None, None));
     }
 
     #[test]

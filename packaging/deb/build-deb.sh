@@ -75,13 +75,24 @@ Suggests: libva-drm2
 Section: sound
 Priority: optional
 Homepage: https://github.com/Fett-Ohart/Lantern-Link
-Description: Send sound between your own PCs
+Description: Send sound, video and files between your own PCs
  Lantern Link sends sound between your own PCs, at home or in another
  home. Pair two PCs once with a short code, then pick for each one whether
  it sends, receives or both. It can also show a screen, a window or a
- camera on the other PC. Made for Lantern Audio, and works on its own
+ camera on the other PC, and send files. Made for Lantern Audio, and works on its own
  too. It is not made by or affiliated with Beacn.
 CTRL
+
+# Its updates come through the computer's own Update Manager (the source is
+# Lantern Audio's, packaging/apt there; nothing without its public key).
+if [ -f "$here/packaging/apt/lantern.asc" ]; then
+    for when in add:postinst remove:postrm; do
+        { printf '#!/bin/sh\nset -e\n'; sh "$here/packaging/apt/apt-source.sh" "${when%:*}"; } > "$root/DEBIAN/${when#*:}"
+        chmod 755 "$root/DEBIAN/${when#*:}"
+    done
+fi
+# So dpkg can tell whether an installed file was damaged.
+(cd "$root" && find . -type f -not -path './DEBIAN/*' -printf '%P\0' | sort -z | xargs -0 md5sum > DEBIAN/md5sums)
 
 mkdir -p "$out"
 dpkg-deb --root-owner-group --build "$root" "$out/lantern-link_${version}_$arch.deb"

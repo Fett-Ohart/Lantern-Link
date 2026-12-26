@@ -23,6 +23,10 @@ use std::net::SocketAddr;
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 
+#[path = "files_part.rs"]
+mod files_part;
+use files_part::{WM_APP_PICKED, WM_DROPFILES};
+
 type HWND = *mut c_void;
 type H = *mut c_void;
 type WNDPROC = unsafe extern "system" fn(HWND, u32, usize, isize) -> isize;
@@ -449,6 +453,11 @@ enum Act {
     ShowStopAll,
     ShowQuality(String, u64, u64, bool),
     Watch(String, bool),
+    PickFiles(String),
+    /// A button about files, and what it was shown for.
+    Files(String, files_part::Do, String),
+    PickFolder,
+    UseDownloads,
     /// "Make a new key" for a damaged one: ask, go ahead, or leave it.
     NewKey,
     NewKeyYes,
@@ -658,6 +667,8 @@ struct Ctx<'a> {
     pinned: Option<&'a str>,
     hits: Vec<(RectF, Act)>,
     fields: Vec<(Field, RectF)>,
+    /// The cards files can be dropped on.
+    drops: Vec<(RectF, String)>,
     bubble: Option<(RectF, String)>,
 }
 
@@ -1021,6 +1032,8 @@ struct View<'a> {
     s: &'a Value,
     levels: &'a Value,
     setup: &'a Setup,
+    /// What was wrong with files for a PC (its id).
+    files_problem: &'a (String, String),
     confirm: Option<&'a str>,
     ask_key: bool,
     show_address: bool,
@@ -1061,7 +1074,7 @@ fn welcome(c: &mut Ctx, v: &View, logo: Option<&Picture>, x0: f32, y0: f32, avai
         Align::Center,
     );
     y += 40.0 + 18.0;
-    let sub = "Send sound and video between your PCs, privately and with very little delay. It works with any sound: a game, music, a microphone or a whole PC. You can also show a screen, a window or a camera. No special gear needed.";
+    let sub = "Send sound, video and files between your PCs, privately and with very little delay. It works with any sound: a game, music, a microphone or a whole PC. You can also show a screen, a window or a camera. No special gear needed.";
     let sh = c.c.measure_wrapped(sub, w, 15.0, Weight::Regular);
     if c.draw {
         c.c.text(
@@ -1142,7 +1155,7 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
         !b(s, "homeOn")
     };
     let lv = |i: usize| v.levels[&id][i].as_f64().unwrap_or(0.0) as f32;
-    c.card(x, y, w, &mut |c, x, y, w| {
+    let h = c.card(x, y, w, &mut |c, x, y, w| {
         let mut cy = y;
         let metered = online && !paused && mode != "off";
         let mw = if metered { (w / 4.0).clamp(80.0, 200.0) } else { 0.0 };
@@ -1182,6 +1195,7 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
             c.line(&lock, x + 38.0 + sw, cy, (w - 38.0 - sw).max(0.0), 20.0, 13.0, Weight::Regular, DIM, Align::Left);
         }
         cy += 20.0 + 14.0;
+        cy += files_part::from_it(c, v, p, x, cy, w);
         let lx = x + LABEL_W + 8.0;
         let twin = s_of(p, "twin");
         if !online && !twin.is_empty() {
@@ -1272,6 +1286,7 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
         if online && !paused {
             cy += video_part(c, v, p, &name, x, cy, w);
         }
+        cy += files_part::to_it(c, v, p, &name, x, cy, w);
         let mut bx = lx;
         if online {
             bx += c.pill(if paused { "Resume" } else { "Pause" }, if paused { "play" } else { "pause" }, false, bx, cy, 36.0, Act::Pause(id.to_string(), !paused)) + 8.0;
@@ -1286,7 +1301,11 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
             cy += 36.0;
         }
         cy - y
-    })
+    });
+    if c.draw {
+        c.drops.push((RectF::new(x, y, w, h), id.to_string()));
+    }
+    h
 }
 
 /// What's being picked to show to a PC.
@@ -1700,7 +1719,7 @@ fn pcs_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
         + page_head(
             c,
             "Your PCs",
-            "Send sound and video between your PCs. You pair each PC once with a code.",
+            "Send sound, video and files between your PCs. You pair each PC once with a code.",
             x,
             y0,
             w,
@@ -2124,6 +2143,37 @@ fn settings_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
         cy += c.note(note, "", Tone::Plain, x, cy, w, 13.0);
         cy - y
     }) + 18.0;
+    y += c.card(x, y, w, &mut |c, x, y, w| {
+        let mut cy = y;
+        let own = sv(s, "filesFolder");
+        let place = if own.is_empty() {
+            "\"Lantern Link\" in your Downloads"
+        } else {
+            own
+        };
+        c.line(
+            "Files from your PCs",
+            x,
+            cy,
+            w,
+            22.0,
+            15.0,
+            Weight::Bold,
+            TEXT,
+            Align::Left,
+        );
+        cy += 22.0 + 10.0;
+        cy += c.text(place, x, cy, w, 14.0, Weight::Regular, TEXT) + 10.0;
+        let bw = c.pill("Pick a folder...", "", false, x, cy, 36.0, Act::PickFolder);
+        if !own.is_empty() {
+            let bx = x + bw + 8.0;
+            c.pill("Use Downloads", "", false, bx, cy, 36.0, Act::UseDownloads);
+        }
+        cy += 36.0 + 10.0;
+        let t = "Files you say yes to go there. Lantern Link still asks every time.";
+        cy += c.note(t, "", Tone::Plain, x, cy, w, 13.0);
+        cy - y
+    }) + 18.0;
     if b(s, "videoCardThere") {
         y += c.card(x, y, w, &mut |c, x, y, w| {
             let mut cy = y;
@@ -2259,6 +2309,12 @@ struct App {
     /// What was last said about each PC's video: offered, shown.
     said: HashMap<String, (String, String)>,
     told: HashMap<String, Instant>,
+    /// Where files can be dropped now, and for which PC.
+    drops: Vec<(RectF, String)>,
+    files_problem: (String, String),
+    /// What the window last showed about files with a PC (coming in or
+    /// not), and since when.
+    files_said: HashMap<(String, bool), (String, Instant)>,
 }
 
 impl App {
@@ -2893,9 +2949,16 @@ impl App {
             Act::Watch(id, on) => {
                 self.call("videoWatch", json!([id, on]));
             }
+            Act::PickFiles(id) => self.pick_files(id),
+            Act::PickFolder => self.pick_folder(),
+            Act::UseDownloads => {
+                self.call("filesFolder", json!([""]));
+            }
+            Act::Files(id, what, shown) => self.files_act(id, what, shown),
         }
         self.refresh();
         self.follow_video();
+        self.follow_files();
         self.invalidate();
     }
 
@@ -2913,24 +2976,22 @@ impl App {
         }
     }
 
-    /// A short message by the tray icon, only while the window isn't in
-    /// front.
     /// The same message about a PC, once in 20 seconds at most, however
     /// often that PC changes its mind.
-    fn tell_once(&mut self, key: String, title: &str, text: &str) {
+    fn tell_once(&mut self, key: String, title: &str, text: &str, always: bool) {
         let now = Instant::now();
         let again = |t: &Instant| now.duration_since(*t) >= Duration::from_secs(20);
-        if self.told.get(&key).is_none_or(again) && self.tell(title, text) {
+        if self.told.get(&key).is_none_or(again) && self.tell(title, text, always) {
             self.told.insert(key, now);
         }
     }
 
-    /// A small message by the clock, only while the window isn't in front.
-    /// Whether it was shown.
-    fn tell(&self, title: &str, text: &str) -> bool {
+    /// A small message by the clock, only while the window isn't in front
+    /// (or `always`). Whether it was shown.
+    fn tell(&self, title: &str, text: &str, always: bool) -> bool {
         // SAFETY: plain questions, and our own icon.
         unsafe {
-            if !self.tray_on || GetForegroundWindow() == self.hwnd {
+            if !self.tray_on || (!always && GetForegroundWindow() == self.hwnd) {
                 return false;
             }
             let mut d = self.tray_data();
@@ -2981,6 +3042,7 @@ impl App {
                     format!("{id}:offer:{offered}"),
                     &format!("{name} is showing {}", thing_words(&offered, false)),
                     "Open Lantern Link and press Watch to see it.",
+                    false,
                 );
             }
             if out == "on" && was.1 != "on" {
@@ -2988,6 +3050,7 @@ impl App {
                     format!("{id}:watch:{}", sv(vid, "what")),
                     &format!("{name} is watching {}", thing_words(sv(vid, "what"), true)),
                     "Press Stop showing in Lantern Link to end it.",
+                    false,
                 );
             }
             // While a PC is out of touch its offer is unknown, not gone.
@@ -3084,6 +3147,7 @@ impl App {
                     pinned: self.pinned.as_deref(),
                     hits: Vec::new(),
                     fields: Vec::new(),
+                    drops: Vec::new(),
                     bubble: None,
                 };
                 let report = self.report.clone();
@@ -3091,6 +3155,7 @@ impl App {
                     s: &self.snap,
                     levels: &self.levels,
                     setup: &self.setup,
+                    files_problem: &self.files_problem,
                     confirm: self.confirm.as_deref(),
                     ask_key: self.ask_key,
                     show_address: self.show_address,
@@ -3222,6 +3287,7 @@ impl App {
                 }
                 hits = std::mem::take(&mut ctx.hits);
                 fields = std::mem::take(&mut ctx.fields);
+                self.drops = std::mem::take(&mut ctx.drops);
                 self.content_h = content;
             }
             BitBlt(hdc, 0, 0, pw, ph, mem, 0, 0, SRCCOPY);
@@ -3359,6 +3425,7 @@ impl App {
         if self.ticks.is_multiple_of(2) {
             self.refresh();
             self.follow_video();
+            self.follow_files();
             if self.ticks.is_multiple_of(20) {
                 self.look_for_things();
             }
@@ -3719,6 +3786,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> is
                 }
                 0
             }
+            WM_APP_PICKED => {
+                app.picked();
+                0
+            }
+            WM_DROPFILES => {
+                app.dropped(w as H);
+                0
+            }
             WM_APP_SHOW => {
                 app.show_window();
                 0
@@ -4035,6 +4110,9 @@ pub fn run() -> i32 {
             showing: String::new(),
             said: HashMap::new(),
             told: HashMap::new(),
+            drops: Vec::new(),
+            files_problem: Default::default(),
+            files_said: HashMap::new(),
         });
         app.make_fonts();
         let name = sv(&app.snap, "name").to_string();
@@ -4044,6 +4122,7 @@ pub fn run() -> i32 {
         app.sync_login();
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut *app as *mut App as isize);
         SetTimer(hwnd, 1, TICK_MS, null());
+        files_part::DragAcceptFiles(hwnd, 1);
         app.tray_add();
         // Started with Windows: just the tray icon, or minimized where the
         // tray isn't there.

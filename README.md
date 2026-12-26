@@ -4,7 +4,7 @@
 
 # Lantern Link
 
-Lantern Link sends live sound, and video if you like, from one of your PCs to another, with very
+Lantern Link sends live sound, and video and files if you like, from one of your PCs to another, with very
 little delay: across your home network, or over the internet to a PC in
 another home. Pair two PCs once with a six-digit code and they remember
 each other. The sound between them is locked (encrypted) by
@@ -20,16 +20,19 @@ can use it to:
 - listen to one PC through the headphones plugged into another
 - send sound to a friend's or a second home's PC over the internet
 
-> **Early, not finished.** For Windows there are early test downloads on
-> the [Releases page](https://github.com/Fett-Ohart/Lantern-Link/releases),
-> not signed yet. On Linux there is no download yet, so for now you
-> build it yourself (see [The app](#the-app)). The app runs on the real Link
-> code and works, but it still has [known issues](#known-issues), and help
-> is welcome (see [How to help](#how-to-help)). The shared Lantern Link code
-> (pairing, the lock and the sound link), its test app and the standalone
-> app all live in this repo, and
-> [Lantern Audio](https://github.com/Fett-Ohart/Lantern-Audio) builds on the
-> same code (see [Moving the code here](docs/MOVING-THE-CODE.md)).
+## Download
+
+From the [Releases page](https://github.com/Fett-Ohart/Lantern-Link/releases):
+
+- **Windows 10 and 11:** the .exe. There's nothing to install. It isn't
+  signed, so Windows warns first: click More info, then Run anyway.
+- **Linux Mint 22, Ubuntu 24.04, Debian 13 and similar:** the .deb.
+- **SteamOS and most other Linux systems from 2024 or newer:** the AppImage.
+
+[Lantern Audio](https://github.com/Fett-Ohart/Lantern-Audio) has the same Link
+built in, from the same code (see
+[Moving the code here](docs/MOVING-THE-CODE.md)), so a PC with Lantern Audio
+doesn't need this one too.
 
 ## What it can do
 
@@ -38,7 +41,7 @@ can use it to:
 - **Send, receive or both:** for each paired PC you choose whether this PC
   sends sound to it, plays sound from it, or both at once.
 - **Choose what to send:** everything you hear on this PC, one
-  microphone, only the apps you choose, or one of Lantern Audio's mixes
+  microphone, only the apps you choose (on Windows, one app), or one of Lantern Audio's mixes
   (the stream mix, your mix or the voice chat mix) when Lantern Audio is running.
 - **Only the apps you choose:** Lantern Link adds a sound device called
   "Lantern Link: to" and the other PC's name. Point an app at it and only
@@ -53,8 +56,11 @@ can use it to:
 - **Video too:** show a screen, one window or a camera to a paired PC. Nothing
   is sent until you press Start showing and someone there presses Watch, a red
   bar shows the whole time it's on, and video is always locked (see
-  [docs/VIDEO.md](docs/VIDEO.md)). New, and not yet tried between two real
-  PCs.
+  [docs/VIDEO.md](docs/VIDEO.md)).
+- **Files too:** press Send files on a PC's card, or drop files on it. Someone
+  at the other PC presses Save each time, and they go into the folder "Lantern
+  Link" in its Downloads, or one you pick. Files are always locked, never replace one that's
+  there, and give way to sound and video (see [docs/FILES.md](docs/FILES.md)).
 - **Locked by default:** the sound is encrypted between your PCs, and
   always over the internet.
 - **Stays out of the way:** it can start when you log in and wait in the
@@ -143,8 +149,8 @@ PCs has to be reachable from outside on UDP port 47801:
   another PC already has it.
 
 Only one of the two PCs needs to be reachable. Over the internet the sound
-is always locked. Linking two homes is built into the app, but it hasn't
-been tested between two real homes yet.
+is always locked. We tried it once so far
+(December 26, 2026), with one PC going out to the internet in another country.
 
 ## How it works
 
@@ -184,8 +190,9 @@ been tested between two real homes yet.
   with 15 to 28 ms of delay and no gaps heard. Closing and opening again
   brought the sound back by itself. "One app" and a microphone haven't been
   tried on a real Windows PC yet.
-- **Two homes:** linking over the internet is built in, but hasn't been
-  tried between two real homes yet.
+- **Two homes:** tried once on December 26, 2026: a Windows laptop at home and
+  a Linux PC that went out to the internet through Brisbane (a VPN), with
+  sound and a shown screen, at about 245 ms. More tries are welcome.
 - **Automated tests:** every build runs unit tests, shared checks for the
   network code, tests with hostile packets, a test where two separate
   copies pair and send sound both ways, and tests that click through the
@@ -194,8 +201,7 @@ been tested between two real homes yet.
 ## Plans
 
 - Fix the [known issues](#known-issues) below.
-- Try linking two real homes.
-- A Linux download, once it's ready.
+- Try linking more homes, with routers of many kinds.
 - A signed Windows version, checked on a real Windows PC.
 
 ## Known issues
@@ -203,9 +209,9 @@ been tested between two real homes yet.
 The 14 problems that the December 16, 2026 release check found are fixed.
 These are still open:
 
-- **Linking two different homes over the internet isn't tried yet** with
-  real PCs.
-- **Windows:** the early test version isn't signed yet, so Windows warns
+- **Video on the graphics card** is experimental: it hasn't been tried on
+  a real card yet, and is off until you turn it on.
+- **Windows:** the program isn't signed yet, so Windows warns
   before it runs. The Tab key doesn't move between buttons yet. On Windows 10 older than version 2004,
   "Everything you hear" also sends back what comes from the other PC.
 - **One at a time on the same PC:** Lantern Audio's built-in Link and this
@@ -248,7 +254,7 @@ Lantern Link is free and open, and help of any size is welcome.
 - `app`: the Lantern Link app: its window (`app/qml`), the code that joins
   the window to the core (`app/src`) and its PipeWire sound (`app/cpp`).
 - `crates/lantern-link`: the shared core: the network transport, pairing
-  steps, which addresses are allowed, the router (UPnP) helper, test sounds
+  steps, which addresses are allowed, sending files, the router (UPnP) helper, test sounds
   and privacy-safe reports. Plain Rust with no outside libraries.
 - `crates/lantern-lock`: the lock: SPAKE2 for the code, Noise for keys and
   sealing, and the key file.

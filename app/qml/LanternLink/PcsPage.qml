@@ -12,7 +12,7 @@ Page {
     signal rename()
     signal addPc()
     title: "Your PCs"
-    sub: "Send sound and video between your PCs. You pair each PC once with a code."
+    sub: "Send sound, video and files between your PCs. You pair each PC once with a code."
 
     Flow {
         width: pg.contentW; spacing: 18

@@ -14,6 +14,7 @@ Copier 1.0 Copier.qml
 CopyButton 1.0 CopyButton.qml
 CodeBoxes 1.0 CodeBoxes.qml
 Field 1.0 Field.qml
+FilesPart 1.0 FilesPart.qml
 FocusRing 1.0 FocusRing.qml
 Icon 1.0 Icon.qml
 Info 1.0 Info.qml

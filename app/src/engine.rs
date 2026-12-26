@@ -32,15 +32,17 @@ use lantern_link::link_udp::UdpLink;
 use lantern_link::lock::Lock;
 use lantern_link::loud::Loud;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 // By path, so the Windows app, which shares this file, finds it too.
+#[path = "engine/files.rs"]
+mod files;
 #[path = "engine/video.rs"]
 mod video;
 pub use video::{Watched, picture};
@@ -197,6 +199,16 @@ struct State {
     key_damaged: bool,
     sound: SoundSystem,
     video: video::Video,
+    /// Files on their way, while Link itself starts again.
+    files_kept: Option<lantern_link::files::Files>,
+    /// Where files from other PCs are saved, unless the person picked a
+    /// folder.
+    files_to: Option<PathBuf>,
+    /// The folder picked for just these files: from which PC, which files,
+    /// where, and what the setting was before.
+    files_other: HashMap<LinkId, (u64, PathBuf, String)>,
+    /// Files whose names the person pressed Show for while showing something.
+    files_seen: HashSet<(LinkId, u64)>,
     router_look: RouterLook,
     router_port: u16,
     plat: &'static str,
@@ -510,6 +522,10 @@ impl State {
                     link.set_wants_sound(p.id(), self.wants_sound(p));
                     link.set_off(p.id(), p.mode == Mode::Off);
                 }
+                link.set_takes_files(true);
+                if let Some(f) = self.files_kept.take() {
+                    link.keep_files(f);
+                }
                 link.keep_used_codes(std::mem::take(&mut self.used_codes));
                 self.link = Some(link);
                 self.trouble.clear();
@@ -635,8 +651,9 @@ impl State {
             self.fail_pairing("Pairing stopped because Lantern Link's connection was turned off.");
         }
         self.say_goodbye(false);
-        if let Some(l) = self.link.take() {
+        if let Some(mut l) = self.link.take() {
             self.used_codes = l.used_codes();
+            self.files_kept = Some(l.take_files());
         }
         self.ins.clear();
         self.outs.clear();
@@ -2026,7 +2043,7 @@ impl State {
                 json!({ "id": hex(&id.0), "name": p.name, "online": online, "quiet": self.quiet(p), "locked": locked, "paused": p.paused, "mode": p.mode.key(), "source": p.source,
                         "mic": mic_index(&p.mic), "mix": p.mix, "hear": p.hear, "level": p.level, "twin": self.twin(p), "output": output_index(&p.output), "app": p.app, "appThere": self.app_there(&p.app), "sendNote": self.send_note(p), "playNote": self.play_note(p), "tooLoud": self.too_loud(id),
                         "offThere": self.link.as_ref().is_some_and(|l| l.off_there(id)), "delayMs": delay, "away": p.away,
-                        "flowing": flowing, "theyPlay": they_play || self.quiet(p), "video": self.video_snapshot(p) })
+                        "flowing": flowing, "theyPlay": they_play || self.quiet(p), "video": self.video_snapshot(p), "files": self.files_snapshot(p) })
             })
             .collect();
         let found: Vec<Value> = self
@@ -2052,6 +2069,8 @@ impl State {
             "closeToTray": self.settings.close_to_tray,
             "minimizeToTray": self.settings.minimize_to_tray,
             "ownTitleBar": self.settings.own_title_bar,
+            "filesFolder": self.settings.files_folder,
+            "filesWhere": self.files_where(),
             "videoCard": self.settings.video_card,
             "videoCardThere": self.video.card.as_ref().is_some_and(|c| c.there()),
             "videoCardNote": self.video.card_note,
@@ -2195,6 +2214,7 @@ impl State {
                 }
             );
             s += &self.video_report(p);
+            s += &self.files_report(p);
         }
         if let Some(c) = self.video.card.as_ref().filter(|c| c.there()) {
             s += &format!(
@@ -2683,6 +2703,10 @@ impl Engine {
             key_damaged: false,
             sound: opts.sound,
             video,
+            files_kept: None,
+            files_to: lantern_link::files::save_folder(),
+            files_other: HashMap::new(),
+            files_seen: HashSet::new(),
             router_look: opts.router,
             router_port: opts.router_port,
             plat: opts.plat,
@@ -2751,7 +2775,7 @@ impl Engine {
                     // laptop's battery isn't used up waiting.
                     let rest = st.lock().map_or(50, |mut s| {
                         s.tick();
-                        if s.sound_live || s.video.live() {
+                        if s.sound_live || s.video.live() || s.files_busy() {
                             1
                         } else if s.link.is_some() || s.pair.busy() {
                             5
@@ -2796,6 +2820,11 @@ impl Engine {
     /// Run one of the window's commands (see docs/APP-WINDOW.md). Unknown
     /// commands and bad arguments give `false`.
     pub fn call(&self, cmd: &str, args: &[Value]) -> Value {
+        if cmd == "filesShow" {
+            let id = unhex::<16>(&arg_str(args, 0)).map(LinkId);
+            let side = id.and_then(|id| self.with(|s| s.files_to_show(id)));
+            return json!(side.is_some_and(|s| lantern_link::files::show_saved(&s)));
+        }
         self.with(|s| {
             let id_of = |s: &State, i: usize| -> Option<LinkId> {
                 let id = LinkId(unhex::<16>(&arg_str(args, i))?);
@@ -2934,6 +2963,28 @@ impl Engine {
                     l.again();
                     json!(true)
                 }
+                "filesSend" => {
+                    let Some(id) = id_of(s, 0) else { return json!("That PC isn't paired any more.") };
+                    json!(s.files_send(id, args.get(1)))
+                }
+                "filesAnswer" => {
+                    let Some(id) = id_of(s, 0) else { return json!(false) };
+                    json!(s.files_answer(id, &arg_str(args, 1), arg_bool(args, 2), args.get(3)))
+                }
+                "filesAlways" => {
+                    let Some(id) = id_of(s, 0) else { return json!(false) };
+                    json!(s.files_always(id, arg_bool(args, 1)))
+                }
+                "filesReveal" => {
+                    let Some(id) = id_of(s, 0) else { return json!(false) };
+                    json!(s.files_reveal(id, &arg_str(args, 1)))
+                }
+                "filesFolder" => json!(s.files_folder(&arg_str(args, 0))),
+                "filesStop" => {
+                    let (Some(id), Some(l)) = (id_of(s, 0), s.link.as_mut()) else { return json!(false) };
+                    l.stop_files(id, arg_str(args, 1) == "out");
+                    json!(true)
+                }
                 "videoStart" => {
                     let Some(id) = id_of(s, 0) else { return json!("That PC isn't paired any more.") };
                     json!(s.video_start(id, &arg_str(args, 1), &arg_str(args, 2)))
@@ -2966,6 +3017,10 @@ impl Engine {
                     if let Some(l) = s.link.as_mut() {
                         let _ = l.forget(id);
                     }
+                    if let Some(f) = s.files_kept.as_mut() {
+                        f.forget(id);
+                    }
+                    s.files_other.remove(&id);
                     s.saved.retain(|p| p.id() != id);
                     s.outs.remove(&id);
                     s.meters.remove(&id);
@@ -3166,7 +3221,10 @@ impl Engine {
             s.video_goodbye(true);
             s.video.finish();
             s.say_goodbye(true);
-            s.link = None;
+            let on_the_way = s.link.take().map(|mut l| l.take_files());
+            for mut f in on_the_way.into_iter().chain(s.files_kept.take()) {
+                f.finish();
+            }
             (s.router.take(), std::mem::take(&mut s.closing))
         });
         for r in router.into_iter().chain(closing) {

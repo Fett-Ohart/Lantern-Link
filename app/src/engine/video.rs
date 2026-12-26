@@ -324,6 +324,11 @@ impl Video {
         self.out.values().any(|o| o.sending.wanted())
     }
 
+    /// This PC shows something to someone, or waits for a Watch there.
+    pub(super) fn shows(&self) -> bool {
+        !self.out.is_empty()
+    }
+
     /// Something is being shown or watched, so the engine looks often.
     pub(super) fn live(&self) -> bool {
         !self.out.is_empty() || !self.into.is_empty()
@@ -512,6 +517,8 @@ impl State {
         }
         self.video.stop_out(id);
         self.video.notes.remove(&id);
+        // Names of files are hidden again.
+        self.files_seen.clear();
         let seen = self.now();
         let sending = Sending::start(
             (self.video.open)(what, thing),

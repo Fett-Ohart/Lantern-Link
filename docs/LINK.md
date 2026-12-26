@@ -148,6 +148,9 @@ fake. The flag bits:
   The sender lets go of the session after it, and the receiver shows "Not
   connected" at once instead of waiting for the silence. An older copy
   ignores the bit and notices the silence.
+- bit 3, "I'm watching": it wants the video this PC shows (docs/VIDEO.md).
+- bit 4, "takes files": it can be sent files (docs/FILES.md). Without it none
+  are offered, so an older copy is never asked.
 - bit 1, "send me your sound": it plays this PC's sound (its way for this PC
   is Receives from it or Both, or it's the test app receiving). Without it
   nothing is sent, locked or not.

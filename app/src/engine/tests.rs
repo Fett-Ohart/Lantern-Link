@@ -226,7 +226,7 @@ pub(super) fn addr(p: &Pc) -> SocketAddr {
 }
 
 /// Two PCs that can find each other at home.
-fn two(tag: &str) -> (Pc, Pc) {
+pub(super) fn two(tag: &str) -> (Pc, Pc) {
     let a = pc(&format!("{tag}-a"), "Desk PC");
     let b = pc(&format!("{tag}-b"), "Stream PC");
     let (aa, ba) = (addr(&a), addr(&b));
@@ -728,7 +728,7 @@ fn settings_paused_mode_and_source_are_kept() {
         ("closeToTray", json!(false)),
         ("minimizeToTray", json!(false)),
         ("ownTitleBar", json!(false)),
-        ("videoCard", json!(false)),
+        ("videoCard", json!(true)),
     ] {
         assert_eq!(a.e.call("set", &[json!(k), v.clone()]), json!(true), "{k}");
         assert_eq!(snap(&a)[k], v, "{k}");
@@ -2495,7 +2495,7 @@ fn a_typed_internet_address_doesnt_pair_with_another_pc_in_that_home() {
 
 /// Two paired PCs, both on, with what can be shown already listed on `a`.
 /// Gives what each calls the other.
-fn two_with_video(tag: &str) -> (Pc, Pc, String, String) {
+pub(super) fn two_with_video(tag: &str) -> (Pc, Pc, String, String) {
     let (a, b) = two(tag);
     pair(&a, &b);
     wait_for("both to be online and able to show video", 10, || {
@@ -2517,7 +2517,7 @@ fn video(p: &Pc) -> Value {
     snap(p)["peers"][0]["video"].clone()
 }
 
-fn start(p: &Pc, id: &str, what: &str, thing: &str) -> Value {
+pub(super) fn start(p: &Pc, id: &str, what: &str, thing: &str) -> Value {
     p.e.call("videoStart", &[json!(id), json!(what), json!(thing)])
 }
 
@@ -2644,6 +2644,9 @@ fn a_graphics_card_that_cannot_help_leaves_video_working() {
     wait_for("the card to be seen", 5, || {
         snap(&a)["videoCardThere"] == true
     });
+    // (Off until someone turns it on.)
+    assert_eq!(snap(&a)["videoCard"], false);
+    assert_eq!(a.e.call("set", &[json!("videoCard"), json!(true)]), json!(true));
     assert_eq!(snap(&a)["videoCard"], true);
     assert_eq!(snap(&a)["videoCardNote"], "");
     wait_for("both to be online again", 15, || {
