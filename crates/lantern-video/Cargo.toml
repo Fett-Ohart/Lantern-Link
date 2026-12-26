@@ -1,0 +1,13 @@
+[package]
+name = "lantern-video"
+version = "0.1.0"
+edition = "2024"
+description = "Lantern Link's video: packing and unpacking pictures (VP9, AV1), and turning colors and sizes"
+license = "GPL-3.0-or-later"
+authors = ["Lantern Link contributors (see AUTHORS)"]
+publish = false
+links = "lantern_vpx"
+build = "build/main.rs"
+
+[dependencies]
+lantern-link = { path = "../lantern-link" }

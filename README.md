@@ -4,7 +4,7 @@
 
 # Lantern Link
 
-Lantern Link sends live sound from one of your PCs to another, with very
+Lantern Link sends live sound, and video if you like, from one of your PCs to another, with very
 little delay: across your home network, or over the internet to a PC in
 another home. Pair two PCs once with a six-digit code and they remember
 each other. The sound between them is locked (encrypted) by
@@ -49,6 +49,11 @@ can use it to:
 - **At home or in another home:** at home there is nothing to set up. For a
   PC somewhere else, see
   [Linking with a PC in another home](#linking-with-a-pc-in-another-home).
+- **Video too:** show a screen, one window or a camera to a paired PC. Nothing
+  is sent until you press Start showing and someone there presses Watch, a red
+  bar shows the whole time it's on, and video is always locked (see
+  [docs/VIDEO.md](docs/VIDEO.md)). New, and not yet tried between two real
+  PCs.
 - **Locked by default:** the sound is encrypted between your PCs, and
   always over the internet.
 - **Stays out of the way:** it can start when you log in and wait in the
@@ -87,7 +92,8 @@ The other looks:
 | --- | --- | --- |
 | <img src="assets/app/your-pcs-ember.png" alt="Your PCs in the Ember look"> | <img src="assets/app/your-pcs-daylight.png" alt="Your PCs in the Daylight look"> | <img src="assets/app/your-pcs-console.png" alt="Your PCs in the Console look"> |
 
-To build the app (needs Rust, Qt 6 and PipeWire's development files):
+To build the app (needs Rust, the development files of Qt 6, PipeWire and
+VA-API (libva), a C compiler, make, perl and nasm):
 
 ```
 cargo build --release -p lantern-link-app
@@ -237,6 +243,9 @@ Lantern Link is free and open, and help of any size is welcome.
   and privacy-safe reports. Plain Rust with no outside libraries.
 - `crates/lantern-lock`: the lock: SPAKE2 for the code, Noise for keys and
   sealing, and the key file.
+- `crates/lantern-video`: packs and unpacks video, with `crates/libvpx`, our
+  copy of Google's VP9 library, and `crates/dav1d`, our copy of VideoLAN's
+  AV1 reader.
 - `crates/snow`, `crates/spake2`: the copied security libraries, with their
   licenses and `UPSTREAM.md` notes.
 - `crates/cxx`, `crates/cxx-qt`: the copied libraries that join the app's
@@ -258,7 +267,7 @@ To build and test it you need Rust 1.88 or newer:
 ```
 cargo test --release --workspace
 cargo build --release -p lantern-link-tester
-cargo build --release -p lantern-link-app   # also needs Qt 6 and PipeWire's development files
+cargo build --release -p lantern-link-app   # also needs the development files of Qt 6, PipeWire and libva
 ```
 
 ## Works great with Lantern Audio
@@ -280,6 +289,10 @@ repo with their own licenses kept, and listed in
 Open Font License), Solar icons by 480 Design (CC BY 4.0), and the CXX and
 CXX-Qt libraries (MIT or Apache-2.0).
 
-The pictures in `assets/` are our own drawings, made by
-`tools/make_pictures.py`. The text in them uses the Manrope font (SIL Open
-Font License 1.1).
+The pictures in `assets/` are our own. The icon, banner and social preview
+are drawn by `tools/make_pictures.py`, and the window pictures in
+`assets/app/` are taken from the real app by `tools/app_shots.py`. The text in
+them uses the Manrope font (SIL Open Font License 1.1).
+
+The desktop entry, app info and package scripts are in `packaging/`. See
+[packaging/README.md](packaging/README.md).

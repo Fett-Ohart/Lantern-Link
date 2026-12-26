@@ -67,6 +67,205 @@ class Window_(unittest.TestCase):
         self.assertIn("over the internet is always locked", note.property("text"))
         self.assertNotIn("danger", note.property("text").lower())
 
+    # ---- video -------------------------------------------------------------
+    def v(self, pid="p1"):
+        return peer(self.w, pid)["video"]
+
+    def test_nothing_is_shown_until_start_showing_is_pressed(self):
+        w = self.w
+        self.assertFalse(w.find("showing").property("visible"))
+        self.assertFalse(w.find("video:p1:setup").isVisible())
+        w.pick("choice:video:p1:screen")
+        self.assertTrue(w.find("video:p1:setup").isVisible())
+        self.assertIn("private messages too", w.find("video:p1:about").property("text"))
+        self.assertEqual(self.v()["out"], "", "picking a kind shows nothing yet")
+        w.click("video:p1:never")
+        self.assertFalse(w.find("video:p1:setup").isVisible())
+        w.pick("choice:video:p1:window")
+        self.assertIn("Only that window", w.find("video:p1:about").property("text"))
+        w.click("video:p1:start")
+        self.assertEqual((self.v()["out"], self.v()["what"]), ("waiting", "window"))
+        self.assertIn("nobody has pressed Watch", w.find("video:p1:state").property("text"))
+
+    def test_the_red_bar_is_on_every_page_while_video_is_shown(self):
+        w = self.w
+        w.call(w.link, "videoStart", "p1", "screen", "s1")
+        for watched in (False, True):
+            w.call(w.link, "simWatched", "p1", watched)
+            for page in range(4):
+                w.page(page)
+                self.assertTrue(w.find("showing").isVisible(), page)
+                self.assertIn("Showing your screen to", w.find("showing:text").property("text"))
+                self.assertGreaterEqual(w.find("area").y(), w.find("showing").y() + w.find("showing").height())
+        self.assertIn("Showing your screen", w.win.property("showingText"))
+        w.click("showing:stop")
+        self.assertEqual(self.v()["out"], "")
+        self.assertFalse(w.find("showing").isVisible())
+        self.assertEqual(w.win.property("showingText"), "")
+
+    def test_the_desktop_that_asks_itself_gets_no_list(self):
+        w = self.w
+        w.link.setProperty("simDesktopAsks", True)
+        w.pick("choice:video:p1:screen"); wait(40)
+        self.assertFalse(w.find("video:p1:thing").isVisible())
+        self.assertIn("your desktop asks which screen", w.find("video:p1:about").property("text"))
+        w.click("video:p1:start")
+        self.assertEqual(self.v()["out"], "waiting")
+
+    def test_no_camera_is_said_and_cant_be_started(self):
+        w = self.w
+        w.link.setProperty("simCameras", [])
+        w.pick("choice:video:p1:camera"); wait(40)
+        self.assertIn("No camera was found", w.find("video:p1:about").property("text"))
+        self.assertFalse(w.find("video:p1:start").isEnabled())
+
+    def test_something_picked_that_goes_away_isnt_swapped_for_another(self):
+        w = self.w
+        cams = [{"id": "c1", "label": "Desk camera"}, {"id": "c2", "label": "Laptop camera"}]
+        w.link.setProperty("simCameras", cams)
+        w.pick("choice:video:p1:camera"); wait(40)
+        box, start, lost = w.find("video:p1:thing"), w.find("video:p1:start"), w.find("video:p1:lost")
+        self.assertEqual(box.property("displayText"), "Desk camera")
+        self.assertFalse(lost.property("visible"))
+        w.link.setProperty("simCameras", cams[1:]); wait(1200)
+        self.assertEqual(box.property("displayText"), "Pick again")
+        self.assertTrue(lost.isVisible())
+        self.assertFalse(start.isEnabled())
+        # It comes back, or another one is picked: on again.
+        w.link.setProperty("simCameras", cams); wait(1200)
+        self.assertFalse(start.isEnabled(), "still nothing by itself")
+        w.click("video:p1:never"); w.pick("choice:video:p1:camera"); wait(40)
+        self.assertTrue(start.isEnabled())
+
+    def test_the_keyboard_stays_with_the_video_buttons(self):
+        w = self.w
+        def press(name, key=Qt.Key.Key_Return):
+            w.find(name).forceActiveFocus(); wait(20)
+            QTest.keyClick(w.win, key); wait(60)
+        def on():
+            return w.win.property("activeFocusItem").objectName()
+        w.pick("choice:video:p1:screen"); wait(40)
+        press("video:p1:start")
+        self.assertEqual(self.v()["out"], "waiting")
+        self.assertEqual(on(), "video:p1:stop")
+        QTest.keyClick(w.win, Qt.Key.Key_Return); wait(60)
+        self.assertEqual(self.v()["out"], "")
+        self.assertEqual(on(), "choice:video:p1:screen")
+        self.assertTrue(w.link.property("homeOn"))
+        w.call(w.link, "simOffer", "p1", "screen"); wait(40)
+        press("video:p1:watch")
+        w.win.requestActivate(); wait(60)
+        self.assertTrue(self.v()["watching"])
+        self.assertEqual(w.win.property("activeFocusItem").objectName(), "video:p1:unwatch")
+
+    def test_old_video_warnings_dont_stay_behind(self):
+        w = self.w
+        w.link.setProperty("simVideoTrouble", "Pick it again.")
+        w.pick("choice:video:p1:screen"); w.click("video:p1:start")
+        note = w.find("video:p1:note")
+        self.assertTrue(note.isVisible())
+        w.page(3); w.page(0); wait(40)
+        self.assertFalse(note.isVisible())
+        w.link.setProperty("simVideoTrouble", "")
+        w.call(w.link, "_video", "p1", {"out": "", "note": "That window was closed."}); wait(40)
+        self.assertTrue(note.isVisible())
+        w.pick("choice:video:p1:window"); wait(40)
+        self.assertFalse(note.isVisible())
+
+    def test_why_video_didnt_start_or_stopped_is_shown(self):
+        w = self.w
+        w.link.setProperty("simVideoTrouble", "That isn't there any more. Pick it again.")
+        w.pick("choice:video:p1:screen"); w.click("video:p1:start")
+        note = w.find("video:p1:note")
+        self.assertTrue(note.isVisible())
+        self.assertIn("Pick it again", note.property("text"))
+        w.link.setProperty("simVideoTrouble", "")
+        w.click("video:p1:start")
+        self.assertFalse(note.isVisible())
+        w.call(w.link, "_video", "p1", {"out": "", "note": "That window was closed."}); wait(40)
+        self.assertTrue(note.isVisible())
+        self.assertIn("was closed", note.property("text"))
+
+    def test_quality_is_kept_and_can_change_while_showing(self):
+        w = self.w
+        w.pick("choice:video:p1:screen")
+        w.pick("choice:videosize:p1:1440"); w.pick("choice:videofor:p1:sharp"); w.pick("choice:videorate:p1:30")
+        self.assertEqual((self.v()["rows"], self.v()["sharp"], self.v()["rate"]), (1440, True, 30))
+        w.click("video:p1:start")
+        w.pick("choice:videosize:p1:720")
+        self.assertEqual((self.v()["rows"], self.v()["sharp"], self.v()["rate"], self.v()["out"]), (720, True, 30, "waiting"))
+
+    def test_watching_opens_a_window_and_closing_it_stops(self):
+        w = self.w
+        def windows():
+            from qml_harness import app
+            return [x for x in app().topLevelWindows() if x.objectName() == "videowindow:p1"]
+        self.assertFalse(w.find("video:p1:watch").isVisible(), "nothing to watch yet")
+        w.call(w.link, "simOffer", "p1", "camera"); wait(40)
+        self.assertIn("is showing its camera", w.find("video:p1:offer").property("text"))
+        self.assertEqual(windows(), [], "an offer never opens anything by itself")
+        w.click("video:p1:watch"); wait(60)
+        self.assertEqual(len(windows()), 1)
+        vw = windows()[0]
+        self.assertTrue(vw.isVisible())
+        self.assertEqual(vw.title(), "Stream PC: camera")
+        # The buttons fade, but Tab still finds them.
+        wait(2900)
+        QTest.keyClick(vw, Qt.Key.Key_Tab); wait(40)
+        self.assertEqual(vw.property("activeFocusItem").objectName(), "videowindow:full")
+        # Full screen with F, and back with Escape.
+        QTest.keyClick(vw, Qt.Key.Key_F); wait(60)
+        self.assertTrue(vw.property("full"))
+        QTest.keyClick(vw, Qt.Key.Key_Escape); wait(60)
+        self.assertFalse(vw.property("full"))
+        vw.close(); wait(60)
+        self.assertFalse(self.v()["watching"])
+        self.assertEqual(windows(), [])
+        # The other PC stopping closes it too.
+        w.click("video:p1:watch"); wait(60)
+        self.assertEqual(len(windows()), 1)
+        w.call(w.link, "simOffer", "p1", ""); wait(60)
+        self.assertEqual(windows(), [])
+        # And so does removing the PC.
+        w.call(w.link, "simOffer", "p1", "screen"); w.call(w.link, "videoWatch", "p1", True); wait(60)
+        self.assertEqual(len(windows()), 1)
+        w.call(w.link, "remove", "p1"); wait(60)
+        self.assertEqual(windows(), [])
+
+    def test_a_paused_or_absent_pc_offers_no_video_buttons(self):
+        w = self.w
+        w.call(w.link, "videoStart", "p1", "screen", "s1")
+        w.call(w.link, "setPaused", "p1", True); wait(40)
+        self.assertEqual(self.v()["out"], "")
+        self.assertFalse(w.find("choice:video:p1:screen").isVisible())
+        w.call(w.link, "setPaused", "p1", False); wait(40)
+        self.assertEqual(self.v()["out"], "", "Resume doesn't start it again")
+        self.assertFalse(w.find("choice:video:p2:screen").isVisible())
+
+    def test_it_says_which_window_and_when_it_cant_be_seen(self):
+        w = self.w
+        w.call(w.link, "_video", "p1", {"out": "waiting", "what": "window", "words": 'the window "Budget"'}); wait(40)
+        self.assertEqual(w.find("showing:text").property("text"), 'Showing the window "Budget" to \u2068Stream PC\u2069')
+        self.assertIn('the window "Budget"', w.find("video:p1:state").property("text"))
+        self.assertEqual(w.win.property("showingText"), "Showing a window to \u2068Stream PC\u2069", "no names in the title and tray")
+        self.assertFalse(w.find("video:p1:hidden").isVisible())
+        w.call(w.link, "_video", "p1", {"out": "on", "hidden": True}); wait(40)
+        self.assertTrue(w.find("video:p1:hidden").isVisible())
+        self.assertIn("minimized", w.find("video:p1:hidden").property("text"))
+        # It doesn't answer for a moment.
+        w.call(w.link, "_change", "p1", "quiet", True); wait(40)
+        self.assertIn("trying to reach \u2068Stream PC\u2069", w.find("video:p1:state").property("text"))
+        self.assertEqual(w.find("peer:p1:state").property("text"), "Trying to reach it...")
+
+    def test_a_pc_that_cant_show_video_is_explained(self):
+        w = self.w
+        w.call(w.link, "_video", "p1", {"can": False}); wait(40)
+        self.assertFalse(w.find("video:p1:cant").isVisible(), "not known yet")
+        w.call(w.link, "_video", "p1", {"can": False, "old": True}); wait(40)
+        self.assertFalse(w.find("choice:video:p1:screen").isVisible())
+        self.assertIn("update Lantern Link there", w.find("video:p1:cant").property("text"))
+        self.assertTrue(w.find("video:p1:cant").isVisible())
+
     # ---- another home ------------------------------------------------------
     def test_internet_linking_is_off_by_default_and_address_hidden_until_show(self):
         w = self.w
@@ -916,14 +1115,34 @@ class Window_(unittest.TestCase):
         from PySide6.QtTest import QTest
         w = self.w
         info = w.find("info:lock")
+        # A busy machine takes a moment to finish opening the page.
+        wait(500)
         corner = info.mapToScene(QPointF(1, 1)).toPoint()
-        QTest.mouseClick(w.win, Qt.LeftButton, Qt.NoModifier, corner); wait(80)
+        QTest.mouseClick(w.win, Qt.LeftButton, Qt.NoModifier, corner); wait(200)
         self.assertTrue(info.property("bubbleOpen"))
         middle = info.mapToScene(QPointF(12, 12)).toPoint()
         QTest.mouseMove(w.win, QPoint(5, 5)); wait(40)
         QTest.mouseClick(w.win, Qt.LeftButton, Qt.NoModifier, middle); wait(80)
         QTest.mouseMove(w.win, QPoint(5, 5)); wait(80)
         self.assertFalse(info.property("bubbleOpen"))
+
+    def test_info_bubble_near_the_bottom_opens_above_and_stays(self):
+        from PySide6.QtCore import QPoint
+        from PySide6.QtTest import QTest
+        w = self.w
+        info = w.find("info:lock")
+        wait(500)
+        turns = []
+        info.bubbleOpenChanged.connect(lambda: turns.append(info.property("bubbleOpen")))
+        for height, above in ((760, True), (1100, False)):
+            w.win.setProperty("height", height)
+            # The test's pointer may still be there from an earlier window.
+            QTest.mouseMove(w.win, QPoint(5, 5)); wait(300)
+            turns.clear()
+            QTest.mouseMove(w.win, info.mapToScene(QPointF(12, 12)).toPoint()); wait(600)
+            self.assertEqual(turns, [True], height)
+            self.assertEqual(info.property("above"), above, height)
+            QTest.mouseMove(w.win, QPoint(5, 5)); wait(300)
 
     def test_closing_the_report_moves_focus_off_copy(self):
         w = self.w
@@ -1120,6 +1339,7 @@ class Window_(unittest.TestCase):
         from PySide6.QtCore import Qt
         from PySide6.QtTest import QTest
         w = self.w
+        w.win.setHeight(1300); wait(60)   # tall enough for all of the page
         info = w.find("info:lock")
         mid = info.mapToScene(QPointF(12, 12)).toPoint()
         QTest.mouseMove(w.win, mid); wait(40)
@@ -1170,6 +1390,132 @@ class Window_(unittest.TestCase):
             self.assertFalse(other.win.isVisible())
         finally:
             other.close()
+
+
+    # ---- release check, pass 6 ---------------------------------------------
+    def test_tints_take_the_style_colour_not_black(self):
+        w = self.w
+        for style in STYLES:
+            w.style(style); wait(20)
+            c = w.call(w.theme, "tint", plain(w.theme.property("c"))["accent"], 0.5)
+            self.assertGreater(max(c.red(), c.green(), c.blue()), 40, style)
+            self.assertAlmostEqual(c.alphaF(), 0.5, places=2)
+
+    def test_the_window_follows_the_saved_style(self):
+        w = self.w
+        w.link.setProperty("style", "ember"); wait(40)
+        self.assertEqual(w.theme.property("name"), "ember")
+        w.link.setProperty("style", "daylight"); wait(40)
+        self.assertEqual(w.theme.property("name"), "daylight")
+
+    def _pin(self, name):
+        info = w_info = self.w.find(name)
+        mid = info.mapToScene(QPointF(12, 12)).toPoint()
+        QTest.mouseClick(self.w.win, Qt.LeftButton, Qt.NoModifier, mid); wait(60)
+        self.assertTrue(w_info.property("bubbleOpen"))
+        return info
+
+    def test_escape_closes_a_clicked_bubble(self):
+        info = self._pin("info:lock")
+        QTest.keyClick(self.w.win, Qt.Key_Escape); wait(60)
+        self.assertFalse(info.property("bubbleOpen"))
+
+    def test_a_clicked_bubble_closes_when_scrolled_out_of_sight(self):
+        w = self.w
+        w.win.setHeight(420); wait(80)
+        page = w.find("page:0")
+        page.setProperty("contentY", max(0, page.property("contentHeight") - page.property("height"))); wait(80)
+        self.assertGreater(page.property("contentY"), 0)
+        # The lowest (?) on the page, clicked while in sight.
+        infos = [it for it in self._all(page) if it.objectName().startswith("info:") and it.isVisible()]
+        low = max(infos, key=lambda it: it.mapToItem(page, QPointF(0, 0)).y())
+        y = low.mapToItem(page, QPointF(0, 0)).y()
+        self.assertTrue(0 <= y < page.height() - 20, y)
+        mid = low.mapToScene(QPointF(9, 9)).toPoint()
+        QTest.mouseClick(w.win, Qt.LeftButton, Qt.NoModifier, mid); wait(60)
+        self.assertTrue(low.property("bubbleOpen"))
+        info = low
+        page.setProperty("contentY", 0); wait(80)
+        y = info.mapToItem(page, QPointF(0, 0)).y()
+        self.assertTrue(y < 0 or y + info.height() > page.height(), "still in sight: %s" % y)
+        self.assertFalse(info.property("bubbleOpen"))
+
+    def test_focus_stays_on_the_page_when_a_card_goes_away_from_outside(self):
+        w = self.w
+        w.find("peer:p1:remove").forceActiveFocus(); wait(20)
+        peers = [p for p in plain(w.link.property("peers")) if p["id"] != "p1"]
+        w.link.setProperty("peers", peers)
+        w.link.setProperty("revision", w.link.property("revision") + 1); wait(120)
+        f = w.win.activeFocusItem()
+        self.assertIsNotNone(f)
+        self.assertFalse(shiboken_same(f, w.win.contentItem()))
+        self.assertTrue(f.isVisible())
+
+    def test_each_found_pc_pair_button_says_which_pc(self):
+        w = self.w
+        w.page(1)
+        self.assertIn("PC", w.find("add:pair:f1").property("about"))
+
+    def test_page_down_and_ctrl_end_scroll_the_page(self):
+        w = self.w
+        w.win.setHeight(420); wait(80)
+        page = w.find("page:0")
+        w.find("peer:p1:remove").forceActiveFocus(); wait(20)
+        page.setProperty("contentY", 0); wait(20)
+        QTest.keyClick(w.win, Qt.Key_PageDown); wait(60)
+        self.assertGreater(page.property("contentY"), 0)
+        QTest.keyClick(w.win, Qt.Key_Home, Qt.ControlModifier); wait(60)
+        self.assertEqual(page.property("contentY"), 0)
+        QTest.keyClick(w.win, Qt.Key_End, Qt.ControlModifier); wait(60)
+        self.assertAlmostEqual(page.property("contentY"), max(0, page.property("contentHeight") - page.property("height")), delta=2)
+
+    def test_the_report_isnt_remade_while_the_window_is_hidden(self):
+        w = self.w
+        w.page(3)
+        w.click("settings:report")
+        pg = w.find("page:3")
+        self.assertTrue(pg.property("reportSeen"))
+        w.win.hide(); wait(60)
+        self.assertFalse(pg.property("reportSeen"))
+        w.win.show(); wait(60)
+        self.assertTrue(pg.property("reportSeen"))
+
+    def test_a_pc_that_doesnt_play_this_pcs_sound_is_explained(self):
+        w = self.w
+        note = w.find("peer:p1:notplayed")
+        self.assertFalse(note.isVisible())
+        peers = plain(w.link.property("peers"))
+        peers[0]["theyPlay"] = False
+        w.link.setProperty("peers", peers); wait(60)
+        self.assertTrue(note.isVisible())
+        self.assertIn("Receives from it or Both", note.property("text"))
+        peers[0]["mode"] = "receive"
+        w.link.setProperty("peers", peers); wait(60)
+        self.assertFalse(note.isVisible(), "nothing is sent there, so nothing to say")
+
+    def test_the_graphics_card_switch(self):
+        w = self.w
+        w.page(3)
+        switch, note = w.find("settings:videocard"), w.find("settings:videocardnote")
+        self.assertTrue(switch.property("visible"))
+        self.assertIn("Experimental", switch.property("label"))
+        self.assertTrue(switch.property("checked"))
+        self.assertFalse(note.property("visible"))
+        w.link.setProperty("videoCard", False)
+        w.link.setProperty("videoCardNote", "It closed by itself."); wait(40)
+        self.assertFalse(switch.property("checked"))
+        self.assertTrue(note.property("visible"))
+        # A PC with no such card isn't bothered with it.
+        w.link.setProperty("videoCardThere", False); wait(40)
+        self.assertFalse(switch.property("visible"))
+
+    def test_the_delay_shows_only_while_sound_moves(self):
+        w = self.w
+        self.assertIn("delay 41 ms", w.find("peer:p1:lock").property("text"))
+        peers = plain(w.link.property("peers"))
+        peers[0]["flowing"] = False
+        w.link.setProperty("peers", peers); wait(60)
+        self.assertNotIn("delay", w.find("peer:p1:lock").property("text"))
 
 
 class NoTray(unittest.TestCase):

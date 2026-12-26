@@ -11,7 +11,11 @@ Page {
     property bool showReport: false
     property string reportNow: ""
     function refreshReport() { reportNow = link ? link.reportText() : ""; return reportNow }
-    Connections { target: pg.link; enabled: pg.showReport; function onRevisionChanged() { pg.refreshReport() } }
+    // The report is remade only while it can be seen: open, on this page, in
+    // a window that isn't hidden in the tray or minimized.
+    readonly property bool reportSeen: showReport && visible && pg.Window.visibility !== Window.Hidden && pg.Window.visibility !== Window.Minimized
+    onReportSeenChanged: if (reportSeen) refreshReport()
+    Connections { target: pg.link; enabled: pg.reportSeen; function onRevisionChanged() { pg.refreshReport() } }
     property bool trayWorks: true
     property bool ownBar: true
     title: "Settings"
@@ -98,6 +102,17 @@ Page {
 
     Card {
         width: pg.contentW
+        visible: pg.link !== null && pg.link.videoCardThere === true
+        Column {
+            width: parent.width; spacing: 12
+            Txt { text: "Video"; font.pixelSize: 15; font.weight: Font.Bold }
+            Toggle { objectName: "settings:videocard"; label: "Use the graphics card for video (Experimental)"; helpName: "videocard"; help: "Newer graphics cards can make AV1 video, which looks better at the same speed and leaves the processor free for games. Lantern Link tests the card for a moment first and uses the processor when the test fails or the other PC can't show AV1. It's new and hasn't been tried on many cards, so turn it off if the video looks wrong."; checked: pg.link ? pg.link.videoCard === true : true; onToggled: (on) => pg.link.videoCard = on }
+            Note { objectName: "settings:videocardnote"; width: parent.width; tone: "warn"; icon: "warn"; text: pg.link && pg.link.videoCardNote ? pg.link.videoCardNote : ""; visible: text !== "" }
+        }
+    }
+
+    Card {
+        width: pg.contentW
         Column {
             width: parent.width; spacing: 10
             Txt { text: "Help"; font.pixelSize: 15; font.weight: Font.Bold }
@@ -122,7 +137,7 @@ Page {
             // engine), and kept up to date every second, since packet counts
             // change without anything else changing. Not while the window is
             // hidden in the tray or minimized.
-            Timer { interval: 1000; repeat: true; triggeredOnStart: true; running: pg.showReport && pg.visible && pg.Window.visibility !== Window.Hidden && pg.Window.visibility !== Window.Minimized; onTriggered: pg.refreshReport() }
+            Timer { interval: 1000; repeat: true; triggeredOnStart: true; running: pg.reportSeen; onTriggered: pg.refreshReport() }
         }
     }
 

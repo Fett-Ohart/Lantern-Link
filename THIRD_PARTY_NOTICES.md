@@ -28,13 +28,19 @@ none of Beacn's code or artwork.
 The app (`app/`, program `lantern-link`) is built on the shared Link code
 above. It also uses:
 
-- **Qt 6** (Qt Quick, Qt Widgets, Qt Gui, Qt Core), The Qt Company and
+- **Qt 6** (Qt Quick, Qt Widgets, Qt Gui, Qt D-Bus, Qt Core), The Qt Company and
   others, under the GNU LGPL 3.0. Qt is not copied into this repo: the app
   uses the Qt already on the PC, as a shared library. When we hand out a
   build that bundles Qt (an AppImage, say), Qt's license texts and a way to
   get its source must go with it.
 - **PipeWire**, under the MIT license, also not copied in: the app uses the
-  PipeWire already on the PC to move sound.
+  PipeWire already on the PC to move sound and pictures.
+- **libva** (VA-API), under the MIT license, also not copied in: the app uses
+  the one already on the PC, if any, to pack AV1 on the graphics card.
+- **dav1d** 1.5.5 (VideoLAN, BSD-2-Clause), for AV1 video, copied into
+  `crates/dav1d/` (see [crates/THIRD_PARTY_NOTICES.md](crates/THIRD_PARTY_NOTICES.md)).
+- **libvpx** 1.17.0 (The WebM Project, BSD-3-Clause), for video, copied into
+  `crates/libvpx/` (see [crates/THIRD_PARTY_NOTICES.md](crates/THIRD_PARTY_NOTICES.md)).
 - **CXX-Qt** 0.10.0 (Klarälvdalens Datakonsult AB, a KDAB Group company,
   MIT OR Apache-2.0), copied unchanged into `crates/cxx-qt/` with both
   license texts in `crates/cxx-qt/LICENSES/` (see

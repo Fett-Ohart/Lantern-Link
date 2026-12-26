@@ -13,6 +13,8 @@ Card {
     readonly property var t: Theme.c
     readonly property bool sending: peer.mode === "send" || peer.mode === "both"
     readonly property bool receiving: peer.mode === "receive" || peer.mode === "both"
+    // It was there a moment ago and doesn't answer right now.
+    readonly property bool quiet: peer.quiet === true
     readonly property string pid: peer.id || ""
     // "A Lantern Audio mix" is only offered while Lantern Audio runs here (Linux).
     readonly property bool lanternOffered: link ? (link.lanternAudioRunning && !windows) : false
@@ -52,17 +54,18 @@ Card {
                     objectName: "peer:" + pc.pid + ":state"
                     height: 26; verticalAlignment: Text.AlignVCenter; font.pixelSize: 13
                     width: Math.max(0, Math.min(naturalWidth, headRow.width)); elide: Text.ElideRight
-                    color: pc.peer.online && !pc.peer.paused ? pc.t.ok : pc.t.dim
+                    color: pc.peer.online && !pc.peer.paused && !pc.quiet ? pc.t.ok : pc.t.dim
                     text: !pc.peer.online ? (pc.kindOff ? (pc.peer.away ? "Off · linking with a PC in another home is off"
                                                                       : "Off · linking with my PCs at home is off")
                                                         : pc.peer.mode === "off" ? "Not connected · switched off here"
                                                         : pc.peer.offThere === true ? "Not connected · closed or switched off on that PC"
                                                         : "Not on, or switched off there · reconnects by itself")
                           : pc.peer.paused ? "Paused"
+                          : pc.quiet ? "Trying to reach it..."
                           : "● Connected"
                 }
                 Txt {
-                    visible: pc.peer.online === true && !pc.peer.paused
+                    visible: pc.peer.online === true && !pc.peer.paused && !pc.quiet
                     height: 26; verticalAlignment: Text.AlignVCenter; font.pixelSize: 13; color: pc.t.dim
                     width: Math.max(0, Math.min(naturalWidth, headRow.width)); elide: Text.ElideRight
                     objectName: "peer:" + pc.pid + ":lock"
@@ -72,7 +75,9 @@ Card {
                     text: (pc.peer.locked === true || pc.peer.locked === false
                            ? (pc.peer.locked ? "Locked" : "Not locked")
                            : (pc.link && (pc.link.lockOn || pc.peer.away === true) ? "Locked" : "Not locked"))
-                          + (pc.peer.away === true ? " · over the internet" : "") + " · delay " + Math.round(Number(pc.peer.delayMs) || 0) + " ms"
+                          + (pc.peer.away === true ? " · over the internet" : "")
+                          // The delay only while sound moves between them.
+                          + (pc.peer.flowing === false ? "" : " · delay " + Math.round(Number(pc.peer.delayMs) || 0) + " ms")
                 }
             }
             Meter {
@@ -100,6 +105,15 @@ Card {
                 onPicked: (v) => pc.link.setMode(pc.pid, v)
             }
             Info { name: "direction"; anchors.verticalCenter: parent.verticalCenter; text: "Pick whether this PC sends its sound to " + Theme.pcName(pc.peer.name) + ", plays the sound it sends, or both at once. Off ends the connection to that PC. It stays paired and doesn't come back by itself." }
+        }
+        // This PC sends, but the other one isn't set to play it.
+        Txt {
+            objectName: "peer:" + pc.pid + ":notplayed"
+            visible: pc.peer.online === true && !pc.peer.paused && pc.peer.theyPlay === false
+                     && (pc.peer.mode === "send" || pc.peer.mode === "both")
+            x: pc.labelW + 8; width: pc.width - pc.labelW - 8 - 40
+            wrapMode: Text.WordWrap; font.pixelSize: 12; color: pc.t.dim
+            text: Theme.pcName(pc.peer.name) + " isn't playing this PC's sound right now. To hear it there, open Lantern Link on " + Theme.pcName(pc.peer.name) + " and set This PC to Receives from it or Both. Check it isn't paused there too."
         }
 
         // What to send
@@ -189,6 +203,13 @@ Card {
                 text: pc.windows ? "Pick where this PC plays the sound. For OBS, pick a virtual cable. Lantern Link can't add its own sound device on Windows yet."
                                  : "Pick that device in any app, such as OBS, the way you'd pick a microphone."
             }
+        }
+
+        // Video, both ways
+        VideoPart {
+            visible: pc.peer.online === true && !pc.peer.paused && pc.peer.video !== undefined
+            width: parent.width; roomW: pc.width - 40; labelW: pc.labelW
+            link: pc.link; peer: pc.peer
         }
 
         // Buttons

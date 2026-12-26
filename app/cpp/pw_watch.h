@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Lantern Link contributors
 //
-// Where a stream's sound really comes from. PipeWire's session
+// Where a stream's sound or pictures really come from. PipeWire's session
 // manager (WirePlumber) decides what a stream is joined to, and may join it
 // to something else than was asked: the default device when the one asked
 // for isn't there, one it remembers from before, or whatever its sound
@@ -49,12 +49,15 @@ struct Watch {
         // Fed by what the PC's default output plays, never by a microphone
         // or another output.
         Speakers,
+        // Fed by the node numbered `node`, and nothing else.
+        Number,
         // It's a device itself (`target` is its own name): only what a
         // person pointed at it, or everything when they made it the default.
         Sink,
         Source,
     } kind = Named;
     std::string target;
+    std::uint32_t node = PW_ID_ANY;
     // Sink and Source: the silent device that takes in what would come here
     // without anyone pointing it here.
     std::string stand_in;
@@ -136,6 +139,7 @@ struct Watch {
     // The worst of its links; `any` says whether it has one.
     Fit all(bool &any);
     bool there() const {
+        if (kind == Number) return nodes.count(node) > 0;
         if (kind != Named) return true;
         for (auto &n : nodes)
             if (n.second.name == target) return true;
@@ -484,6 +488,7 @@ inline Watch::Fit Watch::fits(const Link &l) {
         const Fit f = only(l.from, now.out, false, seen, found);
         return f == Yes && !found ? No : f;
     }
+    case Number: return l.from == node ? Yes : No;
     case Sink:
     case Source: {
         // The person made it the PC's own output (or microphone).

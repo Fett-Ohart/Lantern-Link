@@ -142,6 +142,7 @@ Page {
                         objectName: "add:pair:" + modelData.id
                         anchors.right: parent.right; anchors.rightMargin: 14; anchors.verticalCenter: parent.verticalCenter
                         text: "Pair"; primary: true
+                        about: Theme.pcName(modelData.name)
                         onClicked: { if (pg.link.startPair(modelData.id)) Qt.callLater(pg.showStep) }
                     }
                 }
