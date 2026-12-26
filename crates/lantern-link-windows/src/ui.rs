@@ -2780,9 +2780,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> is
             }
             WM_GETMINMAXINFO => {
                 let mm = &mut *(l as *mut MINMAXINFO);
+                // (Never more than the screen has: at 250 % that's less.)
+                let mut mi: MONITORINFO = std::mem::zeroed();
+                mi.size = size_of::<MONITORINFO>() as u32;
+                let known = GetMonitorInfoW(MonitorFromWindow(hwnd, 2), &mut mi) != 0;
+                let most = |all: i32| if known { all } else { i32::MAX };
                 mm.min_track = POINT {
-                    x: (640.0 * app.k) as i32,
-                    y: (480.0 * app.k) as i32,
+                    x: ((640.0 * app.k) as i32).min(most(mi.work.right - mi.work.left)),
+                    y: ((480.0 * app.k) as i32).min(most(mi.work.bottom - mi.work.top)),
                 };
                 0
             }

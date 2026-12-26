@@ -468,8 +468,7 @@ impl State {
     }
 
     /// A switch went off: start Link again without those PCs, so they stop
-    /// hearing from this one. (Telling the core to drop PCs in another home
-    /// would unpair them on the other side.) A pairing of the other kind
+    /// hearing from this one. A pairing of the other kind
     /// finishes first; nothing is sent or played to those PCs meanwhile.
     fn restart_without_switched_off(&mut self) {
         if self.pair.busy() {
@@ -2498,6 +2497,14 @@ impl Engine {
                                 }
                             }
                         } else {
+                            // At once, also while a PC at home is being
+                            // paired: nothing outside is heard any more.
+                            if let Some(l) = s.link.as_mut() {
+                                for p in s.saved.iter().filter(|p| p.away) {
+                                    l.set_off(p.id(), true);
+                                }
+                                l.set_allow_internet(false);
+                            }
                             s.restart_without_switched_off();
                         }
                         // The old run stops: turned off, its opening closes
