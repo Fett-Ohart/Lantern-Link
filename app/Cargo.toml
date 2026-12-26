@@ -1,6 +1,6 @@
 [package]
 name = "lantern-link-app"
-version = "0.2.0-test8"
+version = "1.0.0"
 edition = "2024"
 description = "Lantern Link: send sound between your PCs, at home or in another home"
 license = "GPL-3.0-or-later"

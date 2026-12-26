@@ -20,16 +20,19 @@ can use it to:
 - listen to one PC through the headphones plugged into another
 - send sound to a friend's or a second home's PC over the internet
 
-> **Early, not finished.** For Windows there are early test downloads on
-> the [Releases page](https://github.com/Fett-Ohart/Lantern-Link/releases),
-> not signed yet. On Linux there is no download yet, so for now you
-> build it yourself (see [The app](#the-app)). The app runs on the real Link
-> code and works, but it still has [known issues](#known-issues), and help
-> is welcome (see [How to help](#how-to-help)). The shared Lantern Link code
-> (pairing, the lock and the sound link), its test app and the standalone
-> app all live in this repo, and
-> [Lantern Audio](https://github.com/Fett-Ohart/Lantern-Audio) builds on the
-> same code (see [Moving the code here](docs/MOVING-THE-CODE.md)).
+## Download
+
+From the [Releases page](https://github.com/Fett-Ohart/Lantern-Link/releases):
+
+- **Windows 10 and 11:** the .exe. There's nothing to install. It isn't
+  signed, so Windows warns first: click More info, then Run anyway.
+- **Linux Mint 22, Ubuntu 24.04, Debian 13 and similar:** the .deb.
+- **SteamOS and most other Linux systems from 2024 or newer:** the AppImage.
+
+[Lantern Audio](https://github.com/Fett-Ohart/Lantern-Audio) has the same Link
+built in, from the same code (see
+[Moving the code here](docs/MOVING-THE-CODE.md)), so a PC with Lantern Audio
+doesn't need this one too.
 
 ## What it can do
 
@@ -53,13 +56,11 @@ can use it to:
 - **Video too:** show a screen, one window or a camera to a paired PC. Nothing
   is sent until you press Start showing and someone there presses Watch, a red
   bar shows the whole time it's on, and video is always locked (see
-  [docs/VIDEO.md](docs/VIDEO.md)). New, and not yet tried between two real
-  PCs.
+  [docs/VIDEO.md](docs/VIDEO.md)).
 - **Files too:** press Send files on a PC's card, or drop files on it. Someone
   at the other PC presses Save each time, and they go into the folder "Lantern
   Link" in its Downloads, or one you pick. Files are always locked, never replace one that's
   there, and give way to sound and video (see [docs/FILES.md](docs/FILES.md)).
-  New, and not yet tried between two real PCs.
 - **Locked by default:** the sound is encrypted between your PCs, and
   always over the internet.
 - **Stays out of the way:** it can start when you log in and wait in the
@@ -208,9 +209,9 @@ been tested between two real homes yet.
 The 14 problems that the December 16, 2026 release check found are fixed.
 These are still open:
 
-- **Linking two different homes over the internet isn't tried yet** with
-  real PCs.
-- **Windows:** the early test version isn't signed yet, so Windows warns
+- **Video on the graphics card** is experimental: it hasn't been tried on
+  many cards, and is off until you turn it on.
+- **Windows:** the program isn't signed yet, so Windows warns
   before it runs. The Tab key doesn't move between buttons yet. On Windows 10 older than version 2004,
   "Everything you hear" also sends back what comes from the other PC.
 - **One at a time on the same PC:** Lantern Audio's built-in Link and this
