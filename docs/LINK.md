@@ -6,16 +6,16 @@ Lantern Audio on Linux) to another PC on the same home network, for example a
 streaming PC, and can bring sound back the other way too. It is made for
 Lantern Audio and built into it, with no separate program to install on
 Linux. Its core (`crates/lantern-link`) has no ties to Beacn gear, so it can
-also work on its own for other uses; the standalone Lantern Link app has
-early test builds in [its own repo](https://github.com/Fett-Ohart/Lantern-Link/releases).
+also work on its own for other uses; the standalone Lantern Link app is
+in [its own repo](https://github.com/Fett-Ohart/Lantern-Link/releases).
 
 For Lantern Audio users it takes the place of Beacn's Link. It is built from
 scratch with our own original code, is unofficial and not affiliated with
 Beacn, and connects Lantern apps to each other.
 
 Lantern Audio itself stays a Linux app. For sound at home, the other PC runs
-Lantern Audio (Linux) or the standalone Lantern Link app (Windows, early test
-builds). For a connection test there's also the Lantern Link test app (see
+Lantern Audio (Linux) or the standalone Lantern Link app (Windows
+or Linux). For a connection test there's also the Lantern Link test app (see
 `LINK-TEST.md`).
 
 ## Where it stands (stage 7, Dec 16 2026)

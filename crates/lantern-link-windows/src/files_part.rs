@@ -392,7 +392,7 @@ pub(super) fn to_it(c: &mut Ctx, v: &View, p: &Value, name: &str, x: f32, y: f32
             DIM,
             Align::Left,
         );
-        c.info(&format!("files:{id}"), &format!("Sends files of any size straight to {name}, always locked. Nothing is sent until someone there presses Save. Sound and video go first, so a big file waits a little for them. To send a folder, pack it into a .zip file."), lx + bw + 8.0 + tw + 8.0, cy + 9.0);
+        c.info(&format!("files:{id}"), &format!("Sends files of any size straight to {name}, always locked. The names and sizes go first, for the question there. The files themselves are only sent once someone there presses Save. Sound and video go first, so a big file waits a little for them. To send a folder, pack it into a .zip file."), lx + bw + 8.0 + tw + 8.0, cy + 9.0);
         cy += 36.0 + 14.0;
     }
     if b(p, "online") && b(f, "old") {
