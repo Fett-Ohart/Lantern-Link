@@ -1183,6 +1183,10 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
         }
         cy += 20.0 + 14.0;
         let lx = x + LABEL_W + 8.0;
+        let twin = s_of(p, "twin");
+        if !online && !twin.is_empty() {
+            cy += c.note(&format!("This looks like the same PC as {}, paired another time. If you don't use this one any more, remove it here.", pc_name(&p["twin"])), "", Tone::Plain, x, cy, w.min(600.0), 13.0) + 14.0;
+        }
         // (Off ends the connection, so the choice has to stay to come back.)
         if online || (mode == "off" && !kind_off) {
             c.line("This PC", x, cy, LABEL_W, 36.0, 13.0, Weight::Regular, DIM, Align::Left);
@@ -1441,6 +1445,9 @@ fn video_part(c: &mut Ctx, v: &View, p: &Value, name: &str, x: f32, y: f32, w: f
             ("camera", "Show a camera"),
         ];
         let kind = setup.map_or("", |s| s.kind.as_str());
+        if offered.is_empty() && kind.is_empty() {
+            cy += c.note(&format!("{name} isn't showing anything right now. To see it here, start it on that PC. These buttons show this PC over there:"), "", Tone::Plain, lx, cy, lw.min(600.0), 12.0) + 8.0;
+        }
         let (h, ex) = c.choice(&kinds, kind, lx, cy, lw - 32.0, &|k| {
             Act::ShowKind(id.clone(), k.into())
         });
@@ -1479,6 +1486,10 @@ fn video_part(c: &mut Ctx, v: &View, p: &Value, name: &str, x: f32, y: f32, w: f
             }
         };
         cy += c.note(about, "", Tone::Plain, lx, cy, lw.min(600.0), 13.0) + 12.0;
+        if picked.is_some() {
+            let t = "Nothing is shown yet. Press Start showing to begin.";
+            cy += c.text(t, lx, cy, lw.min(600.0), 14.0, Weight::Bold, TEXT) + 12.0;
+        }
         let mut bx = lx;
         if picked.is_some() {
             bx += c.pill(
@@ -1826,9 +1837,13 @@ fn add_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
                 let line = if reaching {
                     format!("Reaching {with}. Check that Lantern Link is open there.")
                 } else {
-                    format!("Type this code on {with}:")
+                    format!("Go to {with} and type this code there:")
                 };
-                cy += c.text(&line, x, cy, w, 13.0, Weight::Regular, DIM) + 14.0;
+                cy += if reaching {
+                    c.text(&line, x, cy, w, 13.0, Weight::Regular, DIM)
+                } else {
+                    c.text(&line, x, cy, w, 22.0, Weight::Bold, TEXT)
+                } + 14.0;
                 if !reaching {
                     let shown = if code.len() == 6 { format!("{} {}", &code[..3], &code[3..]) } else { code.clone() };
                     c.line(&shown, x, cy, w, 54.0, 40.0, Weight::Bold, ACCENT, Align::Left);
@@ -1847,7 +1862,7 @@ fn add_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
                 let mut cy = y;
                 let who = if with == "the other PC" { "The other PC" } else { &with };
                 cy += c.text(&format!("{who} wants to pair with this PC"), x, cy, w, 15.0, Weight::Bold, TEXT) + 14.0;
-                cy += c.text(&format!("Type the code shown on {with}:"), x, cy, w, 13.0, Weight::Regular, DIM) + 14.0;
+                cy += c.text(&format!("Look at {with} and type the code it shows here:"), x, cy, w, 22.0, Weight::Bold, TEXT) + 14.0;
                 c.field(Field::Code, x, cy, 240.0_f32.min(w), 54.0);
                 cy += 54.0 + 14.0;
                 cy += c.note(&format!("If you didn't start pairing on that PC, press Not now. Type only the code Lantern Link shows on your other PC's own screen. It's good for one try and works for {left} more."), "", Tone::Plain, x, cy, w, 13.0) + 14.0;

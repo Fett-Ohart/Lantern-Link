@@ -7,6 +7,9 @@
 // - A capture reads sound to send, as 16-bit stereo at 48 kHz, so it can be
 //   cut into Link's 5 ms blocks: everything you hear (the default output's
 //   monitor), a microphone, or one of Lantern Audio's mixes.
+// - With received sound playing on this PC's speakers, everything you hear is
+//   taken from the apps that play there instead, so Lantern Link's own sound
+//   never goes back to the PC it came from.
 // - An "apps" sink is a sound device on this PC, "Lantern Link: to <PC>".
 //   Apps pointed at it are sent to that PC, and nothing else is.
 // - A "from" source is a microphone-like device on this PC, "Lantern Link:
@@ -203,6 +206,7 @@ void look(Stream *s) {
         return;
     }
     w.me = s->stream ? api().stream_node(s->stream) : PW_ID_ANY;
+    w.mirror();
     const bool known = w.me != PW_ID_ANY && w.synced;
     bool any = false;
     const Watch::Fit fit = known ? w.all(any) : Watch::Unsure;
@@ -226,7 +230,8 @@ void look(Stream *s) {
         w.astray_at = Clock::now() + kSettle * 3;
     }
     // A capture has to be fed; a device of Link's own is fine unfed.
-    const bool fed = clean && (w.device() || any);
+    // (No app may play at all right now, which is fine too.)
+    const bool fed = clean && (w.device() || any || (w.kind == Watch::Others && !w.now.out.empty() && !w.no_speakers()));
     if (!fed && !s->off.load()) s->off_since = Clock::now();
     s->off.store(!fed);
     s->was_fed = s->was_fed || (fed && any);
@@ -448,8 +453,8 @@ constexpr const char *kPiece = "1024/48000";
 
 } // namespace
 
-// target "" means the default output (with capture_sink) or the default
-// microphone.
+// target "" means the default output (with capture_sink 1, or 2 for what
+// other apps play there) or the default microphone.
 void *ll_capture_new(const char *target, int capture_sink) {
     auto &a = api();
     if (!a.ok) return nullptr;
@@ -462,7 +467,7 @@ void *ll_capture_new(const char *target, int capture_sink) {
         PW_KEY_APP_ID, !capture_sink ? "lantern-link.microphone" : target && *target ? "lantern-link.mix" : "lantern-link.everything",
         // What was picked here isn't moved elsewhere (WirePlumber 0.5).
         "node.dont-move", "true",
-        PW_KEY_STREAM_CAPTURE_SINK, capture_sink ? "true" : "false",
+        PW_KEY_STREAM_CAPTURE_SINK, capture_sink == 1 ? "true" : "false",
         PW_KEY_APP_NAME, "Lantern Link",
         PW_KEY_NODE_NAME, "lantern_link.send",
         PW_KEY_NODE_DESCRIPTION, "Lantern Link (sending)",
@@ -477,11 +482,14 @@ void *ll_capture_new(const char *target, int capture_sink) {
         // And never start on another one (WirePlumber 0.5 and newer).
         a.props_set(props, "node.dont-fallback", "true");
     }
-    auto flags = static_cast<pw_stream_flags>(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS);
+    // Its links are made here, by `Watch::mirror`.
+    const bool others = capture_sink == 2;
+    auto flags = static_cast<pw_stream_flags>((others ? 0 : PW_STREAM_FLAG_AUTOCONNECT) | PW_STREAM_FLAG_MAP_BUFFERS);
+    if (props && others) a.props_set(props, "node.autoconnect", "false");
     // The default microphone is never asked for.
     const bool chosen = target && *target;
     if (!chosen && !capture_sink) return nullptr;
-    return open_stream(props, in_events(), PW_DIRECTION_INPUT, flags, chosen ? Watch::Named : Watch::Speakers, chosen ? target : "");
+    return open_stream(props, in_events(), PW_DIRECTION_INPUT, flags, others ? Watch::Others : chosen ? Watch::Named : Watch::Speakers, chosen ? target : "");
 }
 
 // `stand_in`: the silent device that takes over when this one is the default

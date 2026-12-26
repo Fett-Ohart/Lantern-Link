@@ -51,9 +51,9 @@ const MAX_DEPTH: usize = 100;
 /// Blocks played smoothly before the waiting amount shrinks by one (3 s).
 const CALM_BLOCKS: u64 = 600;
 /// After the sound has run dry, it shrinks more slowly: the wait grows four
-/// times after each pause, up to this (60 s). Wi-Fi tends to stall now and
-/// then, so a connection that stalled once will likely stall again.
-const CALM_BLOCKS_MAX: u64 = 12_000;
+/// times after each pause, up to this (10 s). Stalls that keep coming are
+/// remembered on their own (see `Jitter`).
+const CALM_BLOCKS_MAX: u64 = 2_000;
 /// Blocks above the target before one is dropped at once to catch up.
 const TRIM_SLACK: usize = 12;
 /// How often (in blocks played, 1 s) unneeded extra sound is trimmed.
@@ -272,10 +272,16 @@ const STOPPED_US: u64 = 500_000;
 /// whose clock runs a little slow then never runs this PC dry.
 const STRETCH_BLOCKS: u64 = 100;
 
-/// Blocks per piece of the unevenness memory (60 s), so a stall is still
-/// allowed for one to two minutes later. Wi-Fi tends to stall now and then,
-/// and a pause in the sound is worse than a little more delay.
-const SPREAD_BLOCKS: u64 = 12_000;
+/// How long a stall is remembered, in blocks (two minutes), and how close
+/// together late blocks count as one stall (1 s). Wi-Fi tends to stall now and
+/// then, and a pause in the sound is worse than a little more delay.
+const REMEMBER_BLOCKS: u64 = 24_000;
+const ONE_STALL: u64 = 200;
+/// How much of the longest stall is waited for again (60 ms), and of the next
+/// one (100 ms): one bad moment would otherwise put a long delay on everything
+/// said in the minutes after it. Three a minute are waited for in full.
+const ONE_STALL_US: u64 = 60_000;
+const TWO_STALLS_US: u64 = 100_000;
 
 /// Measures how unevenly blocks arrive, from their trip times.
 #[derive(Default)]
@@ -283,9 +289,13 @@ struct Jitter {
     /// Quickest trip (µs) this piece and the last, over ~10 s pieces.
     base: [Option<i64>; 2],
     base_count: u64,
-    /// Slowest trip above the quickest, this piece and the last (~1 s pieces).
-    spread: [i64; 2],
-    spread_count: u64,
+    /// Blocks so far, and the stalls lately: when each began, and its slowest
+    /// trip above the quickest (µs). At most one a second.
+    count: u64,
+    stalls: VecDeque<(u64, u64)>,
+    needed: usize,
+    /// The longest stall since the PCs connected (µs), for the report.
+    longest: u64,
 }
 
 impl Jitter {
@@ -298,19 +308,47 @@ impl Jitter {
             self.base_count = 0;
         }
         let base = self.base.iter().flatten().min().copied().unwrap_or(transit);
-        self.spread[0] = self.spread[0].max(transit.saturating_sub(base));
-        self.spread_count += 1;
-        if self.spread_count >= SPREAD_BLOCKS {
-            self.spread = [0, self.spread[0]];
-            self.spread_count = 0;
+        let late = transit.saturating_sub(base).max(0) as u64;
+        self.longest = self.longest.max(late);
+        self.count += 1;
+        // Looked at again once a second too: "the last minute" moves on.
+        let mut changed = self.count.is_multiple_of(ONE_STALL);
+        if late > BLOCK_US {
+            match self.stalls.back_mut() {
+                Some((at, most)) if self.count - *at < ONE_STALL => {
+                    changed = late > *most;
+                    *most = late.max(*most);
+                }
+                _ => {
+                    self.stalls.push_back((self.count, late));
+                    changed = true;
+                }
+            }
+        }
+        while let Some((at, _)) = self.stalls.front()
+            && self.count - at > REMEMBER_BLOCKS
+        {
+            self.stalls.pop_front();
+        }
+        if changed {
+            let nth = |since: u64, n: usize| {
+                let lately = |(at, _): &&(u64, u64)| self.count - at <= since;
+                let mut all: Vec<u64> = self.stalls.iter().filter(lately).map(|s| s.1).collect();
+                all.sort_unstable_by(|a, b| b.cmp(a));
+                all.get(n).copied().unwrap_or(0)
+            };
+            let worst = nth(REMEMBER_BLOCKS, 0)
+                .min(ONE_STALL_US)
+                .max(nth(REMEMBER_BLOCKS, 1).min(TWO_STALLS_US))
+                .max(nth(REMEMBER_BLOCKS / 2, 2));
+            self.needed = worst.div_ceil(BLOCK_US) as usize + 1;
         }
     }
 
-    /// Blocks to hold back so a block that comes as late as lately still
-    /// makes its turn.
+    /// Blocks to hold back so a block that comes as late as lately, again
+    /// and again, still makes its turn.
     fn blocks_needed(&self) -> usize {
-        let worst = self.spread[0].max(self.spread[1]).max(0) as u64;
-        (worst.div_ceil(BLOCK_US) as usize + 1).clamp(TARGET_DEPTH, MAX_TARGET)
+        self.needed.clamp(TARGET_DEPTH, MAX_TARGET)
     }
 }
 
@@ -372,6 +410,8 @@ impl Buffer {
             // Saturating: a broken or hostile sender may put any time here.
             let transit = (now as i64).saturating_sub((b.sent_us as i64).saturating_sub(offset));
             self.jitter.add(transit);
+            self.stats.stalls = self.jitter.stalls.len() as u64;
+            self.stats.stall_ms_max = self.jitter.longest as f64 / 1000.0;
             let need = self.jitter.blocks_needed();
             self.raise_target(need);
         }
@@ -563,8 +603,10 @@ impl Buffer {
             if self.calm >= self.calm_needed
                 && self.target > self.least.max(self.jitter.blocks_needed())
             {
-                // Smooth for a while: hold back a little less.
-                self.target -= 1;
+                // Smooth for a while: hold back less, in bigger steps while
+                // it's far more than needed.
+                let need = self.least.max(self.jitter.blocks_needed());
+                self.target -= (self.target - need).div_ceil(4);
                 self.calm = 0;
                 self.stats.buffer_ms = self.target_ms();
             }
@@ -1007,6 +1049,7 @@ impl UdpLink {
         let sock = UdpSocket::bind(bind).map_err(os_error)?;
         sock.set_nonblocking(true).map_err(os_error)?;
         crate::net::more_room(&sock);
+        crate::net::in_a_hurry(&sock, true);
         Ok(UdpLink {
             id: LinkId::from_key(&lock.public_key()),
             name: clean_name(name),
@@ -1361,6 +1404,17 @@ impl UdpLink {
 
     /// Send what video has waiting, as fast as the connection carries it.
     fn move_video(&mut self) {
+        if self.unsent.is_empty() && !self.peers.values().any(|p| p.ready() && p.wants_video) {
+            // Only reports, if anything: nothing sound would stand behind.
+            self.pass_video_on();
+            return;
+        }
+        crate::net::in_a_hurry(&self.sock, false);
+        self.pass_video_on();
+        crate::net::in_a_hurry(&self.sock, true);
+    }
+
+    fn pass_video_on(&mut self) {
         let now = self.clock();
         let me = self.id;
         while let Some((addr, pkt, video_to)) = self.unsent.pop_front() {
@@ -2853,6 +2907,7 @@ fn parse_report(body: &[u8]) -> Option<LinkStats> {
         delay_ms_max: ms(v[8]),
         round_trip_ms: ms(v[9]),
         buffer_ms: ms(v[10]),
+        ..LinkStats::default()
     })
 }
 
@@ -3632,6 +3687,40 @@ mod tests {
         );
     }
 
+    /// A dropout of half a second, and then a good connection again: the
+    /// long wait it brought is gone within seconds, not half an hour later.
+    #[test]
+    fn a_long_wait_comes_down_soon_when_the_network_is_good_again() {
+        // Bad for a minute: a stall of 180 ms every five seconds, then good.
+        let bad = |t: u64| {
+            let (at, in_it) = (t / 5_000_000 * 5_000_000, t % 5_000_000 < 180_000);
+            Some(if t < 60_000_000 && in_it {
+                at + 183_000
+            } else {
+                t + 3_000
+            })
+        };
+        let (buf, wrong) = played_for_real(59, 0, bad);
+        assert!(buf.target > 30, "{}", buf.target);
+        assert_eq!(wrong[30..].iter().sum::<u64>(), 0, "waited for by now");
+        let (buf, _) = played_for_real(240, 0, bad);
+        assert!(buf.target <= 21, "after two minutes: {}", buf.target);
+        let (buf, _) = played_for_real(420, 0, bad);
+        assert!(buf.target <= 3, "{}", buf.target);
+        assert!(buf.stats.delay_ms_avg < 40.0, "{}", buf.stats.delay_ms_avg);
+        // One single dropout never makes it wait long.
+        let once = |t: u64| {
+            Some(if (10_000_000..10_400_000).contains(&t) {
+                10_403_000
+            } else {
+                t + 3_000
+            })
+        };
+        let (buf, _) = played_for_real(90, 0, once);
+        assert!(buf.target <= 14, "{}", buf.target);
+        assert!(buf.stats.delay_ms_avg < 90.0, "{}", buf.stats.delay_ms_avg);
+    }
+
     #[test]
     fn an_uneven_network_is_evened_out_before_it_reaches_the_speakers() {
         // Everything comes in bundles, one every 80 ms.
@@ -3796,6 +3885,7 @@ mod tests {
             delay_ms_max: 80.25,
             round_trip_ms: 33.0,
             buffer_ms: 40.0,
+            ..LinkStats::default()
         };
         assert_eq!(parse_report(&report_body(&s)), Some(s));
         assert_eq!(parse_report(&[0; 7]), None);

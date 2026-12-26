@@ -592,6 +592,29 @@ pub fn more_room(sock: &std::net::UdpSocket) {
     let _ = (sock, WANT);
 }
 
+/// Say of the packets sent from now on whether they're in a hurry (sound,
+/// pings, all that's small) or can wait (video): Wi-Fi keeps a queue for each,
+/// so sound doesn't stand behind a big picture. Only Linux: Windows takes no
+/// such mark from a program. Not getting it is no problem.
+pub fn in_a_hurry(sock: &std::net::UdpSocket, hurry: bool) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        unsafe extern "C" {
+            fn setsockopt(fd: i32, level: i32, name: i32, value: *const i32, len: u32) -> i32;
+        }
+        // "Expedited forwarding", the usual mark for live sound.
+        let mark: i32 = if hurry { 46 << 2 } else { 0 };
+        // IP_TOS, and IPV6_TCLASS; the one that doesn't fit just fails.
+        for (level, name) in [(0, 1), (41, 67)] {
+            // SAFETY: a live socket, and a number that outlives the call.
+            unsafe { setsockopt(sock.as_raw_fd(), level, name, &mark, 4) };
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (sock, hurry);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

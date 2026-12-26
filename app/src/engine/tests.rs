@@ -19,6 +19,9 @@ pub(super) struct Heard {
     opened_out: Mutex<Vec<(String, String)>>,
     /// The microphone howls: as loud as it gets.
     howls: AtomicBool,
+    /// This PC's speakers: when they were opened, and the loudest there.
+    opened_here: Mutex<Vec<(String, String)>>,
+    loudest_here: Mutex<i16>,
 }
 
 /// A pretend device: a loud square wave, one 5 ms block every 5 ms.
@@ -61,9 +64,23 @@ impl SoundOut for FakeOut {
     }
 }
 
+struct FakeHere(Arc<Heard>);
+impl SoundOut for FakeHere {
+    fn push(&mut self, samples: &[i16]) {
+        let peak = samples.iter().map(|s| s.saturating_abs()).max();
+        let mut l = self.0.loudest_here.lock().unwrap();
+        *l = (*l).max(peak.unwrap_or(0));
+    }
+}
+
 fn pretend_sound(heard: Arc<Heard>) -> SoundSystem {
-    let (h_in, h_out) = (heard.clone(), heard);
+    let (h_in, h_here, h_out) = (heard.clone(), heard.clone(), heard);
     SoundSystem {
+        open_speakers: Box::new(move |name, label| {
+            let h = h_here.clone();
+            (h.opened_here.lock().unwrap()).push((name.into(), label.into()));
+            Some(Box::new(FakeHere(h)) as Box<dyn SoundOut>)
+        }),
         open_in: Box::new(move |k| {
             h_in.opened_in.lock().unwrap().push(k.clone());
             Some(Box::new(FakeIn {
@@ -275,6 +292,52 @@ pub(super) fn pair(a: &Pc, b: &Pc) -> String {
     id
 }
 
+/// Received sound plays on the speakers here by itself, as loud as the slider
+/// says, and is then left out of what's sent.
+#[test]
+fn received_sound_plays_on_the_speakers_and_isnt_sent_back() {
+    let (a, b) = two("speakers");
+    let to_b = json!(pair(&a, &b));
+    let loudest = |ms| {
+        *a.heard.loudest_here.lock().unwrap() = 0;
+        std::thread::sleep(Duration::from_millis(ms));
+        *a.heard.loudest_here.lock().unwrap()
+    };
+    wait_for("the sound on the speakers", 15, || loudest(100) == 8000);
+    let (name, label) = a.heard.opened_here.lock().unwrap()[0].clone();
+    assert!(name.starts_with("lantern_link.play."), "{name}");
+    assert_eq!(label, "Lantern Link: from Stream PC");
+    let last = || a.heard.opened_in.lock().unwrap().last().cloned();
+    assert_eq!(last(), Some(InKind::Others), "its sound would go back");
+    // Quieter, at once; the device for apps still has all of it.
+    let set = |on: bool, level: f64| {
+        assert_eq!(
+            a.e.call("setHear", &[to_b.clone(), json!(on), json!(level)]),
+            json!(true)
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    set(true, 0.5);
+    assert_eq!(loudest(300), 1000);
+    *a.heard.loudest.lock().unwrap() = 0;
+    wait_for("the whole sound for apps", 5, || {
+        *a.heard.loudest.lock().unwrap() == 8000
+    });
+    // Off here: silent, and everything you hear is taken as before.
+    set(false, 0.5);
+    assert_eq!(loudest(300), 0);
+    wait_for("everything you hear", 5, || last() == Some(InKind::All));
+    assert_eq!(
+        a.e.call("setHear", &[to_b, json!(true), json!(7)]),
+        json!(false)
+    );
+    // Kept for the next start.
+    let text = std::fs::read_to_string(a.dir.join("pcs.json")).unwrap();
+    let saved: Value = serde_json::from_str(&text).unwrap();
+    assert!(saved.to_string().contains("\"hear\":false,"), "{saved}");
+    assert!(saved.to_string().contains("\"level\":0.5"), "{saved}");
+}
+
 #[test]
 fn pairing_with_a_pc_at_home_and_sound_both_ways() {
     let (a, b) = two("pair");
@@ -315,7 +378,8 @@ fn pairing_with_a_pc_at_home_and_sound_both_ways() {
             .any(|(n, l)| n.starts_with("lantern_link.") && l == "Lantern Link: from Stream PC")
     );
     assert!(
-        a.heard.opened_in.lock().unwrap().contains(&InKind::All),
+        (a.heard.opened_in.lock().unwrap().iter())
+            .any(|k| matches!(k, InKind::All | InKind::Others)),
         "everything you hear is sent by default"
     );
     // Both remember the pairing.
@@ -1138,6 +1202,7 @@ fn a_device_that_stopped_working_is_opened_again_slowly() {
             Some(Box::new(DeadIn) as Box<dyn SoundIn>)
         }),
         open_out: Box::new(|_, _| None),
+        open_speakers: Box::new(|_, _| None),
         list: Box::new(|| Some(Devices::default())),
         works: true,
     };
@@ -1155,6 +1220,7 @@ fn no_answer_from_the_sound_system_shows_and_is_asked_less() {
     let sound = SoundSystem {
         open_in: Box::new(|_| None),
         open_out: Box::new(|_, _| None),
+        open_speakers: Box::new(|_, _| None),
         list: Box::new(move || {
             l.fetch_add(1, Ordering::Relaxed);
             None
@@ -1364,7 +1430,7 @@ fn a_mix_only_pc_gets_nothing_before_the_device_list() {
     std::thread::sleep(Duration::from_millis(3500));
     let opened = a2.heard.opened_in.lock().unwrap().clone();
     assert!(
-        !opened.contains(&InKind::All),
+        !(opened.iter()).any(|k| matches!(k, InKind::All | InKind::Others)),
         "sent everything you hear: {opened:?}"
     );
     assert!(

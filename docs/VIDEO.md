@@ -52,11 +52,15 @@ another, beside the sound. This is how it works and what it promises.
    libvpx, off the engine's thread. It makes the picture smaller or slower by
    itself when either PC or the network can't keep up: "Games and video" keeps
    the movement, "Text and desktop" keeps the size.
+   After a PC was too busy it tries the larger size again within seconds,
+   at the latest after a minute.
    A graphics card can pack AV1 in its place (see below).
 3. **Sending it.** `crates/lantern-link/src/video.rs` cuts it into pieces
    that fit one packet, spreads them out in time so the sound isn't held up,
    sends lost ones again when asked, and finds a speed the connection can
-   carry (from the losses and the delay the receiver reports). Lost for good:
+   carry (from the losses and the delay the receiver reports). Packets that
+   come late in a bunch after a Wi-Fi stall, each less late than the last,
+   aren't taken for a line that's too thin. Lost for good:
    the receiver asks for a fresh start (a key frame).
 4. **Showing it.** The receiver puts the pieces together and unpacks them.
    Every picture carries the time it was taken; the two PCs' clocks are

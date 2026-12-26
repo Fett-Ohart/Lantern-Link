@@ -62,17 +62,19 @@ The receiver keeps a small store of sound blocks before playing them, so an
 uneven connection doesn't cause gaps.
 
 - It starts with 2 blocks (10 ms).
-- It watches how unevenly blocks arrive (the spread over the last one to two
-  minutes, measured against the quickest block of the last 10 seconds) and
-  keeps enough blocks to cover that spread, up to 40 blocks (200 ms). Wi-Fi
-  tends to stall for a moment now and then, so a stall is remembered for a
-  while: a little more delay is better than a pause in the sound.
+- It watches how unevenly blocks arrive (measured against the quickest block
+  of the last 10 to 20 seconds) and remembers the stalls of the last two
+  minutes, up to 40 blocks (200 ms). Stalls that keep coming, three or more in
+  the last minute, are waited for in full; the longest one alone only up to
+  60 ms, and the next up to 100 ms. So one bad moment doesn't put a long delay
+  on everything after it, and Wi-Fi that stalls all the time still plays
+  without pauses.
 - A block that arrives too late, or a pause to wait for sound, makes it hold
   back a little more at once; it pauses playback briefly so the extra sound
   really builds up.
-- After 3 seconds with no trouble it holds back one block less, down to what
-  the connection needs. Each time the sound has run dry, it waits four times
-  longer before holding back less, up to a minute.
+- After 3 seconds with no trouble it holds back less, a quarter of the way
+  down to what the connection needs. Each time the sound has run dry, it waits
+  four times longer before holding back less, up to 10 seconds.
 - When more sound piles up than needed (for example after a hiccup), it
   skips the extra so the delay comes back down.
 - Clock matching: every 250 ms a ping measures the time difference between
@@ -85,9 +87,18 @@ delay is about 10 ms.
 
 The first real home test over Wi-Fi paused twice in 4.6 minutes, because the
 buffer forgot a stall after a second or two and shrank before the next one.
-It now remembers stalls for one to two minutes. A test with a pretend Wi-Fi
+It now remembers stalls for two minutes. A test with a pretend Wi-Fi
 that stalls for 60 ms once a minute for five minutes now pauses once (the
 first stall) instead of on every stall.
+
+On the first two real PCs with video (one on crowded 2.4 GHz Wi-Fi, which
+stalled about ten times a minute, once for a whole second) the delay stayed at
+200 ms long after the Wi-Fi was better, because it only came down by 5 ms a
+minute. That's why it now comes down in quarters.
+
+On Linux, everything but video is marked as urgent (the network's "expedited
+forwarding" mark), so on Wi-Fi sound doesn't wait behind a big picture.
+Windows doesn't take such a mark from a program.
 
 Later: very gently speeding up or slowing down playback so the two sound
 cards' small clock differences never build up over hours (the long test run
@@ -105,6 +116,13 @@ Before it is heard, received sound passes a guard (`loud.rs`): sound much
 louder than what came before rises 6 dB a second instead of jumping, peaks are
 held just below full, and if it stays very loud for most of a second it stops,
 with a plain message and "Play again".
+
+On Linux, received sound does two things at once: it comes out of the
+speakers (each PC has its own switch and volume), and it's offered as a sound
+device for apps like OBS, always in full. So it can't go back to the PC it came
+from, "Everything you hear" then takes the apps that play on the default
+output one by one and leaves Lantern Link's own sound out (`pw_watch.h`,
+`Others`). Nothing is measured or changed on the apps themselves.
 
 ## Sound format
 

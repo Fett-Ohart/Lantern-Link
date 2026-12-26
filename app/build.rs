@@ -77,6 +77,7 @@ fn main() {
         .cpp_file("cpp/widgets_app.cpp")
         // Link sound in and out through PipeWire (cpp/pw_link_sound.cpp).
         .cpp_file("cpp/pw_link_sound.cpp")
+        .cpp_file("cpp/pw_speakers.cpp")
         // Video: the desktop's own dialog for picking a screen or window,
         // pictures through PipeWire, and showing them.
         .qt_module("DBus")

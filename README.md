@@ -43,9 +43,10 @@ can use it to:
 - **Only the apps you choose:** Lantern Link adds a sound device called
   "Lantern Link: to" and the other PC's name. Point an app at it and only
   that app's sound goes to that PC.
-- **Sound that arrives gets its own device:** called "Lantern Link: from"
-  and the other PC's name, like a microphone, so OBS, Discord or a
-  recording app can pick it up on its own.
+- **Sound that arrives plays on this PC:** each PC has its own switch and
+  volume, and its sound is never sent back to it. On Linux it also gets its
+  own device, called "Lantern Link: from" and the other PC's name, like a
+  microphone, so OBS, Discord or a recording app can pick it up on its own.
 - **At home or in another home:** at home there is nothing to set up. For a
   PC somewhere else, see
   [Linking with a PC in another home](#linking-with-a-pc-in-another-home).

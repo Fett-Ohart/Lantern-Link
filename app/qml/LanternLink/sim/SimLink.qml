@@ -25,8 +25,8 @@ QtObject {
     // mode: "send" | "receive" | "both" | "off"
     // source: "all" | "apps" | "mic" | "lantern"; mix: "stream" | "personal" | "chat"
     property var peers: [
-        { id: "p1", name: "Stream PC", online: true, paused: false, mode: "both", source: "all", mic: 0, mix: "stream", output: 0, delayMs: 41, video: _noVideo(true) },
-        { id: "p2", name: "Laptop", online: false, paused: false, mode: "receive", source: "all", mic: 0, mix: "stream", output: 0, delayMs: 0, video: _noVideo(false) }
+        { id: "p1", name: "Stream PC", online: true, paused: false, mode: "both", source: "all", mic: 0, mix: "stream", hear: true, level: 1, output: 0, delayMs: 41, video: _noVideo(true) },
+        { id: "p2", name: "Laptop", online: false, paused: false, mode: "receive", source: "all", mic: 0, mix: "stream", hear: true, level: 1, output: 0, delayMs: 0, video: _noVideo(false) }
     ]
     // The working one says what else can be in the way of sending.
     onLanternAudioRunningChanged: {
@@ -110,6 +110,7 @@ QtObject {
     }
     function setMic(id, index) { return index >= 0 && index < mics.length ? _change(id, "mic", index) : false }
     function setOutput(id, index) { return index >= 0 && index < outputs.length ? _change(id, "output", index) : false }
+    function setHear(id, on, level) { return level >= 0 && level <= 1 ? _change(id, "hear", !!on) && _change(id, "level", level) : false }
     // Pausing stops video, and Resume doesn't start it again.
     function setPaused(id, on) { if (on) { videoStop(id); videoWatch(id, false) } return _change(id, "paused", !!on) }
 
@@ -234,7 +235,7 @@ QtObject {
         var name = pairWith === "the other PC" ? "Media PC" : pairWith
         var n = 1
         while (_peer("p" + n) >= 0) n++
-        peers = peers.concat([{ id: "p" + n, name: name, online: true, paused: false, mode: "both", source: "all", mic: 0, mix: "stream", output: 0, delayMs: 38, away: _pairAway, video: _noVideo(true) }])
+        peers = peers.concat([{ id: "p" + n, name: name, online: true, paused: false, mode: "both", source: "all", mic: 0, mix: "stream", hear: true, level: 1, output: 0, delayMs: 38, away: _pairAway, video: _noVideo(true) }])
         pairWith = name
         found = found.filter(function (f) { return f.name !== name })
         revision++

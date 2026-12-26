@@ -110,6 +110,14 @@ Column {
         }
     }
 
+    Txt {
+        objectName: "video:" + v.pid + ":nothing"
+        visible: v.offered === "" && v.video.can === true && v.out === "" && v.kind === ""
+        x: v.inX; width: Math.min(600, v.roomW - x)
+        wrapMode: Text.WordWrap; font.pixelSize: 12; color: v.t.dim
+        text: v.pcName + " isn't showing anything right now. To see it here, start it on that PC. These buttons show this PC over there:"
+    }
+
     // ---- What this PC shows ----------------------------------------------
     Flow {
         visible: v.video.can === true && v.out === ""
@@ -170,6 +178,12 @@ Column {
                 : v.kind === "window" ? "Only that window is shown, even when another one covers it."
                 : v.kind === "screen" ? "Everything on that screen can be seen there, private messages too, until you stop."
                 : "The picture from that camera can be seen there until you stop."
+        }
+        Txt {
+            objectName: "video:" + v.pid + ":notyet"
+            visible: v.asks || v.thing !== ""
+            width: Math.min(600, parent.width); wrapMode: Text.WordWrap; font.weight: Font.Bold
+            text: "Nothing is shown yet. Press Start showing to begin."
         }
     }
 

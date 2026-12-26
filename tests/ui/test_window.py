@@ -54,6 +54,54 @@ class Window_(unittest.TestCase):
         self.assertEqual(self.w.warnings, [])
         self.w.close()
 
+    # ---- the other PC's sound on this one's speakers ---------------------
+    def test_received_sound_has_a_switch_and_a_slider(self):
+        w = self.w
+        w.page(0)
+        slider = w.find("level:p1")
+        self.assertTrue(slider.property("visible"))
+        slider.forceActiveFocus()
+        wait(40)
+        for key in (Qt.Key_Left, Qt.Key_Left, Qt.Key_PageDown):
+            QTest.keyClick(w.win, key)
+        wait(300)
+        self.assertAlmostEqual(peer(w, "p1")["level"], 0.7, 3)
+        self.assertTrue(peer(w, "p1")["hear"])
+        QTest.keyClick(w.win, Qt.Key_Home)
+        wait(300)
+        self.assertEqual(peer(w, "p1")["level"], 0)
+        QTest.keyClick(w.win, Qt.Key_End)
+        wait(300)
+        self.assertEqual(peer(w, "p1")["level"], 1)
+        w.find("hear:p1").toggled.emit(False)
+        wait(40)
+        self.assertFalse(peer(w, "p1")["hear"])
+        self.assertFalse(w.find("level:p1").property("visible"))
+        w.find("hear:p1").toggled.emit(True)
+        wait(40)
+        self.assertTrue(w.find("level:p1").property("visible"))
+
+    def test_an_old_pairing_of_the_same_pc_says_so(self):
+        w = self.w
+        w.page(0)
+        self.assertFalse(w.find("peer:p2:twin").property("visible"))
+        peers = plain(w.link.property("peers"))
+        peers[1]["twin"] = "Stream PC"
+        w.link.setProperty("peers", peers)
+        wait(40)
+        note = w.find("peer:p2:twin")
+        self.assertTrue(note.property("visible"))
+        self.assertIn("Stream PC", note.property("text"))
+
+    def test_the_video_part_says_where_to_start(self):
+        w = self.w
+        w.page(0)
+        self.assertTrue(w.find("video:p1:nothing").property("visible"))
+        w.pick("choice:video:p1:screen")
+        wait(60)
+        self.assertFalse(w.find("video:p1:nothing").property("visible"))
+        self.assertTrue(w.find("video:p1:notyet").property("visible"))
+
     # ---- the lock --------------------------------------------------------
     def test_lock_is_on_by_default_and_off_shows_a_calm_note(self):
         w = self.w
@@ -1114,6 +1162,8 @@ class Window_(unittest.TestCase):
         from PySide6.QtCore import Qt, QPoint
         from PySide6.QtTest import QTest
         w = self.w
+        # A shorter card, so the bubble's (?) is on screen.
+        w.call(w.link, "setMode", "p1", "send"); wait(60)
         info = w.find("info:lock")
         # A busy machine takes a moment to finish opening the page.
         wait(500)
@@ -1130,6 +1180,8 @@ class Window_(unittest.TestCase):
         from PySide6.QtCore import QPoint
         from PySide6.QtTest import QTest
         w = self.w
+        # A shorter card, so the bubble's (?) is on screen.
+        w.call(w.link, "setMode", "p1", "send"); wait(60)
         info = w.find("info:lock")
         wait(500)
         turns = []
@@ -1409,6 +1461,8 @@ class Window_(unittest.TestCase):
         self.assertEqual(w.theme.property("name"), "daylight")
 
     def _pin(self, name):
+        # A shorter card, so the bubble's (?) is on screen.
+        self.w.call(self.w.link, "setMode", "p1", "send"); wait(60)
         info = w_info = self.w.find(name)
         mid = info.mapToScene(QPointF(12, 12)).toPoint()
         QTest.mouseClick(self.w.win, Qt.LeftButton, Qt.NoModifier, mid); wait(60)

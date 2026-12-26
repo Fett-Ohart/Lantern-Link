@@ -194,6 +194,11 @@ pub struct SavedPc {
     /// changes as devices come and go).
     pub mic: String,
     pub mix: String,
+    /// Linux: what it sends plays on this PC's speakers too, and how loud
+    /// (the slider's place, 1.0 at the top). Its own sound device, for apps
+    /// like OBS, always has it whole.
+    pub hear: bool,
+    pub level: f32,
     /// Windows only: the output's name.
     pub output: String,
     /// Windows only: the one app to send (the whole path of its file), when the source is "apps".
@@ -214,6 +219,8 @@ impl SavedPc {
             source: "all".into(),
             mic: String::new(),
             mix: "stream".into(),
+            hear: true,
+            level: 1.0,
             output: String::new(),
             app: String::new(),
             paused: false,
@@ -344,6 +351,11 @@ pub fn load_pcs(path: &Path) -> (Vec<SavedPc>, bool) {
             };
         }
         pc.mic = device_name(&it["mic"]);
+        pc.hear = it["hear"].as_bool().unwrap_or(true);
+        pc.level = match it["level"].as_f64() {
+            Some(l) if (0.0..=1.0).contains(&l) => l as f32,
+            _ => 1.0,
+        };
         pc.output = device_name(&it["output"]);
         pc.app = device_name(&it["app"]);
         pc.paused = match &it["paused"] {
@@ -373,7 +385,7 @@ pub fn pcs_json(pcs: &[SavedPc]) -> Value {
             .take(MAX_SAVED)
             .map(|p| {
                 json!({ "key": hex(&p.key), "name": p.name, "address": p.address, "away": p.away, "mode": p.mode.key(),
-                        "source": p.source, "mic": p.mic, "mix": p.mix, "output": p.output, "app": p.app, "paused": p.paused,
+                        "source": p.source, "mic": p.mic, "mix": p.mix, "hear": p.hear, "level": p.level, "output": p.output, "app": p.app, "paused": p.paused,
                         "video": { "rows": p.video.rows, "fps": p.video.fps, "sharp": p.video.sharp } })
             })
             .collect(),

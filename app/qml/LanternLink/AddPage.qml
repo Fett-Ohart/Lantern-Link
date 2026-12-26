@@ -79,9 +79,11 @@ Page {
             readonly property bool reaching: !pg.link || pg.link.shownCode === ""
             Txt { text: "Pair with " + Theme.pcName(pg.link ? pg.link.pairWith : ""); font.pixelSize: 15; font.weight: Font.Bold; width: parent.width; wrapMode: Text.Wrap }
             Txt {
+                objectName: "add:where"
+                font.pixelSize: parent.reaching ? 14 : 22; font.weight: parent.reaching ? Font.Normal : Font.Bold
                 text: parent.reaching ? "Reaching " + Theme.pcName(pg.link ? pg.link.pairWith : "") + ". Check that Lantern Link is open there."
-                                      : "Type this code on " + Theme.pcName(pg.link ? pg.link.pairWith : "") + ":"
-                color: pg.t.dim; width: parent.width; wrapMode: Text.Wrap
+                                      : "Go to " + Theme.pcName(pg.link ? pg.link.pairWith : "") + " and type this code there:"
+                color: parent.reaching ? pg.t.dim : pg.t.text; width: parent.width; wrapMode: Text.Wrap
             }
             Txt {
                 objectName: "add:shown"
@@ -173,7 +175,7 @@ Page {
         Column {
             width: parent.width; spacing: 14
             Txt { text: (pg.link && pg.link.pairWith !== "the other PC" ? Theme.pcName(pg.link.pairWith) : "The other PC") + " wants to pair with this PC"; font.pixelSize: 15; font.weight: Font.Bold; width: parent.width; wrapMode: Text.Wrap }
-            Txt { text: "Type the code shown on " + Theme.pcName(pg.link ? pg.link.pairWith : "") + ":"; color: pg.t.dim; width: parent.width; wrapMode: Text.Wrap }
+            Txt { objectName: "add:here"; text: "Look at " + Theme.pcName(pg.link ? pg.link.pairWith : "") + " and type the code it shows here:"; font.pixelSize: 22; font.weight: Font.Bold; width: parent.width; wrapMode: Text.Wrap }
             CodeBoxes { id: code; onSubmitted: pairBtn.clicked() }
             Note {
                 width: parent.width

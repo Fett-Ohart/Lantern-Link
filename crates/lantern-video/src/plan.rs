@@ -89,10 +89,11 @@ const WAIT_MOST_US: u64 = 12_000_000;
 const LASTED_US: u64 = 8_000_000;
 
 /// A size that was too much is tried again after this long. When that goes
-/// wrong too, twice as long, up to a quarter of an hour.
-const BUSY_US: u64 = 60_000_000;
-const BUSY_MOST_US: u64 = 960_000_000;
-const AGAIN_US: u64 = 120_000_000;
+/// wrong too, twice as long, up to this: a PC that was busy for a while must
+/// not leave the picture small long after.
+const BUSY_US: u64 = 10_000_000;
+const BUSY_MOST_US: u64 = 60_000_000;
+const AGAIN_US: u64 = 60_000_000;
 
 /// Picks the plan, and only changes it when it's clearly worth it: every
 /// change of size starts with a key frame.
@@ -348,11 +349,35 @@ mod tests {
         }
         assert_eq!(p.plan().max.1, 720);
         // It stays there for a while, though the connection has room.
-        for _ in 0..1000 {
+        for _ in 0..400 {
             now += 16_000;
             p.look(now, 20_000_000, 9_000);
         }
         assert_eq!(p.plan().max.1, 720);
+        // Then it tries again, and stays up when the PC has time now.
+        for _ in 0..600 {
+            now += 16_000;
+            p.look(now, 20_000_000, 9_000);
+        }
+        assert_eq!(p.plan().max.1, 1080);
+    }
+
+    /// A PC that was busy on and off for ten minutes: once it has time again,
+    /// the picture is whole again soon, without starting afresh.
+    #[test]
+    fn a_long_busy_spell_doesnt_leave_the_picture_small() {
+        let mut p = Planner::new(HD, 20_000_000);
+        let mut now = 0;
+        for i in 0..36_000 {
+            now += 16_667;
+            p.look(now, 20_000_000, if i % 600 < 400 { 60_000 } else { 9_000 });
+        }
+        assert!(p.reduced());
+        for _ in 0..90 * 60 {
+            now += 16_667;
+            p.look(now, 20_000_000, 9_000);
+        }
+        assert!(!p.reduced(), "{:?}", p.plan());
     }
 
     #[test]
@@ -365,7 +390,7 @@ mod tests {
             p.watcher_slow(now);
         }
         assert_eq!(p.at, 1, "one step, then time to catch up");
-        // Tried again after a minute; the second time it waits longer.
+        // Tried again after a while, waiting longer each time, up to a minute.
         let mut tries = Vec::new();
         for _ in 0..40_000 {
             now += 16_000;
@@ -375,7 +400,8 @@ mod tests {
             }
             p.look(now, 40_000_000, 5000);
         }
-        assert!((2..=4).contains(&tries.len()), "{tries:?}");
-        assert!(tries[1] - tries[0] > 110_000_000);
+        assert!((8..=13).contains(&tries.len()), "{tries:?}");
+        assert!(tries[1] - tries[0] > 20_000_000, "{tries:?}");
+        assert!(tries[4] - tries[3] > 60_000_000, "{tries:?}");
     }
 }

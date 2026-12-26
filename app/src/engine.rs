@@ -228,6 +228,9 @@ struct State {
     closing: Vec<RouterRun>,
     ins: HashMap<InKind, Box<dyn SoundIn>>,
     outs: HashMap<LinkId, Box<dyn SoundOut>>,
+    /// Linux: this PC's speakers, for each PC whose sound plays there, and
+    /// how loud it is right now (it comes up a little at a time).
+    speakers: HashMap<LinkId, (Box<dyn SoundOut>, f32)>,
     /// Looks after the ears: stops a PC's sound that runs away.
     loud: HashMap<LinkId, Loud>,
     /// Per paired PC: how many sound packets had come in, and when that
@@ -389,6 +392,20 @@ impl State {
                 p.state == PeerState::Paired
                     || (p.state != PeerState::Found && self.saved.iter().any(|s| s.id() == id))
             })
+    }
+
+    /// The name of a connected PC at the same address as this one, which
+    /// isn't connected: most likely the same PC, paired another time.
+    fn twin(&self, pc: &SavedPc) -> String {
+        let place = |p: &SavedPc| p.address.parse().ok().map(|a: SocketAddr| a.ip());
+        let Some(at) = place(pc).filter(|_| !pc.away && !self.online(pc)) else {
+            return String::new();
+        };
+        let same = |o: &&SavedPc| o.key != pc.key && place(o) == Some(at) && self.online(o);
+        self.saved
+            .iter()
+            .find(same)
+            .map_or(String::new(), |o| o.name.clone())
     }
 
     /// Paired, heard from lately, and its kind of linking is on.
@@ -554,6 +571,7 @@ impl State {
             }
             self.saved.clear();
             self.outs.clear();
+            self.speakers.clear();
             self.meters.clear();
             self.save_pcs();
         }
@@ -607,6 +625,7 @@ impl State {
         }
         self.ins.clear();
         self.outs.clear();
+        self.speakers.clear();
         self.meters.clear();
     }
 
@@ -1184,6 +1203,7 @@ impl State {
                 }
                 if renamed {
                     self.outs.remove(&id);
+                    self.speakers.remove(&id);
                 }
                 if ours {
                     self.pair.step = Step::Done;
@@ -1278,9 +1298,18 @@ impl State {
                 .then(|| InKind::Mic(pc.mic.clone())),
             "lantern" => (self.devices.lantern && self.plat != "windows")
                 .then(|| InKind::Mix(lantern_mix_node(&pc.mix).into())),
+            // What it sends plays on the speakers here: that must not go
+            // back to it (or to any other PC) as an echo.
+            "all" if self.saved.iter().any(|p| self.heard_here(p)) => Some(InKind::Others),
             "all" => Some(InKind::All),
             _ => None,
         }
+    }
+
+    /// Linux: whether this PC's sound plays on the speakers here. (Windows
+    /// leaves Lantern Link out of everything you hear by itself.)
+    fn heard_here(&self, pc: &SavedPc) -> bool {
+        self.plat != "windows" && pc.hear && pc.mode.receives() && !pc.paused && self.online(pc)
     }
 
     /// Whether the app has sound open right now (Windows).
@@ -1329,13 +1358,13 @@ impl State {
             }
             Some(k) => match (self.silent(&format!("in:{k:?}")), k) {
                 (None, _) => "",
-                (Some(Some(Held::Nothing)), InKind::All) => {
+                (Some(Some(Held::Nothing)), InKind::All | InKind::Others) => {
                     "This PC has no speakers or headphones right now, so there's no sound to send."
                 }
-                (Some(Some(Held::Wrong)), InKind::All) => {
+                (Some(Some(Held::Wrong)), InKind::All | InKind::Others) => {
                     "This PC's sound settings point Lantern Link at something other than your speakers, so no sound is sent. Point \"Lantern Link (sending)\" back at your speakers there."
                 }
-                (_, InKind::All) => {
+                (_, InKind::All | InKind::Others) => {
                     "Lantern Link can't get this PC's sound right now, so none is sent. It keeps trying."
                 }
                 (_, InKind::Mic(_)) if windows => {
@@ -1644,6 +1673,8 @@ impl State {
                 None => self.failed_to_open(rk),
             }
         }
+        self.speakers
+            .retain(|id, s| s.0.alive() && plans.iter().any(|p| p.id == *id && p.plays));
         // Send each block that's ready to every PC that gets it.
         let keys: Vec<InKind> = self.ins.keys().cloned().collect();
         for key in keys {
@@ -1702,8 +1733,55 @@ impl State {
                 if let Some(o) = self.outs.get_mut(&p.id) {
                     o.push(&b.samples);
                 }
+                self.play_here(p.id, &b.samples);
             }
         }
+    }
+
+    /// Play a paired PC's sound on the speakers here, if that's wanted.
+    fn play_here(&mut self, id: LinkId, samples: &[i16]) {
+        let pc = self.saved.iter().find(|p| p.id() == id);
+        let Some(pc) = pc.filter(|p| self.heard_here(p)) else {
+            self.speakers.remove(&id);
+            return;
+        };
+        let (level, label) = (pc.level, format!("Lantern Link: from {}", pc.name));
+        if !self.speakers.contains_key(&id) {
+            let rk = format!("speakers:{}", hex(&id.0));
+            if !self.may_try(&rk) {
+                return;
+            }
+            let node = format!("lantern_link.play.{}", hex(&id.0[..4]));
+            match (self.sound.open_speakers)(&node, &label) {
+                Some(o) => {
+                    self.speakers.insert(id, (o, 0.0));
+                    self.retry.remove(&rk);
+                }
+                None => {
+                    self.failed_to_open(rk);
+                    return;
+                }
+            }
+        }
+        let Some((out, gain)) = self.speakers.get_mut(&id) else {
+            return;
+        };
+        // The slider's place as loudness. Down at once, up over a second.
+        let to = level.clamp(0.0, 1.0).powi(3);
+        let from = *gain;
+        let end = if to > from {
+            (from + 0.005).min(to)
+        } else {
+            to
+        };
+        *gain = end;
+        let n = samples.len().max(1) as f32;
+        let samples: Vec<i16> = samples
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (f32::from(*s) * (from + (end - from) * (i as f32 / n))) as i16)
+            .collect();
+        out.push(&samples);
     }
 
     /// A paired PC that renamed itself: keep the new name, and open its
@@ -1727,6 +1805,7 @@ impl State {
                 p.name = name;
             }
             self.outs.remove(&id);
+            self.speakers.remove(&id);
         }
         self.save_pcs();
     }
@@ -1844,7 +1923,7 @@ impl State {
                 };
                 let locked = self.link.as_ref().and_then(|l| l.sound_locked(id)).unwrap_or(true);
                 json!({ "id": hex(&id.0), "name": p.name, "online": online, "quiet": self.quiet(p), "locked": locked, "paused": p.paused, "mode": p.mode.key(), "source": p.source,
-                        "mic": mic_index(&p.mic), "mix": p.mix, "output": output_index(&p.output), "app": p.app, "appThere": self.app_there(&p.app), "sendNote": self.send_note(p), "playNote": self.play_note(p), "tooLoud": self.too_loud(id),
+                        "mic": mic_index(&p.mic), "mix": p.mix, "hear": p.hear, "level": p.level, "twin": self.twin(p), "output": output_index(&p.output), "app": p.app, "appThere": self.app_there(&p.app), "sendNote": self.send_note(p), "playNote": self.play_note(p), "tooLoud": self.too_loud(id),
                         "offThere": self.link.as_ref().is_some_and(|l| l.off_there(id)), "delayMs": delay, "away": p.away,
                         "flowing": flowing, "theyPlay": they_play || self.quiet(p), "video": self.video_snapshot(p) })
             })
@@ -2087,7 +2166,7 @@ impl State {
             );
             let line = |what: &str, t: &LinkStats| {
                 format!(
-                    "  {what}: {} received, {} lost, {} late, ran empty {} times, {} skipped, delay {:.0} ms now and {:.0} ms at most, waiting {:.0} ms\n",
+                    "  {what}: {} received, {} lost, {} late, ran empty {} times, {} skipped, delay {:.0} ms now and {:.0} ms at most, waiting {:.0} ms{}\n",
                     t.received,
                     t.lost,
                     t.late,
@@ -2095,7 +2174,16 @@ impl State {
                     t.trimmed,
                     t.delay_ms_avg,
                     t.delay_ms_max,
-                    t.buffer_ms
+                    t.buffer_ms,
+                    // Only known for sound that comes in here.
+                    if t.stall_ms_max > 0.0 {
+                        format!(
+                            ", held up on the way {} times lately, {:.0} ms at most",
+                            t.stalls, t.stall_ms_max
+                        )
+                    } else {
+                        String::new()
+                    }
                 )
             };
             let here = l.stats(id);
@@ -2519,6 +2607,7 @@ impl Engine {
             closing: Vec::new(),
             ins: HashMap::new(),
             outs: HashMap::new(),
+            speakers: HashMap::new(),
             loud: HashMap::new(),
             heard: HashMap::new(),
             sound_live: false,
@@ -2667,7 +2756,21 @@ impl Engine {
                         _ => false,
                     })
                 }
-                // No outputs to pick on Linux: received sound has its own device.
+                // Linux: whether its sound plays on the speakers here, and
+                // how loud (0 to 1).
+                "setHear" if s.plat == "windows" => json!(false),
+                "setHear" => {
+                    let on = arg_bool(args, 1);
+                    let level = args.get(2).and_then(|v| v.as_f64()).unwrap_or(1.0);
+                    if !(0.0..=1.0).contains(&level) {
+                        return json!(false);
+                    }
+                    change(s, &|p, _| {
+                        (p.hear, p.level) = (on, level as f32);
+                        true
+                    })
+                }
+                // No outputs to pick on Linux: sound settings do that.
                 "setOutput" if s.plat != "windows" => json!(false),
                 "setOutput" => {
                     let Some(i) = arg_index(args, 1) else { return json!(false) };

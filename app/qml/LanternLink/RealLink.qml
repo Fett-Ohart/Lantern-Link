@@ -162,6 +162,7 @@ QtObject {
     // With the id of the one shown there: the list may have changed since.
     function setMic(id, index) { return _call("setMic", [id, index, String(_micIds[index] || "")]) === true }
     function setOutput(id, index) { return _call("setOutput", [id, index, String(_outputIds[index] || "")]) === true }
+    function setHear(id, on, level) { return _call("setHear", [id, !!on, Number(level)]) === true }
     function setPaused(id, on) { return _call("setPaused", [id, !!on]) === true }
     function playAgain(id) { return _call("playAgain", [id]) === true }
     function newKey() { return _call("newKey", []) === true }

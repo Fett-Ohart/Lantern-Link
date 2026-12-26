@@ -18,6 +18,9 @@ use std::time::{Duration, Instant};
 pub enum InKind {
     /// Everything you hear: the default output's monitor.
     All,
+    /// The same without the sound Lantern Link itself plays there, for when
+    /// it does: that would go back to the PC it came from.
+    Others,
     /// One microphone or other input, by device name.
     Mic(String),
     /// One of Lantern Audio's mixes, by device name.
@@ -152,6 +155,9 @@ pub struct SoundSystem {
     pub open_in: OpenIn,
     /// Device name and the name shown in sound settings.
     pub open_out: OpenOut,
+    /// Linux: plays on this PC's own speakers, by a name of its own and the
+    /// one sound settings show. (On Windows `open_out` does that.)
+    pub open_speakers: OpenOut,
     pub list: List,
     /// True when sound can work at all (PipeWire was found).
     pub works: bool,
@@ -188,6 +194,43 @@ unsafe extern "C" {
     fn ll_list_devices() -> *mut c_char;
     fn ll_free_text(text: *mut c_char);
     fn ll_sound_works() -> i32;
+    fn ll_speakers_new(node_name: *const c_char, description: *const c_char) -> *mut c_void;
+    fn ll_speakers_push(handle: *mut c_void, samples: *const i16, count: usize);
+    fn ll_speakers_alive(handle: *mut c_void) -> i32;
+    fn ll_speakers_free(handle: *mut c_void);
+    #[cfg(all(test, live_sound))]
+    fn ll_speakers_offline() -> *mut c_void;
+    #[cfg(all(test, live_sound))]
+    fn ll_speakers_render(handle: *mut c_void, out: *mut i16, frames: usize);
+}
+
+#[cfg(not(windows))]
+/// This PC's speakers (cpp/pw_speakers.cpp), closed when dropped.
+struct Speakers(*mut c_void);
+
+#[cfg(not(windows))]
+// SAFETY: the C++ side guards what it shares with its own loop thread with a
+// mutex; the handle is only freed once, by Drop.
+unsafe impl Send for Speakers {}
+
+#[cfg(not(windows))]
+impl Drop for Speakers {
+    fn drop(&mut self) {
+        // SAFETY: a live handle, freed exactly once.
+        unsafe { ll_speakers_free(self.0) }
+    }
+}
+
+#[cfg(not(windows))]
+impl SoundOut for Speakers {
+    fn push(&mut self, samples: &[i16]) {
+        // SAFETY: a live handle; the slice is valid for its length.
+        unsafe { ll_speakers_push(self.0, samples.as_ptr(), samples.len()) }
+    }
+    fn alive(&self) -> bool {
+        // SAFETY: a live handle.
+        unsafe { ll_speakers_alive(self.0) != 0 }
+    }
 }
 
 #[cfg(not(windows))]
@@ -444,6 +487,7 @@ impl SoundSystem {
                 let h = unsafe {
                     match kind {
                         InKind::All => ll_capture_new(c("").as_ptr(), 1),
+                        InKind::Others => ll_capture_new(c("").as_ptr(), 2),
                         InKind::Mic(name) => ll_capture_new(c(name).as_ptr(), 0),
                         InKind::Mix(name) => ll_capture_new(c(name).as_ptr(), 1),
                         InKind::Apps(name, label) => {
@@ -470,6 +514,12 @@ impl SoundSystem {
                     looked: None,
                 }))
             }),
+            open_speakers: Box::new(|name, label| {
+                let (name, label) = (c(name), c(label));
+                // SAFETY: the strings live until the call returns.
+                let h = unsafe { ll_speakers_new(name.as_ptr(), label.as_ptr()) };
+                (!h.is_null()).then(|| Box::new(Speakers(h)) as Box<dyn SoundOut>)
+            }),
             list: Box::new(pipewire_devices),
             // SAFETY: no arguments; only reports whether PipeWire was opened.
             works: unsafe { ll_sound_works() != 0 },
@@ -480,6 +530,38 @@ impl SoundSystem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sound comes in 5 ms steps from a PC whose clock isn't quite this
+    /// one's, and is taken in steps four times as big: it plays without a
+    /// gap, and never waits long.
+    #[cfg(live_sound)]
+    #[test]
+    fn the_speakers_play_evenly_at_any_clock() {
+        for off in [-400i64, 0, 400] {
+            // SAFETY: a player of its own, freed below by `Speakers`.
+            let h = unsafe { ll_speakers_offline() };
+            if h.is_null() {
+                return; // Built without PipeWire's files.
+            }
+            let mut s = Speakers(h);
+            let (mut given, mut gaps, mut started) = (0u64, 0, false);
+            let mut out = vec![0i16; 2048];
+            for turn in 0..3_000u64 {
+                // A turn is 1024 frames of this PC's clock.
+                let frames = (turn + 1) * 1024 * (1_000_000 + off) as u64 / 1_000_000;
+                while given + 240 <= frames {
+                    s.push(&vec![1_000i16; BLOCK_SAMPLES]);
+                    given += 240;
+                }
+                // SAFETY: room for 1024 frames.
+                unsafe { ll_speakers_render(s.0, out.as_mut_ptr(), 1024) };
+                let whole = out.iter().filter(|x| **x == 1_000).count();
+                started |= whole == out.len();
+                gaps += usize::from(started && whole != out.len());
+            }
+            assert!(started && gaps == 0, "{gaps} gaps, clock off by {off}");
+        }
+    }
 
     #[test]
     fn an_app_stays_the_same_one_after_an_update_and_no_other_is_taken_for_it() {
@@ -821,6 +903,14 @@ mod live {
         Player(c, Some(feed))
     }
 
+    /// The loudest these speakers play in this time.
+    fn record_monitor(speakers: &str, time: u64) -> i32 {
+        let mut c = Command::new("pw-cat");
+        c.arg("-r").args(RAW).args(["--target", speakers]);
+        c.args(["-P", "{ stream.capture.sink=true }"]);
+        loudest(&recorded_by(c, time))
+    }
+
     /// The loudest an app hears in this time, from the device named or
     /// wherever the PC listens.
     fn record(from: Option<&str>, time: u64) -> i32 {
@@ -835,6 +925,9 @@ mod live {
         if let Some(t) = from {
             c.args(["--target", t]);
         }
+        recorded_by(c, time)
+    }
+    fn recorded_by(mut c: Command, time: u64) -> Vec<i16> {
         let mut c = c.arg("-").stdout(Stdio::piped()).spawn().expect("pw-cat");
         let mut pipe = c.stdout.take().expect("its output");
         let read = std::thread::spawn(move || {
@@ -862,6 +955,75 @@ mod live {
             ],
         );
         number(name);
+    }
+
+    /// What another PC sends plays on the speakers here, and never goes back
+    /// to it; what the apps here play still does, whichever comes and goes.
+    #[test]
+    #[ignore]
+    fn sound_played_here_is_never_sent_back() {
+        sink("test.speakers");
+        let _mic = mic("test.mic", WRONG);
+        let mut theirs =
+            (SoundSystem::pipewire().open_speakers)("lantern_link.play.test", "Lantern Link: test")
+                .expect("speakers");
+        let stop = Arc::new(AtomicBool::new(false));
+        let s = stop.clone();
+        let feed = std::thread::spawn(move || {
+            let note: Vec<i16> = (0..BLOCK_SAMPLES)
+                .map(|i| if (i / 96) % 2 == 0 { WRONG } else { -WRONG })
+                .collect();
+            let from = Instant::now();
+            let mut n = 0;
+            while !s.load(Ordering::Relaxed) {
+                while from.elapsed().as_millis() as u64 / 5 > n {
+                    theirs.push(&note);
+                    n += 1;
+                }
+                std::thread::sleep(ms(1));
+            }
+            theirs.alive()
+        });
+        std::thread::sleep(ms(1_000));
+        let mut ear = Ear::new(InKind::Others);
+        let (_, alone) = ear.hear(2_000);
+        let heard = record_monitor("test.speakers", 1_000);
+        let music = play(None, RIGHT);
+        let (n, first) = ear.hear(3_000);
+        let more = play(None, RIGHT / 2);
+        let (_, both) = ear.hear(1_500);
+        drop(more);
+        // (What it had already given is played to its end.)
+        let (over, _) = ear.hear(300);
+        let (kept, one) = ear.hear(1_500);
+        // Other speakers take over, and the apps move to them.
+        sink("test.headset");
+        run("wpctl", &["set-default", &number("test.headset")]);
+        let _ = ear.hear(3_000);
+        let (moved, there) = ear.hear(1_500);
+        drop(music);
+        let _ = ear.hear(300);
+        let (_, after) = ear.hear(1_000);
+        stop.store(true, Ordering::Relaxed);
+        assert!(feed.join().unwrap(), "the speakers ended");
+        println!(
+            "LIVE alone {alone}, on the speakers {heard}, music {n} blocks {first}, two apps {both}, one again {kept} blocks {one}, moved {moved} blocks {there}, after {after}, opened {}",
+            ear.opened
+        );
+        assert!(heard > LIMIT, "theirs doesn't play here: {heard}");
+        assert!(alone < 50 && after < 50, "sent back: {alone} {after}");
+        let right = i32::from(RIGHT);
+        for (what, l) in [("first", first), ("one", one), ("there", there)] {
+            assert!(
+                (right * 9 / 10..right * 12 / 10).contains(&l),
+                "{what}: {l}"
+            );
+        }
+        assert!((right * 13 / 10..right * 17 / 10).contains(&both), "{both}");
+        assert!(
+            n > 450 && over + kept > 340 && moved > 270,
+            "gaps: {n} {over} {kept} {moved}"
+        );
     }
 
     #[test]

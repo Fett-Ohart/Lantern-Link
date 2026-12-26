@@ -183,6 +183,8 @@ pub struct Rate {
     /// The least any packet of this window was held up. A line that's full
     /// holds up every packet; a hiccup of the Wi-Fi only a few.
     least_delay_ms: u16,
+    /// The same of the window before.
+    late_before: u16,
 }
 
 impl Rate {
@@ -205,6 +207,7 @@ impl Rate {
             loss_most: 0.0,
             lately: (0.0, 0.0),
             least_delay_ms: NO_DELAY,
+            late_before: 0,
         }
     }
 
@@ -246,12 +249,17 @@ impl Rate {
             _ if expected < 10 => 0,
             l => l,
         };
+        // After a stall all that waited comes at once, each packet less late
+        // than the last: that's a line catching up, not a full one. On a full
+        // one packets come later and later, or stay as late.
+        let before = std::mem::replace(&mut self.late_before, late);
+        let catching_up = before == 0 || (late as f64) < before as f64 * 0.75;
         // Loss alone is mostly weak Wi-Fi, where going slower doesn't help;
         // with packets queueing too, or a lot of it, the line is full.
         if loss < 0.05 {
             (self.loss_cut, self.loss_most) = (0.0, 0.0);
         }
-        if late > 60 || (loss > 0.04 && late > 25) {
+        if (late > 60 && !catching_up) || (loss > 0.04 && late > 25) {
             // Just under what the line carries; well under it while a lot
             // still waits on the way.
             let part = if late > 250 { 0.5 } else { 0.8 };
@@ -1453,6 +1461,45 @@ mod tests {
                 sent.len()
             );
         }
+    }
+
+    /// Weak Wi-Fi with 40 Mbit a second, that stands still 20 times a minute
+    /// for up to half a second: what waited comes at once, and that isn't a
+    /// line too thin for the picture.
+    #[test]
+    fn many_long_stalls_dont_make_the_picture_small() {
+        let (mut o, mut i) = (VideoOut::new(1, 14_000_000, 24_000_000), VideoIn::default());
+        let mut net = Net::new(2);
+        let mut r = 12345u64;
+        let mut next = move || {
+            r ^= r << 13;
+            r ^= r >> 7;
+            r ^= r << 17;
+            r
+        };
+        let stalls: Vec<(u64, u64)> = (0..40)
+            .map(|_| {
+                let a = next() % 120_000;
+                (a, a + 40 + next() % 460)
+            })
+            .collect();
+        let (mut sum, mut low) = (0, u32::MAX);
+        for ms in 0..120_000u64 {
+            let now = 1_000_000 + ms * 1000;
+            let still = stalls.iter().any(|(a, b)| (*a..*b).contains(&ms));
+            net.cap = if still { 0 } else { 5000 };
+            if ms % 17 == 0 && o.backlog_ms() < 100 {
+                let key = o.take_key_request();
+                let per = (o.bps() as usize / 8 / 59).max(200);
+                o.push(now, frame(ms, key, if key { per * 5 } else { per }));
+            }
+            net.step(now, &mut o, &mut i);
+            while i.take().is_some() {}
+            sum += o.bps() as u64;
+            low = low.min(o.bps());
+        }
+        let mean = sum / 120_000;
+        assert!(mean > 18_000_000 && low > 4_000_000, "{mean}, least {low}");
     }
 
     /// A line that gets thin and drops what's too much, not queueing it.

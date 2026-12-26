@@ -37,4 +37,5 @@ Txt 1.0 Txt.qml
 VideoPart 1.0 VideoPart.qml
 VideoPicture 1.0 VideoPicture.qml
 VideoWindow 1.0 VideoWindow.qml
+Volume 1.0 Volume.qml
 WelcomePage 1.0 WelcomePage.qml

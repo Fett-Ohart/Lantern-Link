@@ -115,6 +115,7 @@ mod peer {
                 open_out: Box::new(move |_n, _l| {
                     Some(Box::new(Count(h_out.clone())) as Box<dyn SoundOut>)
                 }),
+                open_speakers: Box::new(|_, _| None),
                 list: Box::new(|| {
                     Some(Devices {
                         handles_sound: true,
