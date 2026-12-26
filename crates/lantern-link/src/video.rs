@@ -65,6 +65,8 @@ const UNDER_US: u64 = 2_000_000;
 const UNDER_MOST_US: u64 = 20_000_000;
 /// Least time between key frames made on request.
 const KEY_GAP_US: u64 = 400_000;
+/// Most frames looked at for how late they usually are (4 s of them).
+const MOST_LAGS: usize = 256;
 
 /// Video formats, as bits a PC says it can show.
 pub const VP9: u8 = 1;
@@ -697,6 +699,8 @@ pub struct VideoIn {
     /// clock: follows the slowest lately.
     lag_us: f64,
     lag_at: u64,
+    /// The same for each frame since it was last asked for (see usual_lag).
+    lags: Vec<u32>,
     pub stats: VideoStats,
 }
 
@@ -799,6 +803,9 @@ impl VideoIn {
                 let lag = (now as i128 - here).clamp(0, 2_000_000) as f64;
                 let since = now.saturating_sub(self.lag_at) as f64 / 1e6;
                 self.lag_at = now;
+                if self.lags.len() < MOST_LAGS {
+                    self.lags.push(lag as u32);
+                }
                 self.lag_us += (lag - self.lag_us)
                     * if lag > self.lag_us {
                         // Up at once, but a single hiccup only part of the way.
@@ -950,6 +957,18 @@ impl VideoIn {
     /// How long after its capture a frame is usually whole here.
     pub fn lag_us(&self) -> u64 {
         self.lag_us as u64
+    }
+
+    /// The same for the frame in the middle of those since this was last asked:
+    /// a few slow ones don't count. `None` when hardly any came (a still
+    /// screen).
+    pub fn usual_lag_us(&mut self) -> Option<u64> {
+        let mut all = std::mem::take(&mut self.lags);
+        if all.len() < 8 {
+            return None;
+        }
+        let mid = all.len() / 2;
+        Some(*all.select_nth_unstable(mid).1 as u64)
     }
 
     /// True while video came in during the last second.

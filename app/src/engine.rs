@@ -1294,7 +1294,8 @@ impl State {
         }
     }
 
-    /// Unpaired PCs at home running Lantern Link, heard from lately.
+    /// Unpaired PCs at home running Lantern Link, heard from lately, and
+    /// paired ones that seem to have forgotten this PC.
     fn found(&self) -> Vec<(LinkId, String)> {
         let Some(l) = self.link.as_ref() else {
             return Vec::new();
@@ -1304,12 +1305,17 @@ impl State {
         }
         l.peers()
             .into_iter()
-            .filter(|p| p.state != PeerState::Paired && !self.saved.iter().any(|s| s.id() == p.id))
+            .filter(|p| {
+                l.forgot_this_pc(p.id)
+                    || (p.state != PeerState::Paired && !self.saved.iter().any(|s| s.id() == p.id))
+            })
             .filter(|p| {
                 l.peer_addr(p.id)
                     .is_some_and(|a| lantern_link::net::allowed(a.ip()))
             })
-            .filter(|p| l.quiet_us(p.id).is_some_and(|q| q < FOUND_GONE_US))
+            .filter(|p| {
+                l.quiet_us(p.id).is_some_and(|q| q < FOUND_GONE_US) || l.forgot_this_pc(p.id)
+            })
             .map(|p| (p.id, clean_name(&p.name)))
             .collect()
     }

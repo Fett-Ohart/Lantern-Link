@@ -88,6 +88,8 @@ const PING_WANTS_VIDEO: u8 = 8;
 /// Sound is held back at most this many blocks (120 ms) to stay in step
 /// with video, and only while video is shown.
 const MAX_STEP: usize = 24;
+/// How many looks in a row (one each 2 s) video has to be late for that.
+const STEP_LOOKS: u8 = 4;
 /// Sound and video this close (30 ms) count as in step.
 const STEP_SLACK_US: u64 = 30_000;
 /// Longest time packets are read before everything else gets its turn.
@@ -106,6 +108,8 @@ const MAX_PENDING: usize = 4;
 /// In a "no" to a typed code: this pairing is over. (Copies before this one
 /// also had 1 and 3, for typing or sending the same code again.)
 const NO_OVER: u8 = 2;
+/// A paired PC heard this long without linking has forgotten this one.
+const FORGOT_US: u64 = 8_000_000;
 /// How long a code stays valid (5 minutes) before pairing quietly stops.
 const PAIR_TIMEOUT_US: u64 = 300_000_000;
 /// How often a pairing step is sent again until the other PC answers, in
@@ -683,6 +687,13 @@ struct Session {
     window: ReplayWindow,
 }
 
+/// A paired PC that says hello, but doesn't link.
+struct OnlyHello {
+    since: u64,
+    last: u64,
+    from: SocketAddr,
+}
+
 /// An address a paired PC may have moved to, and the session start sent
 /// there to find out.
 struct Maybe {
@@ -739,6 +750,9 @@ struct Peer {
     /// The other PC switched this one off: it isn't gone, and won't answer
     /// until it's switched on again there.
     off_there: bool,
+    /// Paired, but it only says hello and doesn't link: since when, and where
+    /// and when it last said so.
+    only_hello: Option<OnlyHello>,
     buffer: Buffer,
     /// The video formats it can show (0: it can't show video), whether it
     /// shows this PC's video now, and what it offers to show here. All from
@@ -755,8 +769,9 @@ struct Peer {
     video_in: VideoIn,
     /// When sound was last checked against the video.
     step_at: u64,
-    /// The video was slower than the sound at the last look too.
-    video_slower: bool,
+    /// At how many looks in a row until now the video was later than the
+    /// sound, and the least it was late by its clock (µs).
+    video_slower: (u8, u64),
     /// Recent (round trip, clock difference) measurements, in microseconds.
     pings: Vec<(u64, i64)>,
     last_ping: u64,
@@ -801,6 +816,7 @@ impl Peer {
             plain_ok: false,
             wants: false,
             off_there: false,
+            only_hello: None,
             buffer: Buffer::default(),
             video_codecs: 0,
             said_video: false,
@@ -811,7 +827,7 @@ impl Peer {
             video_stream: random_bytes::<1>()[0],
             video_in: VideoIn::default(),
             step_at: 0,
-            video_slower: false,
+            video_slower: (0, 0),
             pings: Vec::new(),
             last_ping: 0,
             last_report: 0,
@@ -872,12 +888,18 @@ impl Peer {
     /// Hold sound back a little while video that arrives later than it is
     /// shown, so lips and voices match. Looked at every two seconds, and
     /// left alone when the two are close.
+    ///
+    /// Waiting makes a gap in the sound, so it only does when the pictures
+    /// have been late for STEP_LOOKS looks in a row, and only as much as they
+    /// were at least: a PC that's busy for a few seconds now and then would
+    /// otherwise stop the sound each time and keep it late in between.
     fn keep_in_step(&mut self, now: u64) {
         if now.saturating_sub(self.step_at) < 2_000_000 {
             return;
         }
         self.step_at = now;
-        let slower = std::mem::take(&mut self.video_slower);
+        let (looks, least_late) = std::mem::take(&mut self.video_slower);
+        let usual = self.video_in.usual_lag_us();
         if !self.video_in.live(now) {
             self.buffer.least = TARGET_DEPTH;
             return;
@@ -885,16 +907,21 @@ impl Peer {
         if !self.sound_plays(now) {
             return;
         }
-        let video = self.video_in.lag_us() + SHOW_US;
+        let Some(video) = usual.map(|v| v + SHOW_US) else {
+            return;
+        };
         let sound = self.buffer.delay_now.max(0.0) as u64;
         if video > sound + STEP_SLACK_US {
-            // Twice in a row: one slow picture isn't worth a gap in the
-            // sound.
-            self.video_slower = true;
-            if !slower {
+            let late = if looks == 0 {
+                video
+            } else {
+                video.min(least_late)
+            };
+            if looks + 1 < STEP_LOOKS {
+                self.video_slower = (looks + 1, late);
                 return;
             }
-            let more = ((video - sound) / BLOCK_US) as usize;
+            let more = (late.saturating_sub(sound) / BLOCK_US) as usize;
             let to = (self.buffer.target + more).min(MAX_STEP);
             if to > self.buffer.target {
                 self.buffer.least = to;
@@ -1207,6 +1234,26 @@ impl UdpLink {
     /// The other PC switched this one off.
     pub fn off_there(&self, peer: LinkId) -> bool {
         self.peers.get(&peer).is_some_and(|p| p.off_there)
+    }
+
+    /// A paired PC that's been heard here for a while without linking: most
+    /// likely it forgot this one, and only a new code helps. (It may also be
+    /// one where this PC is switched off: from here the two look the same,
+    /// as a PC says "off" when it's closed too.)
+    pub fn forgot_this_pc(&self, peer: LinkId) -> bool {
+        let now = self.clock();
+        (self.peers.get(&peer))
+            .and_then(|p| p.only_hello.as_ref())
+            .is_some_and(|h| now.saturating_sub(h.since) >= FORGOT_US)
+    }
+
+    /// A new name for this PC. Paired PCs hear it with the next ping, so
+    /// nothing under way (sound, video, files) stops for it.
+    pub fn set_name(&mut self, name: &str) {
+        if self.name != name {
+            self.name = name.to_string();
+            self.ping_soon(None);
+        }
     }
 
     /// What this copy tells `peer` in its pings.
@@ -1723,6 +1770,14 @@ impl UdpLink {
                 p.hs_sent = 0;
                 p.reply_cache = None;
             }
+            // Linked, switched off here or gone quiet: it hasn't forgotten
+            // this PC, as far as can be told (see `forgot_this_pc`).
+            if p.session.is_some()
+                || self.off.contains(&id)
+                || (p.only_hello.as_ref()).is_some_and(|h| now.saturating_sub(h.last) >= FORGOT_US)
+            {
+                p.only_hello = None;
+            }
             if self.off.contains(&id) {
                 continue;
             }
@@ -1976,6 +2031,14 @@ impl UdpLink {
                 });
                 if p.key.is_some() && kind == Kind::HelloBack {
                     p.answered_at = Some((from, now));
+                }
+                if p.key.is_some() && p.session.is_none() && crate::net::allowed(from.ip()) {
+                    let since = p.only_hello.as_ref().map_or(now, |h| h.since);
+                    p.only_hello = Some(OnlyHello {
+                        since,
+                        last: now,
+                        from,
+                    });
                 }
                 if p.key.is_some() && p.addr != from {
                     // It may have moved (with both PCs at new addresses, a
@@ -2688,7 +2751,15 @@ impl LinkTransport for UdpLink {
             .map_err(|_| LinkError::Io("Link's lock couldn't start the pairing.".into()))?;
         let ask: [u8; 8] = random_bytes();
         let now = self.clock();
+        let forgot = self.forgot_this_pc(peer);
         let p = self.peers.get_mut(&peer).unwrap();
+        // One that forgot this PC can't prove a new address with the old key:
+        // the ask goes to where it says hello from, and the code proves it.
+        if forgot && let Some(h) = p.only_hello.take() {
+            p.addr = h.from;
+            p.info.address = h.from.to_string();
+            p.maybe = None;
+        }
         p.asked = None;
         p.confirm = None;
         p.show = Some(Show {
@@ -5638,6 +5709,20 @@ mod tests {
         assert!(!b.off_there(ai));
     }
 
+    /// A new name reaches the paired PCs while everything goes on.
+    #[test]
+    fn a_new_name_ends_nothing() {
+        let (mut a, mut b) = paired_udp();
+        let (ai, bi) = (a.id(), b.id());
+        let opened = a.peers[&bi].session.is_some();
+        assert!(opened);
+        a.set_name("Desk in the attic");
+        assert!(settle_udp(&mut a, &mut b, |a, b| {
+            assert!(a.peers[&bi].ready() && b.peers[&ai].ready(), "still linked");
+            b.peer(ai).unwrap().name == "Desk in the attic"
+        }));
+    }
+
     /// Removing a PC that was switched off lifts "Off" too, or pairing with
     /// it again could never finish.
     #[test]
@@ -5963,5 +6048,51 @@ mod tests {
         }
         assert!(p.buffer.delay_now < 25_000.0, "{}", p.buffer.delay_now);
         assert_eq!(p.buffer.stats.lost, 0);
+    }
+
+    /// A PC that's busy for a few seconds now and then (packing a larger
+    /// picture once more, say) sends pictures late in between: the sound
+    /// neither follows each time nor stops for it.
+    #[test]
+    fn sound_doesnt_follow_every_slow_spell_of_the_video() {
+        let mut p = Peer::new(
+            PeerInfo {
+                id: LinkId::random(),
+                name: String::new(),
+                address: String::new(),
+                state: PeerState::Paired,
+            },
+            "127.0.0.1:1".parse().unwrap(),
+        );
+        let mut o = VideoOut::new(1, 5_000_000, 5_000_000);
+        let base = 10_000_000;
+        let (mut most, mut pauses) = (0f64, 0);
+        for (seq, ms) in (0u32..).zip((0..90_000u64).step_by(5)) {
+            let now = base + ms * 1000;
+            p.buffer
+                .push_at(demo_block(seq, now - 5000), Some((now, 0)));
+            if p.buffer.play(now, 0).is_none() && ms > 1000 {
+                pauses += 1;
+            }
+            if ms % 20 == 0 {
+                // Four slow seconds in every twenty.
+                let late = if ms % 20_000 > 16_000 {
+                    160_000
+                } else {
+                    20_000
+                };
+                o.push(now, picture(0, ms == 0, 500, now - late));
+                for b in o.packets(now) {
+                    p.video_in.packet(now, &b, Some(0));
+                }
+                p.video_in.take();
+            }
+            p.keep_in_step(now);
+            if ms > 1000 {
+                most = most.max(p.buffer.delay_now);
+            }
+        }
+        assert_eq!(pauses, 0, "the sound paused");
+        assert!(most < 40_000.0, "{most}");
     }
 }

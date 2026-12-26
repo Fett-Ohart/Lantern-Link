@@ -781,6 +781,40 @@ fn a_restarted_pc_links_again_without_pairing() {
     });
 }
 
+/// A PC that lost its list of pairings: here it's still saved, and it can be
+/// paired again under Add a PC without removing it first.
+#[test]
+fn a_pc_that_forgot_this_one_can_be_paired_again() {
+    let (a, b) = two("forgot");
+    pair(&a, &b);
+    for p in [&a, &b] {
+        p.e.call("cancelPair", &[]);
+    }
+    let Pc { e, heard, dir } = b;
+    drop(e);
+    std::fs::remove_file(dir.join("pcs.json")).unwrap();
+    let e = engine_in(&dir, heard.clone());
+    let b = Pc { e, heard, dir };
+    b.e.set_find_at(vec![addr(&a)]);
+    a.e.set_find_at(vec![addr(&b)]);
+    // Not at once: a PC that just started links by itself in a moment.
+    found_id(&b, "Desk PC");
+    assert!(snap(&a)["found"].as_array().unwrap().is_empty());
+    wait_for("it to be offered again", 20, || {
+        snap(&a)["found"][0]["name"] == "Stream PC"
+    });
+    pair(&a, &b);
+    wait_for("both to be linked", 10, || {
+        snap(&a)["peers"][0]["online"] == true && snap(&b)["peers"][0]["online"] == true
+    });
+    assert_eq!(
+        snap(&a)["peers"].as_array().unwrap().len(),
+        1,
+        "once in the list"
+    );
+    assert!(snap(&a)["found"].as_array().unwrap().is_empty());
+}
+
 #[test]
 fn removing_a_pc_tells_the_other_one() {
     let (a, b) = two("remove");
