@@ -30,6 +30,9 @@ def main(out):
     for p in sorted((ROOT / "assets").rglob("*")):
         if p.is_dir() and texts(p):
             parts.append((str(p.relative_to(ROOT)), texts(p)))
+    # Copied in as C code, so cargo doesn't know them.
+    for name, files in (("libvpx", ("LICENSE", "PATENTS")), ("dav1d", ("COPYING",))):
+        parts.append((name, [ROOT / "crates" / name / f for f in files]))
     missing = []
     for p in sorted(meta["packages"], key=lambda p: p["name"]):
         if (p["name"], "v" + p["version"]) not in used or p["name"].startswith("lantern-"):

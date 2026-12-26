@@ -68,6 +68,7 @@ fn main() {
     ];
     let mut resources: Vec<String> = fonts.iter().map(|f| format!("{DIR}/fonts/{f}")).collect();
     resources.push(format!("{DIR}/images/lantern-link-64.png"));
+    resources.push(format!("{DIR}/images/lantern-link-showing-64.png"));
     resources.push(format!("{DIR}/images/lantern-link-256.png"));
     let builder = CxxQtBuilder::new_qml_module(module)
         .files(["src/core.rs"])
@@ -75,7 +76,17 @@ fn main() {
         .qt_module("Widgets")
         .cpp_file("cpp/widgets_app.cpp")
         // Link sound in and out through PipeWire (cpp/pw_link_sound.cpp).
-        .cpp_file("cpp/pw_link_sound.cpp");
+        .cpp_file("cpp/pw_link_sound.cpp")
+        .cpp_file("cpp/pw_speakers.cpp")
+        // Video: the desktop's own dialog for picking a screen or window,
+        // pictures through PipeWire, and showing them.
+        .qt_module("DBus")
+        .qt_module("Quick")
+        .cpp_file("cpp/pw_video.cpp")
+        .cpp_file("cpp/portal.h")
+        .cpp_file("cpp/portal.cpp")
+        .cpp_file("cpp/video_view.h")
+        .cpp_file("cpp/video_view.cpp");
     // SAFETY: only adds include folders and one define for our own file.
     let builder = unsafe {
         builder.cc_builder(|cc| {

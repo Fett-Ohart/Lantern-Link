@@ -6,10 +6,15 @@
 // builds the tray menu out of Qt Widgets, and Qt stops the whole app at
 // start-up if Widgets wasn't set up first. The window itself is all QML.
 #include <QtWidgets/QApplication>
+#include <QtWidgets/QFileDialog>
 #include <QtWidgets/QSystemTrayIcon>
 #include <QtGui/QIcon>
 #include <QtGui/QSessionManager>
+#include <QtGui/QWindow>
+#include <QtCore/QPointer>
+#include <QtCore/QStandardPaths>
 #include <QtCore/QString>
+#include <QtCore/QUrl>
 #include <QtQml/QQmlApplicationEngine>
 #include <QtCore/QSocketNotifier>
 
@@ -41,14 +46,69 @@ void on_signal(int)
 
 extern "C" {
 
+// src/core.rs: the files picked, one address on each line.
+void lantern_link_files_picked(const char* pc, const char* list);
+
+// The desktop's own window for picking files, or one folder. It answers later, through
+// lantern_link_files_picked; closing it answers nothing.
+void lantern_link_pick_files(const char* what_utf8, const char* title_utf8, int folder)
+{
+    static QPointer<QFileDialog> open;
+    static QUrl last_place[2];
+    QUrl& last = last_place[folder ? 1 : 0];
+    if (open) {
+        open->raise();
+        open->activateWindow();
+        return;
+    }
+    auto* d = new QFileDialog(nullptr, QString::fromUtf8(title_utf8));
+    open = d;
+    d->setAttribute(Qt::WA_DeleteOnClose);
+    d->setFileMode(folder ? QFileDialog::Directory : QFileDialog::ExistingFiles);
+    if (folder)
+        d->setOption(QFileDialog::ShowDirsOnly);
+    d->setDirectoryUrl(last.isValid() ? last
+                                      : QUrl::fromLocalFile(QStandardPaths::writableLocation(QStandardPaths::HomeLocation)));
+    const QByteArray what(what_utf8);
+    // (Its own signals for picked files differ: Qt 6.4's own window only
+    // tells of paths, a desktop's only of addresses.)
+    QObject::connect(d, &QDialog::accepted, d, [what, d, folder, &last] {
+        last = d->directoryUrl();
+        QByteArray list;
+        QList<QUrl> urls = d->selectedUrls();
+        // Qt's own window can also name the folder it is in, beside what was
+        // picked there.
+        if (urls.size() > 1)
+            urls.removeAll(d->directoryUrl());
+        if (folder)
+            urls = urls.mid(urls.size() - 1);
+        for (const QUrl& u : urls)
+            list += u.toEncoded() + '\n';
+        lantern_link_files_picked(what.constData(), list.constData());
+    });
+    if (QWindow* w = QGuiApplication::focusWindow()) {
+        d->winId(); // makes its window, so it can belong to ours
+        if (d->windowHandle())
+            d->windowHandle()->setTransientParent(w);
+    }
+    d->setWindowModality(Qt::ApplicationModal);
+    d->open();
+}
+
 void* lantern_link_app_new(const char* name_utf8)
 {
     auto* app = new QApplication(g_argc, g_argv);
     app->setApplicationName(QString::fromUtf8(name_utf8));
-    app->setDesktopFileName(QStringLiteral("lantern-link"));
-    // The icon on the window, the taskbar and Alt-Tab: an installed
-    // "lantern-link" icon if there is one, else the app's own picture.
-    app->setWindowIcon(QIcon::fromTheme(QStringLiteral("lantern-link"),
+    // Main.qml quits when its window is closed for good. Closing a video
+    // window while that one waits in the tray must not.
+    app->setQuitOnLastWindowClosed(false);
+    // The installed desktop entry and icon share this name (see
+    // packaging/linux), so the taskbar and Alt-Tab match the window to its
+    // entry in the app menu.
+    app->setDesktopFileName(QStringLiteral("io.github.fett_ohart.LanternLink"));
+    // The icon on the window, the taskbar and Alt-Tab: the installed icon
+    // if there is one, else the app's own picture.
+    app->setWindowIcon(QIcon::fromTheme(QStringLiteral("io.github.fett_ohart.LanternLink"),
         QIcon(QStringLiteral(":/qt/qml/LanternLink/qml/LanternLink/images/lantern-link-256.png"))));
     // The desktop mustn't bring Lantern Link back when it restores a
     // session: its own login entry starts it (in the tray), and a second

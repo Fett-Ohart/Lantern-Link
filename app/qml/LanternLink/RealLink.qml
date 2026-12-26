@@ -54,7 +54,13 @@ QtObject {
     // otherwise "".
     property string trouble: ""
     property string loginTrouble: ""
-    property bool keyDamaged: false              // a new key is the way out
+    property string filesFolder: ""
+    property string filesWhere: "the folder \"Lantern Link\" in your Downloads"
+    property bool videoCard: true
+    property bool videoCardThere: false
+    property string videoCardNote: ""
+    // This PC's key file is damaged, so a new key is offered.
+    property bool keyDamaged: false
     property string version: ""
     // False when PipeWire couldn't be reached, so no sound can move.
     property bool soundWorks: true
@@ -117,6 +123,13 @@ QtObject {
         trouble = s.trouble; soundWorks = s.soundWorks
         keyDamaged = s.keyDamaged === true
         loginTrouble = typeof s.loginTrouble === "string" ? s.loginTrouble : ""
+        if (typeof s.filesFolder === "string") filesFolder = s.filesFolder
+        if (typeof s.filesWhere === "string") filesWhere = s.filesWhere
+        // Older cores don't say anything about graphics cards.
+        videoCardThere = s.videoCardThere === true
+        videoCardNote = typeof s.videoCardNote === "string" ? s.videoCardNote : ""
+        videoCard = s.videoCard !== false
+        keyDamaged = s.keyDamaged === true
         if (typeof s.version === "string") version = s.version
         var changed = false
         var p = JSON.stringify(s.peers), f = JSON.stringify(s.found)
@@ -137,6 +150,7 @@ QtObject {
     onFirstRunChanged: if (!_syncing) _call("set", ["firstRun", firstRun])
     onCloseToTrayChanged: if (!_syncing) _call("set", ["closeToTray", closeToTray])
     onMinimizeToTrayChanged: if (!_syncing) _call("set", ["minimizeToTray", minimizeToTray])
+    onVideoCardChanged: if (!_syncing) _call("set", ["videoCard", videoCard])
     onOwnTitleBarChanged: if (!_syncing) _call("set", ["ownTitleBar", ownTitleBar])
     // The login entry can fail to save: the core then turns the switch back
     // off, and the next poll shows it.
@@ -152,11 +166,46 @@ QtObject {
     // With the id of the one shown there: the list may have changed since.
     function setMic(id, index) { return _call("setMic", [id, index, String(_micIds[index] || "")]) === true }
     function setOutput(id, index) { return _call("setOutput", [id, index, String(_outputIds[index] || "")]) === true }
+    function setHear(id, on, level) { return _call("setHear", [id, !!on, Number(level)]) === true }
     function setPaused(id, on) { return _call("setPaused", [id, !!on]) === true }
     function playAgain(id) { return _call("playAgain", [id]) === true }
     function newKey() { return _call("newKey", []) === true }
     function remove(id) { return _call("remove", [id]) === true }
     function rename(newName) { var n = _call("rename", [String(newName)]); return typeof n === "string" ? n : name }
+
+    // ---- Video -------------------------------------------------------------
+    // The part of the app that draws the pictures (see VideoWindow.qml).
+    readonly property url videoSource: Qt.resolvedUrl("VideoPicture.qml")
+    function videoThings() { return _ask("videoThings", []) || null }
+    signal filesPicked(string id, var urls)
+    // A folder was picked: for the files `batch` from a PC.
+    signal folderPicked(string id, string batch, string folder)
+    property Connections _picks: Connections {
+        target: LinkCore; ignoreUnknownSignals: true
+        function onFiles_picked(what, list) {
+            var urls = String(list).split("\n").filter(function (u) { return u !== "" })
+            var w = String(what).split(":")
+            if (w[0] === "folder") { if (urls.length === 1) link.folderPicked(w[1], w[2], urls[0]) }
+            else if (w[0] === "always") { if (urls.length === 1) link.setFilesFolder(urls[0]) }
+            else link.filesPicked(what, urls)
+        }
+    }
+    // Files: the picker is the desktop's own, and answers later.
+    function filesPick(id) { LinkCore.pick_files(id, "Send files to " + ((peer(id) || ({})).name || "the other PC")); return true }
+    function filesSend(id, urls) { return String(_call("filesSend", [id, urls]) || "") }
+    // `folder` (optional) is where to save just these.
+    function filesAnswer(id, batch, yes, folder) { return _call("filesAnswer", [id, String(batch), !!yes, folder === undefined ? null : String(folder)]) === true }
+    function filesPickFolder(id, batch) { LinkCore.pick_folder("folder:" + id + ":" + batch, "Pick a folder for these files"); return true }
+    function filesPickAlways() { LinkCore.pick_folder("always", "Pick a folder for files from your PCs"); return true }
+    function setFilesFolder(folder) { return _call("filesFolder", [String(folder)]) === true }
+    function filesAlways(id, on) { return _call("filesAlways", [id, !!on]) === true }
+    function filesReveal(id, batch) { return _call("filesReveal", [id, String(batch)]) === true }
+    function filesStop(id, way) { return _call("filesStop", [id, way]) === true }
+    function filesShow(id) { return _ask("filesShow", [id]) === true }
+    function videoStart(id, what, thing) { var v = _call("videoStart", [id, String(what), String(thing)]); return typeof v === "string" ? v : "That didn't work. Try again." }
+    function videoStop(id) { return _call("videoStop", [id]) === true }
+    function videoWatch(id, on) { return _call("videoWatch", [id, !!on]) === true }
+    function videoQuality(id, rows, rate, sharp) { return _call("videoQuality", [id, Number(rows), Number(rate), !!sharp]) === true }
 
     // ---- Meters ------------------------------------------------------------
     property int levelTick: 0

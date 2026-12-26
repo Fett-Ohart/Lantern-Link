@@ -54,7 +54,10 @@ pub fn is_damaged(path: &Path) -> bool {
 /// is never replaced.
 pub fn replace_damaged(path: &Path) -> io::Result<()> {
     if !is_damaged(path) {
-        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "the Link key isn't damaged"));
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "the Link key isn't damaged",
+        ));
     }
     let lock = NoiseLock::generate().map_err(|_| io::Error::other("couldn't make a Link key"))?;
     save(path, &lock)

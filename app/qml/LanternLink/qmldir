@@ -14,6 +14,7 @@ Copier 1.0 Copier.qml
 CopyButton 1.0 CopyButton.qml
 CodeBoxes 1.0 CodeBoxes.qml
 Field 1.0 Field.qml
+FilesPart 1.0 FilesPart.qml
 FocusRing 1.0 FocusRing.qml
 Icon 1.0 Icon.qml
 Info 1.0 Info.qml
@@ -30,7 +31,12 @@ PillButton 1.0 PillButton.qml
 RealLink 1.0 RealLink.qml
 SettingsPage 1.0 SettingsPage.qml
 TitleBar 1.0 TitleBar.qml
+ShowingBar 1.0 ShowingBar.qml
 Toggle 1.0 Toggle.qml
 Tray 1.0 Tray.qml
 Txt 1.0 Txt.qml
+VideoPart 1.0 VideoPart.qml
+VideoPicture 1.0 VideoPicture.qml
+VideoWindow 1.0 VideoWindow.qml
+Volume 1.0 Volume.qml
 WelcomePage 1.0 WelcomePage.qml

@@ -49,6 +49,18 @@ pub mod qobject {
         #[qinvokable]
         fn tray_ready(self: &LinkCore) -> bool;
 
+        /// Open the desktop's window for picking files to send to a PC.
+        #[qinvokable]
+        fn pick_files(self: &LinkCore, pc: &QString, title: &QString);
+
+        /// The same for a folder to save files in. `what` comes back with it.
+        #[qinvokable]
+        fn pick_folder(self: &LinkCore, what: &QString, title: &QString);
+
+        /// They were picked: one address on each line.
+        #[qsignal]
+        fn files_picked(self: Pin<&mut LinkCore>, pc: QString, list: QString);
+
         /// Lantern Link was opened again: show the window.
         #[qsignal]
         fn show_requested(self: Pin<&mut LinkCore>);
@@ -57,7 +69,7 @@ pub mod qobject {
     impl cxx_qt::Threading for LinkCore {}
 }
 
-use crate::engine::{Engine, Options};
+use crate::engine::{Engine, Options, Watched, picture};
 use crate::router::RouterLook;
 use crate::settings::config_dir;
 use crate::sound::SoundSystem;
@@ -65,6 +77,7 @@ use crate::{app_instance, autostart};
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
 use lantern_link::net::HOME_PORT;
+use lantern_video::live::Shot;
 use serde_json::Value;
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -91,24 +104,31 @@ pub fn real_options() -> Options {
                 .ok_or_else(|| "Lantern Link couldn't find your settings folder.".to_string())?;
             lantern_lock::key_file::load_or_make(path)
                 .map(|l| Box::new(l) as Box<dyn lantern_link::lock::Lock>)
-                .map_err(|e| {
-                    if e.kind() == std::io::ErrorKind::InvalidData {
-                        "This PC's secret key for locking the sound is damaged, so Lantern Link isn't connecting. Nothing was sent. Fixing it means a new key and pairing your PCs again, so Lantern Link won't do that by itself.".to_string()
-                    } else {
-                        "Lantern Link couldn't read or save this PC's key in your settings folder, so it isn't connecting. Nothing was sent. Check that your home folder has free space.".to_string()
-                    }
-                })
+                .map_err(|e| key_error_text(e.kind()))
         }),
         sound: SoundSystem::pipewire(),
+        video: crate::video_linux::system(),
         router: RouterLook::Home,
         router_port: HOME_PORT,
         plat: if cfg!(windows) { "windows" } else { "linux" },
     }
 }
 
+/// What to say when this PC's key can't be read or saved.
+fn key_error_text(kind: std::io::ErrorKind) -> String {
+    use std::io::ErrorKind as K;
+    match kind {
+        K::InvalidData => "This PC's secret key for locking the sound is damaged, so Lantern Link isn't connecting. Nothing was sent. A new key fixes it, but you'll need to pair your PCs again.".to_string(),
+        K::PermissionDenied | K::ReadOnlyFilesystem => "Lantern Link isn't allowed to read or save this PC's key in its settings folder (lantern-link, inside the .config folder in your home folder), so it isn't connecting. Nothing was sent. This usually happens after an app was run as administrator (with sudo).".to_string(),
+        K::StorageFull | K::QuotaExceeded => "Lantern Link couldn't save this PC's key because your home folder is full, so it isn't connecting. Nothing was sent. Free up some space and start Lantern Link again.".to_string(),
+        _ => "Lantern Link couldn't read or save this PC's key in your settings folder, so it isn't connecting. Nothing was sent.".to_string(),
+    }
+}
+
 impl Default for LinkCoreRust {
     fn default() -> Self {
         let engine = Engine::start(real_options());
+        *WATCHED.lock().unwrap_or_else(|e| e.into_inner()) = Some(engine.watched());
         let _ = sync_login(&engine, false);
         LinkCoreRust {
             engine,
@@ -200,6 +220,23 @@ impl qobject::LinkCore {
         unsafe { lantern_link_tray_available() != 0 }
     }
 
+    pub fn pick_files(&self, pc: &QString, title: &QString) {
+        self.pick(pc, title, false);
+    }
+
+    pub fn pick_folder(&self, what: &QString, title: &QString) {
+        self.pick(what, title, true);
+    }
+
+    fn pick(&self, what: &QString, title: &QString, folder: bool) {
+        *PICKING.lock().unwrap_or_else(|e| e.into_inner()) = Some(self.qt_thread());
+        let text = |t: &QString| std::ffi::CString::new(t.to_string().replace('\0', ""));
+        if let (Ok(pc), Ok(title)) = (text(what), text(title)) {
+            // SAFETY: two C strings, on the window's thread.
+            unsafe { lantern_link_pick_files(pc.as_ptr(), title.as_ptr(), folder.into()) };
+        }
+    }
+
     pub fn picture_path(&self) -> QString {
         QString::from(&std::env::var("LANTERN_LINK_PICTURE").unwrap_or_default())
     }
@@ -220,7 +257,101 @@ impl qobject::LinkCore {
     }
 }
 
+/// Where the picked files go.
+static PICKING: std::sync::Mutex<Option<cxx_qt::CxxQtThread<qobject::LinkCore>>> =
+    std::sync::Mutex::new(None);
+
+/// For cpp/widgets_app.cpp: the files picked. The window hears of it a moment
+/// later, when nothing else is using it.
+///
+/// # Safety
+/// Both are C strings.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn lantern_link_files_picked(
+    pc: *const std::ffi::c_char,
+    list: *const std::ffi::c_char,
+) {
+    // SAFETY: the caller's promise.
+    let text = |p| {
+        unsafe { std::ffi::CStr::from_ptr(p) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    let (pc, list) = (text(pc), text(list));
+    if let Some(qt) = &*PICKING.lock().unwrap_or_else(|e| e.into_inner()) {
+        let _ = qt.queue(move |me| me.files_picked(QString::from(&pc), QString::from(&list)));
+    }
+}
+
+/// The pictures being watched, for the part of the window that shows them.
+static WATCHED: std::sync::Mutex<Option<Watched>> = std::sync::Mutex::new(None);
+
+/// For cpp/video_view.cpp: the picture due now from the PC `pc`, if it's a
+/// newer one than `n`. Kept until `lantern_link_picture_done`.
+///
+/// # Safety
+/// `pc` is a C string and the other pointers can be written to.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn lantern_link_picture(
+    pc: *const std::ffi::c_char,
+    n: *mut u64,
+    pixels: *mut *const u8,
+    w: *mut u32,
+    h: *mut u32,
+) -> *const Shot {
+    // SAFETY: the caller's promise.
+    let (id, have) = unsafe { (std::ffi::CStr::from_ptr(pc).to_string_lossy(), *n) };
+    let watched = WATCHED.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let Some(shot) = watched.and_then(|w| picture(&w, &id, have)) else {
+        return std::ptr::null();
+    };
+    // SAFETY: the caller's promise; the pixels live as long as the shot.
+    unsafe {
+        (*n, *pixels, *w, *h) = (shot.n, shot.pixels.as_ptr(), shot.w as u32, shot.h as u32);
+    }
+    std::sync::Arc::into_raw(shot)
+}
+
+/// Gives a picture back.
+///
+/// # Safety
+/// `shot` came from `lantern_link_picture` and is given back once.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn lantern_link_picture_done(shot: *const Shot) {
+    // SAFETY: the caller's promise.
+    drop(unsafe { std::sync::Arc::from_raw(shot) });
+}
+
 unsafe extern "C" {
     /// cpp/widgets_app.cpp
     fn lantern_link_tray_available() -> i32;
+    fn lantern_link_pick_files(
+        what: *const std::ffi::c_char,
+        title: *const std::ffi::c_char,
+        folder: std::ffi::c_int,
+    );
+}
+
+#[cfg(test)]
+mod key_text_tests {
+    use super::key_error_text;
+    use std::io::ErrorKind as K;
+
+    #[test]
+    fn a_key_problem_is_explained_by_its_cause() {
+        assert!(key_error_text(K::InvalidData).contains("damaged"));
+        assert!(key_error_text(K::PermissionDenied).contains("with sudo"));
+        assert!(key_error_text(K::ReadOnlyFilesystem).contains("isn't allowed"));
+        assert!(key_error_text(K::StorageFull).contains("full"));
+        let other = key_error_text(K::Other);
+        assert!(!other.contains("damaged") && !other.contains("sudo") && !other.contains("full"));
+        for k in [
+            K::InvalidData,
+            K::PermissionDenied,
+            K::StorageFull,
+            K::Other,
+        ] {
+            assert!(key_error_text(k).contains("Nothing was sent."));
+        }
+    }
 }

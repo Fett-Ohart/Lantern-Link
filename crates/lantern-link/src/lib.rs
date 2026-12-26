@@ -5,6 +5,7 @@
 //! Shared by Lantern Audio (Linux) and the small Link test app, which also
 //! builds for Windows. It uses only Rust's standard library.
 
+pub mod files;
 pub mod link_api;
 pub mod link_udp;
 pub mod lock;
@@ -13,3 +14,4 @@ pub mod net;
 pub mod report;
 pub mod test_sound;
 pub mod upnp;
+pub mod video;

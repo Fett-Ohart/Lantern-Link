@@ -717,7 +717,7 @@ version = "0.1.0"
 
 [[package]]
 name = "lantern-link-app"
-version = "0.1.0"
+version = "0.2.0-test8"
 dependencies = [
  "cxx",
  "cxx-qt",
@@ -725,6 +725,7 @@ dependencies = [
  "cxx-qt-lib",
  "lantern-link",
  "lantern-lock",
+ "lantern-video",
  "serde_json",
 ]
 
@@ -738,10 +739,11 @@ dependencies = [
 
 [[package]]
 name = "lantern-link-windows"
-version = "0.1.3"
+version = "0.2.0-test8"
 dependencies = [
  "lantern-link",
  "lantern-lock",
+ "lantern-video",
  "serde_json",
 ]
 
@@ -752,6 +754,13 @@ dependencies = [
  "lantern-link",
  "snow",
  "spake2",
+]
+
+[[package]]
+name = "lantern-video"
+version = "0.1.0"
+dependencies = [
+ "lantern-link",
 ]
 
 [[package]]

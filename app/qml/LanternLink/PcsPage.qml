@@ -12,7 +12,7 @@ Page {
     signal rename()
     signal addPc()
     title: "Your PCs"
-    sub: "Send sound between your PCs. You pair each PC once with a code."
+    sub: "Send sound, video and files between your PCs. You pair each PC once with a code."
 
     Flow {
         width: pg.contentW; spacing: 18
@@ -26,15 +26,32 @@ Page {
 
     // Only when something stops Link working: what, and what to do.
     Note { objectName: "pcs:trouble"; width: pg.contentW; tone: "warn"; icon: "warn"; text: pg.link && pg.link.trouble ? pg.link.trouble : ""; visible: text !== "" }
-    // The key file is damaged: a new key is the way out, asked about first.
-    property bool askingNewKey: false
+    // The key file is damaged: a new key is the way out, and it always asks
+    // first, because every pairing goes with the old one.
+    readonly property bool keyDamaged: pg.link ? pg.link.keyDamaged === true : false
+    onKeyDamagedChanged: if (!keyDamaged) keyAsk.open = false
     Row {
-        visible: pg.link ? pg.link.keyDamaged === true : false
-        onVisibleChanged: pg.askingNewKey = false
+        visible: pg.keyDamaged && !keyAsk.open
         spacing: 10
-        Txt { visible: pg.askingNewKey; text: "Every PC you paired has to be paired again with a new code."; width: Math.max(0, Math.min(naturalWidth, pg.contentW - 290)); wrapMode: Text.WordWrap; anchors.verticalCenter: parent.verticalCenter }
-        PillButton { objectName: "pcs:newkey"; text: "Make a new key"; height: 36; onClicked: if (pg.askingNewKey) pg.link.newKey(); else pg.askingNewKey = true }
-        PillButton { objectName: "pcs:notnow"; visible: pg.askingNewKey; text: "Not now"; height: 36; onClicked: pg.askingNewKey = false }
+        PillButton { objectName: "pcs:newkey"; text: "Make a new key"; onClicked: { keyAsk.open = true; Qt.callLater(keyNo.forceActiveFocus) } }
+        Info { name: "newkey"; anchors.verticalCenter: parent.verticalCenter; text: "Each PC has its own secret key, made the first time Lantern Link starts. Your other PCs know this PC by it, and it locks the sound between you." }
+    }
+    Card {
+        id: keyAsk
+        property bool open: false
+        objectName: "pcs:newkey:ask"
+        visible: pg.keyDamaged && open
+        width: pg.contentW
+        Column {
+            width: parent.width; spacing: 12
+            Txt { text: "Make a new key?"; font.pixelSize: 16; font.weight: Font.Bold }
+            Note { width: parent.width; text: "Your paired PCs won't know this PC any more. This list is cleared, and you pair each one again with a six-digit code. On those PCs, remove the old entry for this PC." }
+            Flow {
+                width: parent.width; spacing: 10
+                PillButton { objectName: "pcs:newkey:yes"; text: "Make a new key"; primary: true; onClicked: { if (pg.link.newKey()) Qt.callLater(pg.focusAfterRemove); keyAsk.open = false } }
+                PillButton { id: keyNo; objectName: "pcs:newkey:no"; text: "Not now"; onClicked: keyAsk.open = false }
+            }
+        }
     }
     Note {
         objectName: "pcs:nosound"; width: pg.contentW; tone: "warn"; icon: "warn"
@@ -102,7 +119,7 @@ Page {
             width: Math.min(640, pg.contentW)
             tone: pg.link && !pg.link.lockOn ? "warn" : "plain"
             text: pg.link && !pg.link.lockOn
-                  ? "Sound to a PC at home goes unlocked once that PC turns this off too. Pairing and keys are still locked, and sound over the internet is always locked. Turn this back on when you're done."
+                  ? "Sound to a PC at home goes unlocked once that PC turns this off too. Pairing and keys are still locked, and sound over the internet is always locked, and so is all video. Turn this back on when you're done."
                   : "Only the PCs you paired with can hear the sound. Pairing and keys are always locked."
         }
     }

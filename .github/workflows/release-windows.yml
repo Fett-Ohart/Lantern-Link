@@ -31,7 +31,7 @@ name: Release (Windows)
 
 on:
   push:
-    branches: ["windows-release"]
+    branches: ["windows-release", "claude/project-thread-2m0i8t", "claude/project-thread-u3ewvs"]
   workflow_dispatch:
 
 permissions:
@@ -80,7 +80,7 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 zip
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 nasm binutils-mingw-w64-x86-64 zip
           rustup toolchain install "$RUST" --profile minimal --target x86_64-pc-windows-gnu
           rustup default "$RUST"
           rustc --version

@@ -22,7 +22,8 @@ Item {
     Accessible.onToggleAction: if (sw.enabled) sw.toggled(!sw.checked)
     Accessible.onPressAction: if (sw.enabled) sw.toggled(!sw.checked)
     opacity: enabled ? 1 : 0.5
-    Keys.onPressed: (e) => { if (e.key === Qt.Key_Space || e.key === Qt.Key_Return || e.key === Qt.Key_Enter) { sw.toggled(!sw.checked); e.accepted = true } }
+    // A held key presses once: what it pressed may be gone by the next one.
+    Keys.onPressed: (e) => { if (e.isAutoRepeat && (e.key === Qt.Key_Space || e.key === Qt.Key_Return || e.key === Qt.Key_Enter)) { e.accepted = true; return }; if (e.key === Qt.Key_Space || e.key === Qt.Key_Return || e.key === Qt.Key_Enter) { sw.toggled(!sw.checked); e.accepted = true } }
 
     Rectangle {
         id: track

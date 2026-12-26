@@ -180,26 +180,45 @@ fn a_new_key_only_ever_replaces_a_damaged_one() {
     let dir = std::env::temp_dir().join(format!("lantern-lock-new-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let path = dir.join("link.key");
-    assert!(!key_file::is_damaged(&path), "a missing key isn't a damaged one");
+    assert!(
+        !key_file::is_damaged(&path),
+        "a missing key isn't a damaged one"
+    );
     assert!(key_file::replace_damaged(&path).is_err());
     assert!(!path.exists(), "asking makes no key");
     let old = key_file::load_or_make(&path).unwrap();
     assert!(!key_file::is_damaged(&path));
-    assert!(key_file::replace_damaged(&path).is_err(), "a key that works stays");
-    assert_eq!(key_file::load_or_make(&path).unwrap().public_key(), old.public_key());
+    assert!(
+        key_file::replace_damaged(&path).is_err(),
+        "a key that works stays"
+    );
+    assert_eq!(
+        key_file::load_or_make(&path).unwrap().public_key(),
+        old.public_key()
+    );
     for bad in [&b""[..], b"lantern-link key v1\nshort", b"nonsense"] {
         std::fs::write(&path, bad).unwrap();
         assert!(key_file::is_damaged(&path));
         key_file::replace_damaged(&path).unwrap();
         assert!(!key_file::is_damaged(&path));
-        assert_ne!(key_file::load_or_make(&path).unwrap().public_key(), old.public_key());
+        assert_ne!(
+            key_file::load_or_make(&path).unwrap().public_key(),
+            old.public_key()
+        );
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing left beside it");
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        1,
+        "nothing left beside it"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
