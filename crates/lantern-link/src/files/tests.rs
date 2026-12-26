@@ -508,6 +508,14 @@ fn only_our_own_old_halves_are_cleared() {
             f.set_modified(old).unwrap();
         }
     }
+    // One that's being written stays, however old it looks.
+    let used = File::options()
+        .write(true)
+        .create_new(true)
+        .open(dir.join("lantern-link-0123456789ad.part"))
+        .unwrap();
+    used.set_modified(old).unwrap();
+    used.try_lock().unwrap();
     clear_old_parts(&dir);
     let mut left = p.saved();
     left.sort();
@@ -515,10 +523,15 @@ fn only_our_own_old_halves_are_cleared() {
         left,
         [
             "lantern-link-0123456789ac.part",
+            "lantern-link-0123456789ad.part",
             "lantern-link-holiday.part",
             "movie.part"
         ]
     );
+    // Its program was killed.
+    drop(used);
+    clear_old_parts(&dir);
+    assert_eq!(p.saved().len(), 3);
 }
 
 #[test]
@@ -730,7 +743,7 @@ fn a_full_disk_is_found_out_before_anything_comes() {
     let e = Saver::new(&made(std::env::temp_dir()), 1, free + 1)
         .err()
         .unwrap();
-    assert!(e.0 == Say::Full && e.1.contains("is free"));
+    assert!(e.0 == Say::Full && e.1.contains("34 MB has to stay free"));
 }
 
 #[test]

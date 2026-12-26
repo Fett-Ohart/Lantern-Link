@@ -42,11 +42,12 @@ Card {
     }
     // Files dropped anywhere on the card go to this PC.
     overlay: [
+        MouseArea { objectName: "files:" + pc.pid + ":settling"; anchors.fill: parent; visible: filesPart.settling || filesIn.settling },
         DropArea {
             id: drop
             objectName: "files:" + pc.pid + ":droparea"
             anchors.fill: parent
-            enabled: filesPart.visible && filesPart.ready
+            enabled: filesPart.visible && pc.peer.online === true && (pc.peer.files || ({})).can === true   // when some are on their way, it says so
             keys: ["text/uri-list"]
             onDropped: (d) => { if (d.hasUrls) { d.accept(Qt.CopyAction); filesPart.send(d.urls) } }
         },

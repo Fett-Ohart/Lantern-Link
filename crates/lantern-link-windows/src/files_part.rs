@@ -14,6 +14,8 @@ pub(super) const WM_APP_PICKED: u32 = 0x8005;
 pub(super) const WM_DROPFILES: u32 = 0x0233;
 /// A press this soon after a button changed was meant for the one before.
 const FRESH: Duration = Duration::from_millis(400);
+/// The same for the whole card, which moves with them.
+const SETTLE: Duration = Duration::from_millis(700);
 /// Room for the names of several thousand files.
 const NAMES_ROOM: usize = 1 << 20;
 
@@ -596,7 +598,21 @@ impl App {
                 }
             }
         }
+        // Cards move when files come, go or end.
+        let same = said.len() == self.files_said.len()
+            && (said.iter()).all(|(k, v)| self.files_said.get(k).is_some_and(|w| w.0 == v.0));
+        if !same {
+            self.files_moved = Some(Instant::now());
+        }
         self.files_said = said;
+    }
+
+    /// A second press meant for a button that just went would hit another
+    /// one that took its place, so for a moment none on the cards count.
+    pub(super) fn settling(&self, x: f32, y: f32) -> bool {
+        self.page == Page::Pcs
+            && self.files_moved.is_some_and(|at| at.elapsed() < SETTLE)
+            && self.drops.iter().any(|(r, _)| r.contains(x, y))
     }
 }
 
