@@ -215,6 +215,8 @@ struct State {
 
     settings: Settings,
     saved: Vec<SavedPc>,
+    /// A PC paired at home that a new pairing looks for over the internet.
+    looked: Option<LinkId>,
     link: Option<UdpLink>,
     /// Why Link isn't running, in plain words ("" when it is or is off).
     trouble: String,
@@ -929,10 +931,29 @@ impl State {
         }
     }
 
+    /// A PC paired at home was looked for over the internet, and that
+    /// pairing ended without a new code typed: back to its home address.
+    fn look_home_again(&mut self) {
+        if self.pair.busy() {
+            return;
+        }
+        let Some(id) = self.looked.take() else {
+            return;
+        };
+        if let Some(s) = self.saved.iter().find(|s| s.id() == id && !s.away)
+            && !self.online(s)
+            && let Ok(home) = s.address.parse()
+            && let Some(l) = self.link.as_mut()
+        {
+            l.look_at(id, home);
+        }
+    }
+
     /// Keep a pairing moving: reach a PC by its address, and stop at 5
     /// minutes.
     fn tick_pairing(&mut self) {
         let now = self.now();
+        self.look_home_again();
         if matches!(self.pair.step, Step::Reaching { .. }) {
             self.tick_reaching(now);
             return;
@@ -1036,12 +1057,13 @@ impl State {
                         return;
                     }
                     // That pairing only holds a home address. A new code
-                    // makes it one over the internet; until then nothing
-                    // about it changes.
+                    // makes it one over the internet. Without one it's
+                    // looked for at home again (see look_home_again).
                     if let Some(l) = self.link.as_mut() {
                         l.set_off(p.id, false);
                         l.look_at(p.id, target);
                     }
+                    self.looked = Some(p.id);
                 }
                 None if p.state != PeerState::Paired => {}
                 _ => {
@@ -2684,6 +2706,7 @@ impl Engine {
             plat: opts.plat,
             settings,
             saved,
+            looked: None,
             link: None,
             trouble: String::new(),
             lost: if damaged { LIST_LOST } else { "" },
