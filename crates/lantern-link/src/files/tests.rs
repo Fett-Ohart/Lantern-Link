@@ -29,6 +29,8 @@ impl Place {
                     .collect()
             })
             .unwrap_or_default();
+        // Wine keeps Windows' mark for downloads as a file of its own.
+        v.retain(|n| !n.ends_with(":Zone.Identifier"));
         v.sort();
         v
     }
@@ -399,6 +401,14 @@ fn a_slow_upload_keeps_room_for_sound() {
         quarters.iter().all(|q| q.0 < 30_000 && q.1 < 70_000),
         "{quarters:?}"
     );
+    assert!(used > 0.6, "{used:.2} of the line");
+}
+
+#[test]
+fn a_long_way_gets_going_soon() {
+    // Half the world away, with sound.
+    let (_, used) = long(true, 5.0, 150_000, 30);
+    println!("{used:.2} of the line");
     assert!(used > 0.6, "{used:.2} of the line");
 }
 

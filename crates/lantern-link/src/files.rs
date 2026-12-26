@@ -530,7 +530,8 @@ fn clear_old_parts(dir: &Path) {
             .and_then(|n| n.strip_prefix("lantern-link-")?.strip_suffix(".part"))
             .is_some_and(|id| id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit()));
         let old = || {
-            let m = f.metadata().ok()?;
+            // (Windows' own list of the folder can be behind.)
+            let m = std::fs::metadata(f.path()).ok()?;
             let age = SystemTime::now().duration_since(m.modified().ok()?).ok()?;
             Some(m.is_file() && age > Duration::from_secs(24 * 3600))
         };
@@ -688,11 +689,6 @@ impl Saver {
                         return Err(Self::broken());
                     }
                     mark_as_from_elsewhere(&s.temp);
-                    if let Some(f) = s.file.as_ref() {
-                        let _ = f.set_modified(
-                            UNIX_EPOCH + Duration::from_secs(s.modified.min(1 << 40)),
-                        );
-                    }
                     if self.stopped.load(Ordering::Acquire) {
                         return Err(Self::broken());
                     }
@@ -703,6 +699,12 @@ impl Saver {
                         let _ = std::fs::remove_file(&to);
                         let _ = std::fs::remove_file(&s.temp);
                         return Err(cant_write(&e));
+                    }
+                    // Only now, so the half file never looks like an old one.
+                    if let Ok(f) = File::options().write(true).open(&to) {
+                        let _ = f.set_modified(
+                            UNIX_EPOCH + Duration::from_secs(s.modified.min(1 << 40)),
+                        );
                     }
                     self.saved.push(to);
                 }
@@ -876,7 +878,13 @@ impl Pace {
             self.quick = false;
             0.7
         } else {
-            ((base + may) / (base + queue)).clamp(0.5, if self.quick { 2.0 } else { 1.25 })
+            let by = (base + may) / (base + queue);
+            if self.quick {
+                // On a long way that alone would take a minute to get going.
+                by.clamp(1.25, 2.0)
+            } else {
+                by.clamp(0.5, 1.25)
+            }
         };
         if by < 1.0 || self.used_up {
             self.window = (self.window * by).clamp(self.least_window(), WINDOW as f64);

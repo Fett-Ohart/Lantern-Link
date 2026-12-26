@@ -500,6 +500,12 @@ impl App {
                     format!("{name} isn't on right now, so nothing was sent.")
                 } else if b(&p["files"], "old") {
                     format!("To send files to {name}, update Lantern Link there.")
+                } else if sv(&p["files"]["out"], "state").is_empty()
+                    || matches!(sv(&p["files"]["out"], "state"), "done" | "no" | "failed")
+                {
+                    format!(
+                        "{name} can't be reached right now, so nothing was sent. Try again in a moment."
+                    )
                 } else {
                     "Files are already on their way there. Wait until they've arrived, or stop them first.".into()
                 };

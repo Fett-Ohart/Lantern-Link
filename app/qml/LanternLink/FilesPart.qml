@@ -25,7 +25,8 @@ Column {
     property string problem: ""
     // What went wrong stays to be read a while when the rest has gone.
     readonly property bool some: there || problem !== ""
-    Timer { interval: 15000; running: f.problem !== "" && !f.there; onTriggered: f.problem = "" }
+    onProblemChanged: if (gone.running) gone.restart()
+    Timer { id: gone; interval: 15000; running: f.problem !== "" && !f.there; onTriggered: f.problem = "" }
     spacing: 12
     onVisibleChanged: if (!visible) problem = ""
 
