@@ -25,8 +25,8 @@ QtObject {
     // mode: "send" | "receive" | "both" | "off"
     // source: "all" | "apps" | "mic" | "lantern"; mix: "stream" | "personal" | "chat"
     property var peers: [
-        { id: "p1", name: "Stream PC", online: true, paused: false, mode: "both", source: "all", mic: 0, mix: "stream", output: 0, delayMs: 41 },
-        { id: "p2", name: "Laptop", online: false, paused: false, mode: "receive", source: "all", mic: 0, mix: "stream", output: 0, delayMs: 0 }
+        { id: "p1", name: "Stream PC", online: true, paused: false, mode: "both", source: "all", mic: 0, mix: "stream", hear: true, level: 1, output: 0, delayMs: 41, video: _noVideo(true) },
+        { id: "p2", name: "Laptop", online: false, paused: false, mode: "receive", source: "all", mic: 0, mix: "stream", hear: true, level: 1, output: 0, delayMs: 0, video: _noVideo(false) }
     ]
     // The working one says what else can be in the way of sending.
     onLanternAudioRunningChanged: {
@@ -53,7 +53,7 @@ QtObject {
 
     // ---- A PC in another home --------------------------------------------
     property bool awayOn: false
-    // routerState: "checking" | "open" | "refused" | "taken" | "shared" | "stopped"
+    // routerState: "checking" | "open" | "refused" | "silent" | "taken" | "shared" | "stopped"
     property string routerState: "open"
     // Off: a router that opened the way in but didn't say the address.
     property bool routerSaysAddress: true
@@ -62,7 +62,11 @@ QtObject {
     // ---- Problems --------------------------------------------------------
     // A plain sentence when Link can't run (its network port is taken, say).
     property string trouble: ""
+    property bool keyDamaged: false
     property string version: "0.1.0"
+    property bool videoCard: true
+    property bool videoCardThere: true           // this PC has a graphics card that may make AV1
+    property string videoCardNote: ""            // why it was switched off
     property string loginTrouble: ""             // why "Start when I log in" turned itself off
     // False when this PC's sound system couldn't be reached.
     property bool soundWorks: true
@@ -106,7 +110,42 @@ QtObject {
     }
     function setMic(id, index) { return index >= 0 && index < mics.length ? _change(id, "mic", index) : false }
     function setOutput(id, index) { return index >= 0 && index < outputs.length ? _change(id, "output", index) : false }
-    function setPaused(id, on) { return _change(id, "paused", !!on) }
+    function setHear(id, on, level) { return level >= 0 && level <= 1 ? _change(id, "hear", !!on) && _change(id, "level", level) : false }
+    // Pausing stops video, and Resume doesn't start it again.
+    function setPaused(id, on) { if (on) { videoStop(id); videoWatch(id, false) } return _change(id, "paused", !!on) }
+
+    // ---- Video -----------------------------------------------------------
+    // out: "" | "opening" | "waiting" | "on"; what, offered: "screen" |
+    // "window" | "camera". There's no picture here: videoSource is empty.
+    readonly property string videoSource: ""
+    property bool simDesktopAsks: false          // like Wayland: the desktop asks which screen or window
+    property var simCameras: [ { id: "c1", label: "Desk camera" } ]
+    property string simVideoTrouble: ""          // what Start showing answers
+    function _noVideo(can) { return { can: can, out: "", what: "", w: 0, h: 0, fps: 0, less: false, card: false, note: "", rows: 1080, rate: 60, sharp: false, offered: "", watching: false, camera: false } }
+    function _video(id, over) { var p = peer(id); return p && p.video ? _change(id, "video", Object.assign({}, p.video, over)) : false }
+    function videoThings() {
+        return { ready: true, asksScreen: simDesktopAsks, asksWindow: simDesktopAsks,
+                 screens: simDesktopAsks ? [] : [ { id: "s1", label: "Main screen (2560 x 1440)" }, { id: "s2", label: "Second screen (1920 x 1080)" } ],
+                 windows: simDesktopAsks ? [] : [ { id: "w1", label: "Web browser" }, { id: "w2", label: "Paint program" } ],
+                 cameras: simCameras }
+    }
+    function videoStart(id, what, thing) {
+        var p = peer(id)
+        if (!p || !p.online || p.paused) return "That PC isn't on right now."
+        if (simVideoTrouble !== "") return simVideoTrouble
+        _video(id, { out: "waiting", what: what, note: "" })
+        return ""
+    }
+    function videoStop(id) { return _video(id, { out: "", what: "", w: 0, h: 0, fps: 0, less: false, card: false, note: "" }) }
+    function videoWatch(id, on) {
+        var p = peer(id)
+        if (!p || !p.video || (on && !p.video.offered)) return false
+        return _video(id, { watching: !!on, camera: !!on })
+    }
+    function videoQuality(id, rows, rate, sharp) { return _video(id, { rows: rows, rate: rate, sharp: !!sharp }) }
+    // Pretend only: the other PC watches this one, or shows something.
+    function simWatched(id, on) { var p = peer(id); return _video(id, on ? { out: "on", w: 1920, h: 1080, fps: 60 } : { out: p.video.out ? "waiting" : "", w: 0, h: 0, fps: 0 }) }
+    function simOffer(id, what) { return _video(id, what ? { offered: what } : { offered: "", watching: false, camera: false }) }
     function playAgain(id) { return _change(id, "tooLoud", false) }
     function remove(id) {
         var i = _peer(id)
@@ -196,7 +235,7 @@ QtObject {
         var name = pairWith === "the other PC" ? "Media PC" : pairWith
         var n = 1
         while (_peer("p" + n) >= 0) n++
-        peers = peers.concat([{ id: "p" + n, name: name, online: true, paused: false, mode: "both", source: "all", mic: 0, mix: "stream", output: 0, delayMs: 38, away: _pairAway }])
+        peers = peers.concat([{ id: "p" + n, name: name, online: true, paused: false, mode: "both", source: "all", mic: 0, mix: "stream", hear: true, level: 1, output: 0, delayMs: 38, away: _pairAway, video: _noVideo(true) }])
         pairWith = name
         found = found.filter(function (f) { return f.name !== name })
         revision++
@@ -252,6 +291,11 @@ QtObject {
     // changes without anything else changing (like the real packet counts).
     property int reportMade: 0
     property int packetsSent: 0
+    function newKey() {
+        if (!keyDamaged) return false
+        keyDamaged = false; trouble = ""; peers = []; revision++
+        return true
+    }
     function reportText() {
         reportMade++
         var online = 0

@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: CC0-1.0 -->
+<component type="desktop-application">
+  <id>io.github.fett_ohart.LanternLink</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Lantern Link</name>
+  <summary>Send sound between your own PCs</summary>
+  <developer id="io.github.fett_ohart">
+    <name>Joshua C</name>
+  </developer>
+  <description>
+    <p>
+      Lantern Link sends sound between your own PCs: a gaming PC and a
+      streaming PC at home, say, or a PC in another home. Pair two PCs once
+      with a short code, then pick for each one whether it sends, receives
+      or both. The sound is locked by default, so only your paired PCs can
+      hear it.
+    </p>
+    <p>
+      It's made for Lantern Audio and works on its own too. It is not made
+      by, approved by or affiliated with Beacn.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.fett_ohart.LanternLink.desktop</launchable>
+  <url type="homepage">https://github.com/Fett-Ohart/Lantern-Link</url>
+  <url type="bugtracker">https://github.com/Fett-Ohart/Lantern-Link/issues</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Your PCs, with what each one sends and receives</caption>
+      <image>https://raw.githubusercontent.com/Fett-Ohart/Lantern-Link/main/assets/app/your-pcs-midnight.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Pairing a PC with a short code</caption>
+      <image>https://raw.githubusercontent.com/Fett-Ohart/Lantern-Link/main/assets/app/add-a-pc-show-code.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Linking with a PC in another home</caption>
+      <image>https://raw.githubusercontent.com/Fett-Ohart/Lantern-Link/main/assets/app/another-home-open.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Settings</caption>
+      <image>https://raw.githubusercontent.com/Fett-Ohart/Lantern-Link/main/assets/app/settings.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+  <provides>
+    <binary>lantern-link</binary>
+  </provides>
+  <releases>
+    <release version="0.2.0-test7" date="2026-12-26" type="development">
+      <description>
+        <p>Test copy: show a screen, a window or a camera to your other PC.</p>
+      </description>
+    </release>
+    <release version="0.1.0" date="2026-12-16" type="development">
+      <description>
+        <p>
+          First test release: pairing, sound both ways, the lock, linking
+          with a PC in another home, the tray and start at login. Some
+          things may still change.
+        </p>
+      </description>
+    </release>
+  </releases>
+</component>

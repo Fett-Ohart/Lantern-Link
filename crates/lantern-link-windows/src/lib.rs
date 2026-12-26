@@ -5,6 +5,8 @@
 //! its sound (WASAPI, no driver) and a window of its own drawn in the
 //! Midnight look, since Qt isn't used here.
 
+#[cfg(windows)]
+mod av1_win;
 pub mod convert;
 #[path = "../../../app/src/engine.rs"]
 pub mod engine;
@@ -19,6 +21,12 @@ pub mod settings;
 pub mod sound;
 #[cfg(windows)]
 pub mod ui;
+#[path = "../../../app/src/video.rs"]
+pub mod video;
+#[cfg(windows)]
+pub mod video_win;
+#[cfg(windows)]
+pub mod video_window;
 #[cfg(windows)]
 pub mod wasapi;
 #[cfg(windows)]

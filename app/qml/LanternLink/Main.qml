@@ -18,7 +18,8 @@ ApplicationWindow {
     id: window
     width: 1200; height: 780
     minimumWidth: 760; minimumHeight: 520
-    title: "Lantern Link"
+    // What's shown is also in the taskbar: some desktops have no tray.
+    title: showingText ? showingText + " - Lantern Link" : "Lantern Link"
     color: "transparent"
     flags: ownBar ? (Qt.Window | Qt.FramelessWindowHint) : Qt.Window
     font.family: Theme.font
@@ -41,6 +42,16 @@ ApplicationWindow {
         var it = window.activeFocusItem
         if (it === null) return
         if (!it.visible) root.forceActiveFocus()
+    }
+    // The same, for something that changed outside the window (the other PC
+    // went offline, the router or Lantern Audio stopped): focus goes to the
+    // top of the page, not to nothing, so the next Tab carries on there.
+    function dropHiddenFocusHere() {
+        var it = window.activeFocusItem
+        if (it === null) return
+        if (it.visible) return
+        root.forceActiveFocus()
+        if (!area.welcome) focusPageStart()
     }
     // Focus left on nothing after a page change goes to that page's rail button,
     // so the next Tab carries on from there.
@@ -74,8 +85,11 @@ ApplicationWindow {
         if (lastFocus !== null) return
         if (!hadFocus) return
         if (area.welcome) return
+        focusPageStart()
+    }
+    function focusPageStart() {
         if (page === 0) pcsPage.focusAfterRemove()
-        else if (page === 1) addPage.focusStart()
+        else if (page === 1 && addPage.step === "idle") addPage.focusStart()
         else focusRail()
     }
     // Something may have been hidden while another window was in front.
@@ -84,12 +98,12 @@ ApplicationWindow {
         target: window.link
         ignoreUnknownSignals: true
         function onFirstRunChanged() { Qt.callLater(window.dropHiddenFocus) }
-        function onRevisionChanged() { Qt.callLater(window.dropHiddenFocus) }
-        function onHomeOnChanged() { Qt.callLater(window.dropHiddenFocus) }
-        function onAwayOnChanged() { Qt.callLater(window.dropHiddenFocus) }
-        function onRouterStateChanged() { Qt.callLater(window.dropHiddenFocus) }
+        function onRevisionChanged() { Qt.callLater(window.dropHiddenFocusHere) }
+        function onHomeOnChanged() { Qt.callLater(window.dropHiddenFocusHere) }
+        function onAwayOnChanged() { Qt.callLater(window.dropHiddenFocusHere) }
+        function onRouterStateChanged() { Qt.callLater(window.dropHiddenFocusHere) }
         function onOwnTitleBarChanged() { Qt.callLater(window.dropHiddenFocus) }
-        function onLanternAudioRunningChanged() { Qt.callLater(window.dropHiddenFocus) }
+        function onLanternAudioRunningChanged() { Qt.callLater(window.dropHiddenFocusHere) }
         // Only when the step changes, so a backend that refreshes the name or
         // the code never clears what's being typed.
         function onPairStateChanged() { Qt.callLater(window.dropHiddenFocus); window.showIncoming() }
@@ -103,8 +117,11 @@ ApplicationWindow {
         if (!inFront) showFromTray()
         Qt.callLater(addPage.focusIncoming)
     }
-    // The saved look.
-    Component.onCompleted: if (link && link.style && Theme.styles[link.style]) Theme.name = link.style
+    // The saved look, at start and whenever the saved settings change it
+    // (for example once a settings file that couldn't be read is fixed).
+    function followStyle() { if (link && link.style && Theme.styles[link.style]) Theme.name = link.style }
+    Component.onCompleted: followStyle()
+    Connections { target: window.link; function onStyleChanged() { window.followStyle() } }
     property bool trayWanted: true
     readonly property var t: Theme.c
     readonly property bool ownBar: link ? link.ownTitleBar : true
@@ -146,7 +163,65 @@ ApplicationWindow {
     function quitApp() { quitting = true; Qt.quit() }
     function minimizeButton() { if (link.minimizeToTray && trayWorks) hideToTray(); else window.showMinimized() }
     function maximizeButton() { if (visibility === Window.Maximized) window.showNormal(); else window.showMaximized() }
-    onClosing: (close) => { if (!quitting && link.closeToTray && trayWorks) { close.accepted = false; hideToTray() } }
+    onClosing: (close) => {
+        if (!quitting && link.closeToTray && trayWorks) { close.accepted = false; hideToTray() }
+        // Said outright, because Qt isn't left to guess it from the last
+        // window closing (cpp/widgets_app.cpp): a video window may still be
+        // open, or be the one that closes while this one is in the tray.
+        else if (!quitting) quitApp()
+    }
+
+    // ---- Video --------------------------------------------------------------
+    readonly property string showingText: showingBar.plain
+    function stopShowing() { showingBar.stopAll() }
+    // A window for each PC being watched, kept as long as it is.
+    ListModel { id: watching }
+    Instantiator {
+        id: videoWindows
+        model: watching
+        delegate: VideoWindow {
+            required property string wid
+            objectName: "videowindow:" + wid
+            pid: wid; link: window.link; visible: true
+            onStopped: window.link.videoWatch(wid, false)
+        }
+    }
+    // What was said last about each PC, so each change is told once.
+    property var saidOf: ({})
+    // The same message about a PC comes once in 20 seconds at most, however
+    // often that PC changes its mind.
+    property var toldAt: ({})
+    function tellOnce(key, title, text) {
+        var now = Date.now()
+        if (toldAt[key] !== undefined && now - toldAt[key] < 20000) return
+        if (tell(title, text)) toldAt[key] = now
+    }
+    function followVideo() {
+        var said = {}
+        for (var i = 0; link && i < link.peers.length; i++) {
+            var p = link.peers[i], v = p.video || ({})
+            var at = -1
+            for (var k = 0; k < watching.count; k++) if (watching.get(k).wid === p.id) at = k
+            if (v.watching === true && at < 0) watching.append({ wid: p.id })
+            else if (v.watching !== true && at >= 0) watching.remove(at)
+            var was = saidOf[p.id] || ({ offered: "", out: "" })
+            // While a PC is out of touch its offer is unknown, not gone.
+            said[p.id] = { offered: p.online && p.quiet !== true ? (v.offered || "") : was.offered, out: v.out || "" }
+            if (v.offered && v.offered !== was.offered && v.watching !== true) tellOnce(p.id + ":offer:" + v.offered, videoWords(p, v.offered, "wants to show you its", "wants to show you a"), "Open Lantern Link and press Watch to see it.")
+            if (v.out === "on" && was.out !== "on") tellOnce(p.id + ":watch:" + v.what, (p.name || "The other PC") + " is watching " + (v.what === "window" ? "a window of yours" : "your " + (v.what || "screen")), "Press Stop showing in Lantern Link to end it.")
+        }
+        for (var j = watching.count - 1; j >= 0; j--) if (!link || !link.peer(watching.get(j).wid)) watching.remove(j)
+        saidOf = said
+    }
+    function videoWords(p, what, its, a) { return (p.name || "The other PC") + " " + (what === "window" ? a : its) + " " + (what === "window" ? "window" : what) }
+    // A small desktop message, only while the window isn't in front. Whether
+    // it was shown.
+    function tell(title, text) {
+        if (inFront || !trayLoader.item || !trayLoader.item.available) return false
+        trayLoader.item.showMessage(title, text)
+        return true
+    }
+    Connections { target: window.link; function onRevisionChanged() { window.followVideo() } }
     // Meters only move while they can be seen: Your PCs on screen, with a
     // PC online that sound can move with (not paused or set to Off).
     Binding {
@@ -188,8 +263,8 @@ ApplicationWindow {
                         objectName: "nav:" + modelData[2]
                         width: 56; height: 56
                         radius: window.t.metal ? 6 : (window.t.glow ? 18 : Math.min(window.t.radius + 6, 28))
-                        color: on ? (window.t.metal ? "#2d3a2b" : Qt.rgba(window.t.accent.r, window.t.accent.g, window.t.accent.b, 0.14))
-                                  : (navArea.containsMouse ? Qt.rgba(window.t.text.r, window.t.text.g, window.t.text.b, 0.06) : "transparent")
+                        color: on ? (window.t.metal ? "#2d3a2b" : Theme.tint(window.t.accent, 0.14))
+                                  : (navArea.containsMouse ? Theme.tint(window.t.text, 0.06) : "transparent")
                         border.color: on && window.t.metal ? window.t.accent : (activeFocus ? window.t.accent : "transparent")
                         border.width: (on && window.t.metal) || activeFocus ? 1 : 0
                         activeFocusOnTab: true
@@ -219,10 +294,12 @@ ApplicationWindow {
             onCloseClicked: window.close()
         }
 
+        ShowingBar { id: showingBar; objectName: "showing"; anchors.left: rail.right; anchors.right: parent.right; anchors.top: titleBar.bottom; link: window.link }
+
         Item {
             id: area
             objectName: "area"
-            anchors.left: rail.right; anchors.right: parent.right; anchors.top: titleBar.bottom; anchors.bottom: parent.bottom
+            anchors.left: rail.right; anchors.right: parent.right; anchors.top: showingBar.bottom; anchors.bottom: parent.bottom
             // Clear of the strip that resizes the window from its right edge,
             // so a page's scroll bar can be dragged along its whole width.
             anchors.rightMargin: window.resizeEdges ? 6 : 0

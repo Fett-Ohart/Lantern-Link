@@ -45,7 +45,11 @@ pub struct Loud {
 
 impl Loud {
     pub fn new() -> Self {
-        Loud { gain: 1.0, reach: EASY, ..Default::default() }
+        Loud {
+            gain: 1.0,
+            reach: EASY,
+            ..Default::default()
+        }
     }
 
     /// Look at a block and hold its peaks down. Once the sound ran away,
@@ -56,7 +60,11 @@ impl Loud {
             return true;
         }
         let n = samples.len().max(1) as f64;
-        let power = samples.iter().map(|s| (f64::from(*s) / 32768.0).powi(2)).sum::<f64>() / n;
+        let power = samples
+            .iter()
+            .map(|s| (f64::from(*s) / 32768.0).powi(2))
+            .sum::<f64>()
+            / n;
         self.sum += power;
         self.blocks += 1;
         if self.blocks == WINDOW {
@@ -70,13 +78,33 @@ impl Loud {
                 return true;
             }
         }
-        let peak = samples.iter().map(|s| f32::from(s.unsigned_abs())).fold(0.0, f32::max);
+        let peak = samples
+            .iter()
+            .map(|s| f32::from(s.unsigned_abs()))
+            .fold(0.0, f32::max);
         let block = power.sqrt() as f32;
-        let soft = if block > self.reach { self.reach / block } else { 1.0 };
-        self.reach = (if block > self.reach { self.reach * UP } else { self.reach * FORGET }).max(EASY);
-        let fits = if peak * soft > CEILING { CEILING / peak } else { soft };
+        let soft = if block > self.reach {
+            self.reach / block
+        } else {
+            1.0
+        };
+        self.reach = (if block > self.reach {
+            self.reach * UP
+        } else {
+            self.reach * FORGET
+        })
+        .max(EASY);
+        let fits = if peak * soft > CEILING {
+            CEILING / peak
+        } else {
+            soft
+        };
         // Down at once, up again over about half a second.
-        self.gain = if fits < self.gain { fits } else { (self.gain + 0.01).min(fits) };
+        self.gain = if fits < self.gain {
+            fits
+        } else {
+            (self.gain + 0.01).min(fits)
+        };
         if self.gain < 1.0 {
             for s in samples.iter_mut() {
                 *s = (f32::from(*s) * self.gain) as i16;
@@ -106,7 +134,8 @@ mod tests {
         (0..BLOCK_SAMPLES / 2)
             .flat_map(|i| {
                 let t = (n * BLOCK_SAMPLES / 2 + i) as f64 / 48_000.0;
-                let v = (level * (t * 440.0 * std::f64::consts::TAU).sin() * 32767.0).clamp(-32768.0, 32767.0) as i16;
+                let v = (level * (t * 440.0 * std::f64::consts::TAU).sin() * 32767.0)
+                    .clamp(-32768.0, 32767.0) as i16;
                 [v, v]
             })
             .collect()
@@ -116,7 +145,8 @@ mod tests {
     fn a_howl_is_stopped_within_a_second_and_a_half() {
         let mut l = Loud::new();
         // Growing louder and louder, then pinned to the top.
-        let at = (0..1000).find(|n| l.through(&mut tone(0.05 * 1.05f64.powi(*n as i32).min(60.0), *n)));
+        let at =
+            (0..1000).find(|n| l.through(&mut tone(0.05 * 1.05f64.powi(*n as i32).min(60.0), *n)));
         let ms = at.expect("a howl has to be stopped") * BLOCK_MS;
         assert!(ms < 1_800, "{ms} ms");
         let mut b = tone(1.0, 0);
@@ -167,6 +197,11 @@ mod tests {
         }
         let (a, mut b) = (tone(0.7, 9), tone(0.7, 9));
         l.through(&mut b);
-        assert!(peak(&a).abs_diff(peak(&b)) < 200, "{} {}", peak(&a), peak(&b));
+        assert!(
+            peak(&a).abs_diff(peak(&b)) < 200,
+            "{} {}",
+            peak(&a),
+            peak(&b)
+        );
     }
 }

@@ -10,7 +10,12 @@ Main {
     link: RealLink { }
     Component.onCompleted: {
         LinkCore.listen()
-        if (!LinkCore.started_at_login) app.show()
+        // At login it waits in the tray, unless the welcome page still has
+        // to be done (settings were deleted but the login entry stayed):
+        // nothing works until then, so the window comes up. (Read now, so
+        // the answer doesn't hang on which start-up runs first.)
+        app.link._poll()
+        if (!LinkCore.started_at_login || app.link.firstRun) app.show()
         else trayWait.start()
     }
     // At login, wait in the tray. The desktop's tray can come up a few

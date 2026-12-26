@@ -54,7 +54,11 @@ QtObject {
     // otherwise "".
     property string trouble: ""
     property string loginTrouble: ""
-    property bool keyDamaged: false              // a new key is the way out
+    property bool videoCard: true
+    property bool videoCardThere: false
+    property string videoCardNote: ""
+    // This PC's key file is damaged, so a new key is offered.
+    property bool keyDamaged: false
     property string version: ""
     // False when PipeWire couldn't be reached, so no sound can move.
     property bool soundWorks: true
@@ -117,6 +121,11 @@ QtObject {
         trouble = s.trouble; soundWorks = s.soundWorks
         keyDamaged = s.keyDamaged === true
         loginTrouble = typeof s.loginTrouble === "string" ? s.loginTrouble : ""
+        // Older cores don't say anything about graphics cards.
+        videoCardThere = s.videoCardThere === true
+        videoCardNote = typeof s.videoCardNote === "string" ? s.videoCardNote : ""
+        videoCard = s.videoCard !== false
+        keyDamaged = s.keyDamaged === true
         if (typeof s.version === "string") version = s.version
         var changed = false
         var p = JSON.stringify(s.peers), f = JSON.stringify(s.found)
@@ -137,6 +146,7 @@ QtObject {
     onFirstRunChanged: if (!_syncing) _call("set", ["firstRun", firstRun])
     onCloseToTrayChanged: if (!_syncing) _call("set", ["closeToTray", closeToTray])
     onMinimizeToTrayChanged: if (!_syncing) _call("set", ["minimizeToTray", minimizeToTray])
+    onVideoCardChanged: if (!_syncing) _call("set", ["videoCard", videoCard])
     onOwnTitleBarChanged: if (!_syncing) _call("set", ["ownTitleBar", ownTitleBar])
     // The login entry can fail to save: the core then turns the switch back
     // off, and the next poll shows it.
@@ -152,11 +162,21 @@ QtObject {
     // With the id of the one shown there: the list may have changed since.
     function setMic(id, index) { return _call("setMic", [id, index, String(_micIds[index] || "")]) === true }
     function setOutput(id, index) { return _call("setOutput", [id, index, String(_outputIds[index] || "")]) === true }
+    function setHear(id, on, level) { return _call("setHear", [id, !!on, Number(level)]) === true }
     function setPaused(id, on) { return _call("setPaused", [id, !!on]) === true }
     function playAgain(id) { return _call("playAgain", [id]) === true }
     function newKey() { return _call("newKey", []) === true }
     function remove(id) { return _call("remove", [id]) === true }
     function rename(newName) { var n = _call("rename", [String(newName)]); return typeof n === "string" ? n : name }
+
+    // ---- Video -------------------------------------------------------------
+    // The part of the app that draws the pictures (see VideoWindow.qml).
+    readonly property url videoSource: Qt.resolvedUrl("VideoPicture.qml")
+    function videoThings() { return _ask("videoThings", []) || null }
+    function videoStart(id, what, thing) { var v = _call("videoStart", [id, String(what), String(thing)]); return typeof v === "string" ? v : "That didn't work. Try again." }
+    function videoStop(id) { return _call("videoStop", [id]) === true }
+    function videoWatch(id, on) { return _call("videoWatch", [id, !!on]) === true }
+    function videoQuality(id, rows, rate, sharp) { return _call("videoQuality", [id, Number(rows), Number(rate), !!sharp]) === true }
 
     // ---- Meters ------------------------------------------------------------
     property int levelTick: 0

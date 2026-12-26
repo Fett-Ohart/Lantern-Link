@@ -321,6 +321,11 @@ pub struct LinkStats {
     /// How much sound is held back before playing, in ms. It grows when the
     /// connection is uneven and shrinks again when it settles.
     pub buffer_ms: f64,
+    /// Seconds of the last two minutes in which sound came unevenly, and the
+    /// longest it was ever held up on the way, in ms. Not in the other PC's
+    /// reports.
+    pub stalls: u64,
+    pub stall_ms_max: f64,
 }
 
 /// Counts for the whole copy, not one PC.
@@ -337,6 +342,9 @@ pub struct LinkTotals {
     /// Lantern Link packets from a copy that speaks another version of
     /// Link (an older or newer app), dropped unread.
     pub other_version: u64,
+    /// Hellos that came in from the open internet (another home), answered
+    /// or not: shows whether a PC there gets through to this one at all.
+    pub far_hellos: u64,
 }
 
 /// The interface every Link transport implements.

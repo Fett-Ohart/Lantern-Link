@@ -54,6 +54,13 @@ QtObject {
     // (Hebrew, Arabic) doesn't turn the whole line around. Missing names read
     // "the other PC".
     function pcName(s) { return "\u2068" + (s ? String(s) : "the other PC") + "\u2069" }
+    // A style color (the styles hold them as "#rrggbb" text) at a given
+    // strength, for hover and selected tints. Reading .r off the text itself
+    // gives 0, which made every tint black.
+    function tint(c, a) {
+        var k = Qt.darker(c, 1.0)
+        return Qt.rgba(k.r, k.g, k.b, a)
+    }
     // Minutes and seconds left, as 4:05.
     function clock(secs) {
         var s = Math.max(0, Math.floor(Number(secs) || 0))
