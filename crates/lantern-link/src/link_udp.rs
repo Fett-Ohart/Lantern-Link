@@ -284,6 +284,16 @@ pub(crate) struct Buffer {
     played_at: u64,
 }
 
+/// One block is left out: the next one starts as that one would have and
+/// turns into itself on the way, so the sound has no edge where it was cut.
+fn blend(left_out: &Block, next: &mut Block) {
+    let frames = (next.samples.len() / 2).max(1) as f32;
+    for (i, (n, o)) in (next.samples.iter_mut()).zip(&left_out.samples).enumerate() {
+        let part = (i / 2) as f32 / frames;
+        *n = (f32::from(*o) * (1.0 - part) + f32::from(*n) * part).round() as i16;
+    }
+}
+
 /// How far behind playing may get and still catch up block by block (100 ms).
 const CATCH_UP_US: u64 = 20 * BLOCK_US;
 /// Sound that comes back later than this after running dry (0.5 s) had been
@@ -596,9 +606,11 @@ impl Buffer {
             self.since_check = 0;
         }
         let n = self.next.unwrap();
-        if skip && self.blocks.remove(&n).is_some() {
+        let mut skipped = None;
+        if skip && let Some(b) = self.blocks.remove(&n) {
             self.stats.trimmed += 1;
             self.next = Some(n.wrapping_add(1));
+            skipped = Some(b);
         }
         let n = self.next.unwrap();
         // Blocks from before this turn can never be played (the sender
@@ -616,7 +628,10 @@ impl Buffer {
             self.next = Some(k);
         }
         let n = self.next.unwrap();
-        if let Some(b) = self.blocks.remove(&n) {
+        if let Some(mut b) = self.blocks.remove(&n) {
+            if let Some(old) = skipped {
+                blend(&old, &mut b);
+            }
             self.next = Some(n.wrapping_add(1));
             self.stats.played += 1;
             self.run_played += 1;
@@ -4102,6 +4117,29 @@ mod tests {
         // Sound for 9 s, none for 3 s, over and over.
         let (buf, _) = played_for_real(120, 0, |t| (t / 1_000_000 % 12 < 9).then_some(t + 3_000));
         assert!(buf.target <= TARGET_DEPTH + 2, "{}", buf.target);
+    }
+
+    /// Catching up leaves out a block, and nobody hears an edge: a pure tone
+    /// never moves more between two samples than the tone itself does.
+    #[test]
+    fn a_left_out_block_has_no_edge() {
+        let tone = |i: u32| (f64::from(i) * 440.0 * std::f64::consts::TAU / 48_000.0).sin();
+        let mut buf = Buffer::default();
+        for seq in 0..40u32 {
+            let mut b = demo_block(seq, u64::from(seq) * BLOCK_US);
+            for (i, s) in b.samples.iter_mut().enumerate() {
+                *s = (tone(seq * 240 + i as u32 / 2) * 20_000.0).round() as i16;
+            }
+            buf.push(b);
+        }
+        let mut left = Vec::new();
+        while let Some(b) = buf.play(40 * BLOCK_US, 0) {
+            left.extend(b.samples.iter().step_by(2).map(|s| i32::from(*s)));
+        }
+        assert!(buf.stats.trimmed > 0, "{:?}", buf.stats);
+        let most = left.windows(2).map(|w| (w[1] - w[0]).abs()).max().unwrap();
+        // The tone's own steepest step is 1,152; blending adds a little.
+        assert!(most < 1_400, "a step of {most}");
     }
 
     #[test]
