@@ -128,7 +128,7 @@ def hero(w, h, icon_size, title_size, tag_size, show_pcs):
     text_x = cx + icon_size + w * 0.03
     title_y = h * 0.47
     tag_y = title_y + tag_size * 1.75
-    p, _ = pill(text_x, tag_y + tag_size * 1.1, "Early · not released yet · Free software (GPL-3.0)", round(tag_size * 0.7))
+    p, _ = pill(text_x, tag_y + tag_size * 1.1, "For Linux and Windows · Free software (GPL-3.0)", round(tag_size * 0.7))
     pcs = ""
     if show_pcs:
         pw = 120
@@ -147,7 +147,7 @@ def hero(w, h, icon_size, title_size, tag_size, show_pcs):
   <circle cx="{cx + icon_size / 2:.1f}" cy="{title_y - title_size * 0.3:.1f}" r="{icon_size * 0.95:.1f}" fill="url(#halo)"/>
   {icon(cx, title_y - title_size * 0.3 - icon_size / 2, icon_size)}
   {t(text_x, title_y, "Lantern Link", title_size, 700)}
-  {t(text_x, tag_y, "Send sound between your own PCs, paired with a code", tag_size, 500, "#b9c0e8")}
+  {t(text_x, tag_y, "Sound, video and files between your own PCs", tag_size, 500, "#b9c0e8")}
   {p}
 </svg>
 '''

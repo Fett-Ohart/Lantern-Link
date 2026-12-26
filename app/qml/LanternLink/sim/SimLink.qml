@@ -63,7 +63,7 @@ QtObject {
     // A plain sentence when Link can't run (its network port is taken, say).
     property string trouble: ""
     property bool keyDamaged: false
-    property string version: "0.1.0"
+    property string version: "1.0.0"
     property bool videoCard: true
     property bool videoCardThere: true           // this PC has a graphics card that may make AV1
     property string videoCardNote: ""            // why it was switched off
@@ -161,8 +161,9 @@ QtObject {
 
     // ---- Video -----------------------------------------------------------
     // out: "" | "opening" | "waiting" | "on"; what, offered: "screen" |
-    // "window" | "camera". There's no picture here: videoSource is empty.
-    readonly property string videoSource: ""
+    // "window" | "camera". There's no picture here: videoSource is
+    // empty (tools/app_shots.py puts one there).
+    property string videoSource: ""
     property bool simDesktopAsks: false          // like Wayland: the desktop asks which screen or window
     property var simCameras: [ { id: "c1", label: "Desk camera" } ]
     property string simVideoTrouble: ""          // what Start showing answers

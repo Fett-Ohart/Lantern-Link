@@ -34,7 +34,8 @@ The window alone, on the pretend backend:
     pip install PySide6-Essentials          # Qt 6.5 or newer
     python3 tools/run_window.py              # --style ember|daylight|console, --windows, --welcome
     python3 -m unittest discover -s tests/ui -v
-    python3 tools/app_shots.py assets/app    # remakes the pictures in assets/app
+    python3 tools/app_shots.py assets/app    # remakes the pictures in assets/app (not the Windows one)
+    python3 tools/app_shots.py --page FOLDER SCREEN.png   # larger ones for the itch.io page
 
 The tests and the pictures run with no screen (Qt's offscreen platform), and
 they fail if the window prints any QML or JavaScript warning.

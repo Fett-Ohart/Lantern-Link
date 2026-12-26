@@ -50,8 +50,18 @@ def plain(v):
 
 def wait(ms):
     loop = QEventLoop()
-    QTimer.singleShot(ms, loop.quit)
+    done = []
+    QTimer.singleShot(ms, lambda: (done.append(1), loop.quit()))
     loop.exec()
+    if done:
+        return
+    # The window quit the app (Qt.exit). No main loop runs here, so Qt would
+    # stay in "quitting" and end every later wait at once. Running the main
+    # loop once for a moment clears that.
+    QTimer.singleShot(0, app().quit)
+    app().exec()
+    if not done:
+        loop.exec()
 
 
 class Window:
