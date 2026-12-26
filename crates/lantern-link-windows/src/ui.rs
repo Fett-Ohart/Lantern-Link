@@ -2315,6 +2315,9 @@ struct App {
     /// What the window last showed about files with a PC (coming in or
     /// not), and since when.
     files_said: HashMap<(String, bool), (String, Instant)>,
+    /// Questions about files that came too soon after the last message: a
+    /// PC and what waits there, told once the 20 seconds are over.
+    files_later: HashMap<String, String>,
     /// When files last came, went or ended.
     files_moved: Option<Instant>,
 }
@@ -2979,13 +2982,17 @@ impl App {
     }
 
     /// The same message about a PC, once in 20 seconds at most, however
-    /// often that PC changes its mind.
-    fn tell_once(&mut self, key: String, title: &str, text: &str, always: bool) {
+    /// often that PC changes its mind. False when it came too soon.
+    fn tell_once(&mut self, key: String, title: &str, text: &str, always: bool) -> bool {
         let now = Instant::now();
         let again = |t: &Instant| now.duration_since(*t) >= Duration::from_secs(20);
-        if self.told.get(&key).is_none_or(again) && self.tell(title, text, always) {
+        if !self.told.get(&key).is_none_or(again) {
+            return false;
+        }
+        if self.tell(title, text, always) {
             self.told.insert(key, now);
         }
+        true
     }
 
     /// A small message by the clock, only while the window isn't in front
@@ -4119,6 +4126,7 @@ pub fn run() -> i32 {
             drops: Vec::new(),
             files_problem: Default::default(),
             files_said: HashMap::new(),
+            files_later: HashMap::new(),
             files_moved: None,
         });
         app.make_fonts();

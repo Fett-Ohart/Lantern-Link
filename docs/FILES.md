@@ -22,7 +22,8 @@ Link core.
   its check sum fits. Stopped or broken files are deleted, and one that a
   crash or a power cut left is deleted at the next start, or with a later
   transfer to that folder. The program that writes one keeps it locked, so
-  two programs on one PC leave each other's alone.
+  two programs on one PC leave each other's alone. If somebody renames the
+  folder in the middle, an empty ".part" file can stay in it.
 - **Only what was asked about.** The files that come must have the names and
   sizes the question had (as many as it could tell), or nothing is saved.
 - **Nothing is opened.** Lantern Link never starts what came. Only save files

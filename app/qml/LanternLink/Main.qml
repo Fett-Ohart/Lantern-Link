@@ -218,8 +218,12 @@ ApplicationWindow {
     }
     // Files: a question that waits, and how it ended, each told once.
     property var filesOf: ({})
+    // A question came too soon after the last one: looked at again until
+    // it's told, also when nothing else changes.
+    property bool filesHeld: false
+    Timer { interval: 1000; repeat: true; running: window.filesHeld; onTriggered: window.followFiles() }
     function followFiles() {
-        var said = {}
+        var said = {}, held = false
         for (var i = 0; link && i < link.peers.length; i++) {
             var p = link.peers[i], f = p.files || ({}), ways = ["into", "out"]
             for (var k = 0; k < 2; k++) {
@@ -229,12 +233,13 @@ ApplicationWindow {
                 if (said[key] === filesOf[key]) continue
                 if (ways[k] === "into" && s.state === "asking") {
                     // Too soon after the last one: told once that's over.
-                    if (!tellOnce(key + ":ask", s.title, "Open Lantern Link to say yes or no.", page !== 0)) said[key] = filesOf[key]
+                    if (!tellOnce(key + ":ask", s.title, "Open Lantern Link to say yes or no.", page !== 0)) { said[key] = filesOf[key]; held = true }
                 }
                 else if (s.state === "done" || s.state === "no" || (s.state === "failed" && filesOf[key] !== undefined)) tell(s.title, s.state === "done" && ways[k] === "into" ? (s.where ? "In " + s.where + "." : "") : "")
             }
         }
         filesOf = said
+        filesHeld = held
     }
     function videoWords(p, what, its, a) { return (p.name || "The other PC") + " " + (what === "window" ? a : its) + " " + (what === "window" ? "window" : what) }
     // A small desktop message, only while the window isn't in front (or

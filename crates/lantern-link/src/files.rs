@@ -496,8 +496,12 @@ struct Saving {
 
 impl Drop for Saving {
     fn drop(&mut self) {
-        if self.file.take().is_some() {
-            let _ = std::fs::remove_file(&self.temp);
+        if let Some(file) = self.file.take()
+            && std::fs::remove_file(&self.temp).is_err()
+        {
+            // Its folder was moved or renamed meanwhile: what's left there
+            // takes no space.
+            let _ = file.set_len(0);
         }
     }
 }

@@ -571,18 +571,32 @@ impl App {
                 let key = (id.clone(), incoming);
                 let is = format!("{}:{state}", sv(side, "batch"));
                 let was = self.files_said.get(&key);
-                if let Some(was) = was.filter(|w| w.0 == is) {
-                    said.insert(key, was.clone());
-                    continue;
-                }
+                let held = incoming && self.files_later.get(&id) == Some(&is);
                 let known = was.is_some();
-                said.insert(key, (is, Instant::now()));
+                match was.filter(|w| w.0 == is) {
+                    Some(was) => {
+                        said.insert(key, was.clone());
+                        if !held {
+                            continue;
+                        }
+                    }
+                    None => {
+                        said.insert(key, (is.clone(), Instant::now()));
+                        if incoming {
+                            self.files_later.remove(&id);
+                        }
+                    }
+                }
                 let title = sv(side, "title");
                 match state {
                     "asking" if incoming => {
                         let always = self.page != Page::Pcs;
                         let t = "Open Lantern Link to say yes or no.";
-                        self.tell_once(format!("{id}:files"), title, t, always);
+                        if self.tell_once(format!("{id}:files"), title, t, always) {
+                            self.files_later.remove(&id);
+                        } else {
+                            self.files_later.insert(id, is);
+                        }
                     }
                     "done" if incoming => {
                         let t = format!("In {}.", sv(side, "where"));
