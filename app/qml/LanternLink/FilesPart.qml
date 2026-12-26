@@ -174,7 +174,7 @@ Column {
         visible: !f.incoming && f.peer.online === true && f.files.old === true
         x: f.inX; width: Math.min(600, f.roomW - x)
         wrapMode: Text.WordWrap; font.pixelSize: 12; color: f.t.dim
-        text: "To send files to " + f.pcName + ", update Lantern Link there."
+        text: "To send files to " + f.pcName + ", update Lantern Link or Lantern Audio there."
     }
     Note {
         objectName: "files:" + f.pid + (f.incoming ? ":in" : "") + ":problem"

@@ -291,7 +291,7 @@ class Window_(unittest.TestCase):
         wait(40)
         self.assertFalse(w.find("files:p1:send").isVisible())
         self.assertFalse(w.find("files:p1:droparea").property("enabled"))
-        self.assertIn("update Lantern Link there", w.find("files:p1:cant").property("text"))
+        self.assertIn("update Lantern Link or Lantern Audio there", w.find("files:p1:cant").property("text"))
 
     def test_a_size_larger_than_the_screen_says_so(self):
         w = self.w
@@ -536,7 +536,7 @@ class Window_(unittest.TestCase):
         self.assertFalse(w.find("video:p1:cant").isVisible(), "not known yet")
         w.call(w.link, "_video", "p1", {"can": False, "old": True}); wait(40)
         self.assertFalse(w.find("choice:video:p1:screen").isVisible())
-        self.assertIn("update Lantern Link there", w.find("video:p1:cant").property("text"))
+        self.assertIn("update Lantern Link or Lantern Audio there", w.find("video:p1:cant").property("text"))
         self.assertTrue(w.find("video:p1:cant").isVisible())
 
     # ---- another home ------------------------------------------------------

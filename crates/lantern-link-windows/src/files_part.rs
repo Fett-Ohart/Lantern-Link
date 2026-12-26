@@ -399,7 +399,7 @@ pub(super) fn to_it(c: &mut Ctx, v: &View, p: &Value, name: &str, x: f32, y: f32
         cy += 36.0 + 14.0;
     }
     if b(p, "online") && b(f, "old") {
-        let t = format!("To send files to {name}, update Lantern Link there.");
+        let t = format!("To send files to {name}, update Lantern Link or Lantern Audio there.");
         cy += c.note(&t, "", Tone::Plain, lx, cy, lw.min(600.0), 12.0) + 14.0;
     }
     if v.files_problem.0 == id {
@@ -505,7 +505,7 @@ impl App {
                 let why = if !b(&p, "online") {
                     format!("{name} isn't on right now, so nothing was sent.")
                 } else if b(&p["files"], "old") {
-                    format!("To send files to {name}, update Lantern Link there.")
+                    format!("To send files to {name}, update Lantern Link or Lantern Audio there.")
                 } else if sv(&p["files"]["out"], "state").is_empty()
                     || matches!(sv(&p["files"]["out"], "state"), "done" | "no" | "failed")
                 {

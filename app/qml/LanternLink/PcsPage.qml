@@ -110,7 +110,7 @@ Page {
         Column {
             width: parent.width; spacing: 12
             Txt { text: "No PCs paired yet"; font.pixelSize: 16; font.weight: Font.Bold }
-            Note { width: parent.width; text: "Open Lantern Link on your other PC, then pair the two with a six-digit code." }
+            Note { width: parent.width; text: "Open Lantern Link on your other PC (or turn on Link in Lantern Audio there), then pair the two with a six-digit code." }
             PillButton { id: addBtn; objectName: "pcs:add"; text: "Add a PC"; primary: true; icon: "add"; onClicked: pg.addPc() }
         }
     }

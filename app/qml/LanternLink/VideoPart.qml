@@ -139,7 +139,7 @@ Column {
         visible: v.peer.online === true && v.peer.paused !== true && v.video.old === true
         x: v.inX; width: Math.min(600, v.roomW - x)
         wrapMode: Text.WordWrap; font.pixelSize: 12; color: v.t.dim
-        text: "To show video to " + v.pcName + ", update Lantern Link there."
+        text: "To show video to " + v.pcName + ", update Lantern Link or Lantern Audio there."
     }
     Note {
         objectName: "video:" + v.pid + ":note"

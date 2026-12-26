@@ -830,6 +830,9 @@ fn removing_a_pc_tells_the_other_one() {
             .unwrap_or_default()
             .contains("Desk PC")
     );
+    // And it says why the PC is gone from its list.
+    let said = snap(&b)["trouble"].as_str().unwrap().to_string();
+    assert!(said.starts_with("Desk PC removed this PC"), "{said}");
 }
 
 #[test]

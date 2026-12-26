@@ -81,7 +81,7 @@ Page {
             Txt {
                 objectName: "add:where"
                 font.pixelSize: parent.reaching ? 14 : 22; font.weight: parent.reaching ? Font.Normal : Font.Bold
-                text: parent.reaching ? "Reaching " + Theme.pcName(pg.link ? pg.link.pairWith : "") + ". Check that Lantern Link is open there."
+                text: parent.reaching ? "Reaching " + Theme.pcName(pg.link ? pg.link.pairWith : "") + ". Check that Lantern Link is open there, or turned on in Lantern Audio."
                                       : "Go to " + Theme.pcName(pg.link ? pg.link.pairWith : "") + " and type this code there:"
                 color: parent.reaching ? pg.t.dim : pg.t.text; width: parent.width; wrapMode: Text.Wrap
             }
@@ -153,7 +153,7 @@ Page {
                 width: parent.width
                 visible: pg.link ? pg.link.homeOn : false
                 text: (pg.link && pg.link.found.length === 0 ? "No other PCs found yet." : "Don't see it?")
-                      + " Open Lantern Link on that PC and check it's on the same home network. Or type its address on your home network:"
+                      + " Open Lantern Link on that PC (or turn on Link in Lantern Audio there) and check it's on the same home network. Or type its address on your home network:"
             }
             Row {
                 spacing: 8

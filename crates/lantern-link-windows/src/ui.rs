@@ -1457,7 +1457,7 @@ fn video_part(c: &mut Ctx, v: &View, p: &Value, name: &str, x: f32, y: f32, w: f
             return cy + 4.0 - y;
         }
         return c.note(
-            &format!("To show video to {name}, update Lantern Link there."),
+            &format!("To show video to {name}, update Lantern Link or Lantern Audio there."),
             "",
             Tone::Plain,
             lx,
@@ -1837,7 +1837,7 @@ fn pcs_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
             );
             cy += 24.0 + 12.0;
             cy += c.note(
-                "Open Lantern Link on your other PC, then pair the two with a six-digit code.",
+                "Open Lantern Link on your other PC (or turn on Link in Lantern Audio there), then pair the two with a six-digit code.",
                 "",
                 Tone::Plain,
                 x,
@@ -1899,7 +1899,7 @@ fn add_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
                 let mut cy = y;
                 cy += c.text(&format!("Pair with {with}"), x, cy, w, 15.0, Weight::Bold, TEXT) + 14.0;
                 let line = if reaching {
-                    format!("Reaching {with}. Check that Lantern Link is open there.")
+                    format!("Reaching {with}. Check that Lantern Link is open there, or turned on in Lantern Audio.")
                 } else {
                     format!("Go to {with} and type this code there:")
                 };
@@ -1983,7 +1983,7 @@ fn add_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
                 }
                 if home {
                     let lead = if found.is_empty() { "No other PCs found yet." } else { "Don't see it?" };
-                    cy += c.note(&format!("{lead} Open Lantern Link on that PC and check it's on the same home network. In Windows, that network has to be set to Private (Settings, Network & internet), on both PCs. Or type its address on your home network:"), "", Tone::Plain, x, cy, w, 13.0) + 14.0;
+                    cy += c.note(&format!("{lead} Open Lantern Link on that PC (or turn on Link in Lantern Audio there) and check it's on the same home network. In Windows, that network has to be set to Private (Settings, Network & internet), on both PCs. Or type its address on your home network:"), "", Tone::Plain, x, cy, w, 13.0) + 14.0;
                     c.field(Field::Address, x, cy, 260.0_f32.min(w - 110.0), 38.0);
                     c.pill("Connect", "", false, x + 260.0_f32.min(w - 110.0) + 8.0, cy + 1.0, 36.0, Act::Connect);
                     cy += 38.0 + 14.0;

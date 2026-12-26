@@ -47,6 +47,9 @@ mod files;
 mod video;
 pub use video::{Watched, picture};
 
+/// How long it's said that another PC removed this one (10 minutes).
+const REMOVED_FOR_US: u64 = 600_000_000;
+
 /// A moved slider is saved this long after its last move (1 s).
 const SAVE_SLIDER_US: u64 = 1_000_000;
 
@@ -220,6 +223,8 @@ struct State {
     link: Option<UdpLink>,
     /// Why Link isn't running, in plain words ("" when it is or is off).
     trouble: String,
+    /// A PC that removed this one, and until when that's said.
+    removed: Option<(String, u64)>,
     /// Said until a PC is paired: what was found lost when it started ("":
     /// nothing).
     lost: &'static str,
@@ -1292,6 +1297,7 @@ impl State {
                     self.speakers.remove(&id);
                 }
                 if ours {
+                    self.removed = None;
                     self.pair.step = Step::Done;
                     self.pair.with = clean_name(&name);
                     self.pair.code.clear();
@@ -1300,7 +1306,9 @@ impl State {
             }
             LinkEvent::Forgotten(id) => {
                 // The other PC removed this one: forget it here too.
-                if self.saved.iter().any(|p| p.id() == id) {
+                if let Some(p) = self.saved.iter().find(|p| p.id() == id) {
+                    let name = clean_name(&p.name);
+                    self.removed = Some((name, self.now() + REMOVED_FOR_US));
                     self.saved.retain(|p| p.id() != id);
                     self.save_pcs();
                 }
@@ -1574,6 +1582,9 @@ impl State {
             KEY_LOST.into()
         } else if !self.lost.is_empty() {
             self.lost.into()
+        } else if let Some((name, _)) = self.removed.as_ref().filter(|(_, until)| self.now() < *until) {
+            let name = if name.is_empty() { "A paired PC" } else { name };
+            format!("{name} removed this PC, so it was removed here too. To link them again, press Add a PC.")
         } else {
             self.login_trouble.clone()
         }
@@ -2719,6 +2730,7 @@ impl Engine {
             looked: None,
             link: None,
             trouble: String::new(),
+            removed: None,
             lost: if damaged { LIST_LOST } else { "" },
             old_key,
             last_problem: if damaged {
