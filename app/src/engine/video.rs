@@ -464,7 +464,7 @@ fn in_front() -> bool {
 
 fn no_video(name: &str) -> String {
     format!(
-        "{name} can't show video yet. Update Lantern Link there, and use the Lantern Link app on it, not the one inside Lantern Audio."
+        "{name} can't show video yet. Update Lantern Link or Lantern Audio there."
     )
 }
 
