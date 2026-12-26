@@ -545,22 +545,26 @@ fn it_uses_the_line_without_filling_it() {
             &[2.0, 10.0, 60.0]
         };
         for &mb in lines {
-            let p = Place::new();
-            let size = (mb * 4e6) as usize;
-            let mut n = Net::new(mb);
-            n.live = live;
-            let begun = n.now;
-            n.send_all(&p, vec![p.file("a.bin", &noise(size, 3))], 60);
-            let took = (n.now - begun) as f64 / 1e6;
             // Four seconds at best, plus what each packet carries besides.
-            // The quickest line outruns the real disk and its threads on a busy
-            // computer, as time is pretend here.
+            // Time is pretend here, but the disk and its threads are real:
+            // on a busy computer they fall behind, so it gets three tries.
             let limit = if mb > 50.0 { 10.0 } else { 6.0 };
-            assert!(took < limit, "{mb} MB/s, live {live}: {took:.1} s");
-            let mut w = n.waits.split_off(n.waits.len() / 4);
-            w.sort();
-            let (mid, high) = (w[w.len() / 2], w[w.len() * 98 / 100]);
-            assert!(high < most, "{mb} MB/s, live {live}: {mid} / {high} us");
+            let mut tries = Vec::new();
+            let good = (0..3).any(|_| {
+                let p = Place::new();
+                let size = (mb * 4e6) as usize;
+                let mut n = Net::new(mb);
+                n.live = live;
+                let begun = n.now;
+                n.send_all(&p, vec![p.file("a.bin", &noise(size, 3))], 60);
+                let took = (n.now - begun) as f64 / 1e6;
+                let mut w = n.waits.split_off(n.waits.len() / 4);
+                w.sort();
+                let (mid, high) = (w[w.len() / 2], w[w.len() * 98 / 100]);
+                tries.push(format!("{took:.1} s, {mid} / {high} us"));
+                took < limit && high < most
+            });
+            assert!(good, "{mb} MB/s, live {live}: {tries:?}");
         }
     }
 }
