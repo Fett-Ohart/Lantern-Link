@@ -174,6 +174,29 @@ pub fn gap_fill(
     }
 }
 
+/// The frames had so far, lined up with the PC's clock whenever Windows sends
+/// some. A sound device's own clock runs a little slower or faster than the
+/// PC's, which adds up over hours and would look like a gap, or hide one.
+/// `got` counts what came, silence filled in included; a little ahead (sound
+/// that came late, after its gap was filled) stays counted. It moves only a
+/// little with each packet: when several are read at once, after a hold-up,
+/// the later ones bring what the first seems to lack.
+pub fn line_up(since_start: std::time::Duration, rate: u64, got: u64) -> u64 {
+    let expected = since_start.as_micros() as u64 * rate / 1_000_000;
+    if got < expected {
+        (got + rate / 10_000 + 1).min(expected)
+    } else {
+        got.min(expected + rate / 5)
+    }
+}
+
+/// The six digits of a pairing code pasted from a chat ("123 456"). None if
+/// the text isn't one.
+pub fn pasted_code(text: &str) -> Option<String> {
+    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+    (digits.len() == 6).then_some(digits)
+}
+
 /// A gap longer than this isn't quiet music: the PC slept, or was stuck.
 /// The recording is opened afresh then, rather than sending hours of
 /// silence at once.
@@ -206,6 +229,22 @@ pub fn wav_bytes(samples: &[i16]) -> Vec<u8> {
 /// Link's sound (48,000 a second, left and right, 16-bit) made ready for
 /// an output that wants another rate, channel count or sample kind. The
 /// other direction from `Converter`.
+/// The least sound that was waiting since the last look back (see
+/// [`Spreader::settle`]).
+pub struct Settle {
+    since: std::time::Duration,
+    low: usize,
+}
+
+impl Default for Settle {
+    fn default() -> Settle {
+        Settle {
+            since: std::time::Duration::ZERO,
+            low: usize::MAX,
+        }
+    }
+}
+
 pub struct Spreader {
     fmt: Format,
     /// Link frames per output frame.
@@ -242,6 +281,24 @@ impl Spreader {
     pub fn keep_newest(&mut self, frames: usize) {
         while self.held.len() > frames.max(2) {
             self.held.pop_front();
+        }
+    }
+
+    /// Work off sound that has been waiting for nothing: call with every
+    /// look, after taking what there was room for. If more than 10 ms were
+    /// never needed for a whole second (the output took a moment to open, or
+    /// the PC was busy), all but 5 ms of that is left out, so it isn't heard
+    /// late from then on.
+    pub fn settle(&mut self, s: &mut Settle, now: std::time::Duration) {
+        s.low = s.low.min(self.held.len());
+        if now.saturating_sub(s.since) >= std::time::Duration::from_secs(1) {
+            if s.low > RATE as usize / 100 {
+                self.keep_newest(self.held.len() - s.low + RATE as usize / 200);
+            }
+            *s = Settle {
+                since: now,
+                low: usize::MAX,
+            };
         }
     }
 
@@ -298,6 +355,30 @@ mod tests {
             .iter()
             .flat_map(|(l, r)| l.to_le_bytes().into_iter().chain(r.to_le_bytes()))
             .collect()
+    }
+
+    #[test]
+    fn sound_that_piled_up_while_the_output_opened_is_worked_off() {
+        // 120 ms came before the output was there; from then on 5 ms come
+        // and go at a time.
+        let run = |piled: usize| {
+            let mut sp = Spreader::new(Format {
+                rate: 48_000,
+                channels: 2,
+                kind: SampleKind::F32,
+            });
+            let mut settle = Settle::default();
+            sp.push(&vec![0; piled * 2]);
+            for i in 0..800u64 {
+                sp.push(&[0; 480]);
+                sp.take(240);
+                sp.settle(&mut settle, std::time::Duration::from_millis(i * 5));
+            }
+            sp.waiting()
+        };
+        assert!(run(48 * 120) <= 48 * 11, "{}", run(48 * 120));
+        // A small cushion stays as it is.
+        assert_eq!(run(48 * 8), 48 * 8);
     }
 
     #[test]
@@ -409,6 +490,41 @@ mod tests {
             assert!(got <= ms * 44_100 / 1000);
         }
         assert!(got >= 59_900 * 44_100 / 1000, "{got}");
+    }
+
+    /// A microphone that runs for a day on a slightly slow or fast clock,
+    /// then sends nothing for 40 ms: only that is filled.
+    #[test]
+    fn a_days_drift_is_no_gap() {
+        use std::time::Duration as D;
+        for rate in [47_995u64, 48_005] {
+            let mut got = 0u64;
+            for ms in (10..86_400_000u64).step_by(10) {
+                got = line_up(D::from_millis(ms), 48_000, got + rate / 100 + u64::from(ms / 10 % 100 < rate % 100));
+            }
+            let fill = gap_fill(D::from_millis(86_400_030), D::from_millis(40), 48_000, got);
+            assert!(fill <= 48 * 40, "{fill}");
+            // And a real pause is still filled, soon after it began.
+            assert!(gap_fill(D::from_millis(86_400_500), D::from_millis(510), 48_000, got) > 48 * 250);
+        }
+        // A packet that came late, after its gap was filled, isn't filled
+        // for twice.
+        assert_eq!(line_up(D::from_millis(1000), 48_000, 48_960), 48_960);
+        // Held up for 150 ms, then all its packets read at once: hardly ahead.
+        let mut got = 48_000;
+        for _ in 0..15 {
+            got = line_up(D::from_millis(1150), 48_000, got + 480);
+        }
+        assert!(got < 48 * 1152, "{got}");
+    }
+
+    #[test]
+    fn a_code_pasted_from_a_chat() {
+        assert_eq!(pasted_code("123 456").as_deref(), Some("123456"));
+        assert_eq!(pasted_code(" 123-456\r\n").as_deref(), Some("123456"));
+        assert_eq!(pasted_code("the code: 123456").as_deref(), Some("123456"));
+        assert_eq!(pasted_code("12345"), None);
+        assert_eq!(pasted_code("1234567"), None);
     }
 
     #[test]

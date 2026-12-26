@@ -123,7 +123,7 @@ fn record(what: What, shared: Arc<Shared>) {
                 } else {
                     conv.push(bytes, frames);
                 }
-                got += frames as u64;
+                got = convert::line_up(start.elapsed(), rate, got + frames as u64);
                 last_packet = Instant::now();
             });
             if let Err(e) = r {
@@ -184,6 +184,8 @@ fn play(output: String, shared: Arc<Shared>) {
             }
         };
         let mut sp = Spreader::new(out.format);
+        let mut settle = convert::Settle::default();
+        let start = Instant::now();
         let ahead_of = |out: &wasapi::Render| {
             let ahead = (u64::from(out.format.rate) * PLAY_AHEAD_MS / 1000) as u32;
             ahead.min(out.buffer_frames)
@@ -222,6 +224,7 @@ fn play(output: String, shared: Arc<Shared>) {
                     return;
                 }
             }
+            sp.settle(&mut settle, start.elapsed());
             std::thread::sleep(Duration::from_millis(3));
         }
     });

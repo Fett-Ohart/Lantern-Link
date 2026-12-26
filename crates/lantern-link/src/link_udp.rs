@@ -27,6 +27,10 @@ use crate::lock::{Handshake, KEY_LEN, Lock, Pairing, PretendLock, ReplayWindow, 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{SocketAddr, UdpSocket};
 
+/// Two measurements of the other PC's clock this far apart: it was set, or
+/// that PC slept.
+const CLOCK_JUMP_US: u64 = 1_000_000;
+
 const MAGIC: &[u8; 4] = b"LLNK";
 /// 2: packets locked with the lock in lock.rs (version 1 had the stand-in
 /// pairing and is refused).
@@ -57,6 +61,8 @@ const DELAY_BLOCKS: u64 = 400;
 const MAX_GAP: u32 = 200;
 /// How often paired copies measure the round trip, and report what they hear.
 const PING_US: u64 = 250_000;
+/// A delay is shown this long after the last sound it was measured on.
+const DELAY_OLD_US: u64 = 2_000_000;
 const REPORT_US: u64 = 1_000_000;
 /// Round-trip measurements kept; the quickest is used for the clock difference.
 const PING_KEEP: usize = 24;
@@ -193,6 +199,8 @@ pub(crate) struct Buffer {
     pub(crate) stats: LinkStats,
     /// Blocks the shown delay is averaged over so far (see DELAY_BLOCKS).
     delay_count: u64,
+    /// When a block was last played.
+    played_at: u64,
     /// Blocks to hold back before playing; adapts to the connection.
     target: usize,
     /// Blocks played since the last time the sound ran dry.
@@ -212,7 +220,24 @@ pub(crate) struct Buffer {
     since_raise: u64,
     /// Turns still to wait (playing nothing) after holding back was raised.
     stall: u64,
+    /// When the next block is due on this PC's clock (see `play_due`), and
+    /// 0 while nothing is playing.
+    due: u64,
+    /// When it last ran dry, and the wait and calm needed before that.
+    dry: Option<(u64, usize, u64)>,
+    /// Turns to stretch a little, because hardly any sound is waiting.
+    stretch: u64,
 }
+
+/// How far behind playing may get and still catch up block by block (100 ms).
+const CATCH_UP_US: u64 = 20 * BLOCK_US;
+/// Sound that comes back later than this after running dry (0.5 s) had been
+/// stopped or was cut off: more than any wait here could have covered, so it
+/// says nothing about how much to hold back.
+const STOPPED_US: u64 = 500_000;
+/// One block's time more, spread over this many blocks (0.5 s): a sender
+/// whose clock runs a little slow then never runs this PC dry.
+const STRETCH_BLOCKS: u64 = 100;
 
 /// Blocks per piece of the unevenness memory (60 s), so a stall is still
 /// allowed for one to two minutes later. Wi-Fi tends to stall now and then,
@@ -264,6 +289,7 @@ impl Default for Buffer {
             playing: false,
             stats: LinkStats::default(),
             delay_count: 0,
+            played_at: 0,
             target: TARGET_DEPTH,
             calm: 0,
             calm_needed: CALM_BLOCKS,
@@ -274,6 +300,9 @@ impl Default for Buffer {
             jitter: Jitter::default(),
             since_raise: u64::MAX,
             stall: 0,
+            due: 0,
+            dry: None,
+            stretch: 0,
         };
         b.stats.buffer_ms = b.target_ms();
         b
@@ -349,6 +378,13 @@ impl Buffer {
         }
     }
 
+    /// Start measuring the delay again (the clocks it's measured with moved).
+    fn forget_delay(&mut self) {
+        self.delay_count = 0;
+        self.stats.delay_ms_avg = 0.0;
+        self.stats.delay_ms_max = 0.0;
+    }
+
     fn target_ms(&self) -> f64 {
         (self.target as u64 * BLOCK_US) as f64 / 1000.0
     }
@@ -359,12 +395,69 @@ impl Buffer {
         self.blocks.clear();
         self.next = None;
         self.playing = false;
+        self.due = 0;
+    }
+
+    /// A new session: the connection may be another one altogether (a cable
+    /// instead of Wi-Fi, a PC that restarted), so what was learned about the
+    /// old one is forgotten and the wait starts small again.
+    fn fresh(&mut self) {
+        self.restart();
+        self.target = TARGET_DEPTH;
+        self.calm = 0;
+        self.calm_needed = CALM_BLOCKS;
+        self.low = usize::MAX;
+        self.since_check = 0;
+        self.jitter = Jitter::default();
+        self.since_raise = u64::MAX;
+        self.stall = 0;
+        self.stretch = 0;
+        self.dry = None;
+        self.stats.buffer_ms = self.target_ms();
+    }
+
+    /// The next block if its time has come, at the sound's real speed: one
+    /// each 5 ms however often this is asked, and a few at once only to catch
+    /// up after a short hold-up. Emptying the buffer as fast as sound arrives
+    /// instead would pass every unevenness of the network on to the speakers,
+    /// and a wait that grew once would never shrink.
+    pub(crate) fn play_due(&mut self, now: u64, offset: i64) -> Option<Block> {
+        if self.due == 0 || now.saturating_sub(self.due) > CATCH_UP_US || self.due > now + CATCH_UP_US {
+            self.due = now;
+        }
+        while now >= self.due {
+            let b = self.play(now, offset);
+            if !self.playing {
+                // Filling up: it starts the moment enough has come.
+                self.due = 0;
+                return None;
+            }
+            self.due += BLOCK_US;
+            if self.stretch > 0 {
+                self.stretch -= 1;
+                self.due += BLOCK_US / STRETCH_BLOCKS;
+            }
+            if b.is_some() {
+                return b;
+            }
+        }
+        None
     }
 
     /// The next block to play, at `now` on this PC's clock. `offset` is the
     /// sending PC's clock minus this one's, once measured.
     pub(crate) fn play(&mut self, now: u64, offset: i64) -> Option<Block> {
         if !self.playing {
+            if let Some((at, target, calm_needed)) = self.dry
+                && !self.blocks.is_empty()
+            {
+                self.dry = None;
+                if now.saturating_sub(at) > STOPPED_US {
+                    self.target = target.max(TARGET_DEPTH);
+                    self.calm_needed = calm_needed;
+                    self.stats.buffer_ms = self.target_ms();
+                }
+            }
             if self.blocks.len() < self.target {
                 return None;
             }
@@ -394,6 +487,11 @@ impl Buffer {
         let mut skip = self.blocks.len() > self.target + TRIM_SLACK;
         if self.since_check >= SETTLE_BLOCKS {
             skip |= self.low > self.target + 1;
+            // Never more than this one waiting: the sender's clock runs a
+            // little slow, or its sound comes later than it did.
+            if self.low <= 1 {
+                self.stretch = STRETCH_BLOCKS;
+            }
             self.low = usize::MAX;
             self.since_check = 0;
         }
@@ -438,6 +536,7 @@ impl Buffer {
             // The delay lately, not since the PCs connected: that average
             // would still show a bad moment an hour later.
             self.delay_count = (self.delay_count + 1).min(DELAY_BLOCKS);
+            self.played_at = now;
             self.stats.delay_ms_avg +=
                 (d - self.stats.delay_ms_avg) / self.delay_count as f64;
             self.stats.delay_ms_max = self.stats.delay_ms_max.max(d);
@@ -448,12 +547,13 @@ impl Buffer {
             // the connection is less even than the buffer allowed for.
             self.stats.underruns += 1;
             self.playing = false;
-            self.calm = 0;
             // Only when sound was being played at its real speed: a caller
             // emptying the buffer all at once (catching up, or a test) says
             // nothing about the connection.
             let real_pace = now.saturating_sub(self.run_start) * 2 >= self.run_played * BLOCK_US;
             if real_pace {
+                self.calm = 0;
+                self.dry = Some((now, self.target, self.calm_needed));
                 self.target = (self.target + 2).min(MAX_TARGET);
                 self.calm_needed = (self.calm_needed * 4).min(CALM_BLOCKS_MAX);
                 self.stats.buffer_ms = self.target_ms();
@@ -1000,12 +1100,14 @@ impl UdpLink {
         self.used_codes.extend(codes.into_iter().map(|c| (c, now)));
     }
 
-    /// The PCs paired with this copy: id, key and name, for saving.
+    /// The PCs paired with this copy: id, key and name, for saving. One is
+    /// paired from the moment `LinkEvent::Paired` says so, whether or not the
+    /// two are in touch right now.
     pub fn pairings(&self) -> Vec<(LinkId, [u8; KEY_LEN], String)> {
         let mut v: Vec<_> = self
             .peers
             .values()
-            .filter(|p| p.ready())
+            .filter(|p| p.ready() || p.info.state == PeerState::Paired)
             .filter_map(|p| Some((p.info.id, p.key?, p.info.name.clone())))
             .collect();
         v.sort_by_key(|(id, _, _)| *id);
@@ -1018,15 +1120,21 @@ impl UdpLink {
     pub fn set_allow_internet(&mut self, on: bool) {
         self.allow_internet = on;
         if !on {
-            let gone: Vec<LinkId> = self
+            self.peers
+                .retain(|_, p| p.key.is_some() || crate::net::allowed(p.addr.ip()));
+            // A paired PC is only let go of, not forgotten: nothing goes to
+            // its address on the internet any more, but when it's at home
+            // it's found and proves itself there like any other.
+            for p in self
                 .peers
-                .iter()
-                .filter(|(_, p)| !crate::net::allowed(p.addr.ip()))
-                .map(|(id, _)| *id)
-                .collect();
-            for id in gone {
-                let _ = self.forget(id);
-                self.peers.remove(&id);
+                .values_mut()
+                .filter(|p| !crate::net::allowed(p.addr.ip()))
+            {
+                p.stop_pairing();
+                p.session = None;
+                p.handshake = None;
+                p.maybe = None;
+                p.info.state = p.resting();
             }
         }
     }
@@ -1768,7 +1876,7 @@ impl UdpLink {
                 p.maybe = None;
                 // A new session: the other PC counts its blocks from
                 // wherever it likes (from 0 if it restarted).
-                p.buffer.restart();
+                p.buffer.fresh();
                 p.new_session();
                 let pkt = packet(
                     me,
@@ -1807,7 +1915,7 @@ impl UdpLink {
                         });
                         p.opened = now;
                         p.heard = now;
-                        p.buffer.restart();
+                        p.buffer.fresh();
                         p.new_session();
                         self.session_up(sender);
                     }
@@ -1933,6 +2041,18 @@ impl UdpLink {
                 // Their clock minus ours, assuming the way there and back
                 // take as long as each other.
                 let offset = (t2 as i128 - (t1 as i128 + now as i128) / 2) as i64;
+                // The other PC slept, or its program started again: its clock
+                // jumped, and what was measured before says nothing now.
+                if !p.pings.is_empty() && offset.abs_diff(p.offset()) > CLOCK_JUMP_US + rtt {
+                    p.pings.clear();
+                    p.buffer.forget_delay();
+                }
+                // No sound comes from there any more: its last delay would
+                // stand there as if it were today's.
+                if now.saturating_sub(p.buffer.played_at) > DELAY_OLD_US {
+                    p.buffer.delay_count = 0;
+                    p.buffer.stats.delay_ms_avg = 0.0;
+                }
                 p.pings.push((rtt, offset));
                 if p.pings.len() > PING_KEEP {
                     p.pings.remove(0);
@@ -2214,6 +2334,15 @@ impl LinkTransport for UdpLink {
         }
         let offset = p.offset();
         p.buffer.play(now_us, offset)
+    }
+
+    fn play_due(&mut self, peer: LinkId, now_us: u64) -> Option<Block> {
+        let p = self.peers.get_mut(&peer)?;
+        if !p.ready() {
+            return None;
+        }
+        let offset = p.offset();
+        p.buffer.play_due(now_us, offset)
     }
 
     fn stats(&self, peer: LinkId) -> LinkStats {
@@ -2967,6 +3096,108 @@ mod tests {
         );
     }
 
+    /// Sound over a network, asked for the way the programs do it (every
+    /// millisecond, as much as is due) and played by a device that takes
+    /// 1024 samples at a time and keeps 40 ms at most, as ours do. `arrive`
+    /// says when a block sent at a time gets here (None: never), and
+    /// `slow` how much slower the sender's clock runs, in millionths. Gives
+    /// the buffer and, per second, the samples that were missing or thrown
+    /// away.
+    fn played_for_real(seconds: u64, slow: i64, arrive: impl Fn(u64) -> Option<u64>) -> (Buffer, Vec<u64>) {
+        const BLOCK: u64 = 240;
+        const PIECE: u64 = 1024;
+        let mut buf = Buffer::default();
+        let mut waiting: Vec<(u64, Block)> = Vec::new();
+        let (mut seq, mut store, mut pieces) = (0u32, 0u64, 0u64);
+        let mut wrong = vec![0u64; seconds as usize];
+        for ms in 0..seconds * 1000 {
+            let now = 1_000_000 + ms * 1000;
+            loop {
+                let made = 1_000_000 + (seq as i64 * (BLOCK_US as i64 * 1_000_000 + BLOCK_US as i64 * slow) / 1_000_000) as u64;
+                if made > now {
+                    break;
+                }
+                if let Some(at) = arrive(made) {
+                    waiting.push((at, demo_block(seq, made)));
+                }
+                seq += 1;
+            }
+            waiting.sort_by_key(|(t, _)| *t);
+            while waiting.first().is_some_and(|(t, _)| *t <= now) {
+                let (_, b) = waiting.remove(0);
+                buf.push_at(b, Some((now, 0)));
+            }
+            while buf.play_due(now, 0).is_some() {
+                store += BLOCK;
+            }
+            while ms * 48 >= pieces * PIECE {
+                pieces += 1;
+                let most = PIECE + 1920;
+                if store > most {
+                    wrong[(ms / 1000) as usize] += store - most;
+                    store = most;
+                }
+                let got = store.min(PIECE);
+                store -= got;
+                wrong[(ms / 1000) as usize] += PIECE - got;
+            }
+        }
+        (buf, wrong)
+    }
+
+    #[test]
+    fn a_hiccup_doesnt_leave_chopped_sound_or_a_long_wait_behind() {
+        // After 10 s everything is held up for 120 ms, once.
+        let hiccup = |t: u64| Some(if (11_000_000..11_120_000).contains(&t) { 11_123_000 } else { t + 3_000 });
+        let (buf, wrong) = played_for_real(1200, 0, hiccup);
+        assert_eq!(wrong[2..10].iter().sum::<u64>(), 0, "smooth before");
+        assert!(wrong[10..13].iter().sum::<u64>() > 0, "a pause while nothing came");
+        // It works off the wait it built up with a single short skip now and
+        // then, and is never chopped again and again.
+        let after = &wrong[15..];
+        assert!(after.iter().all(|w| *w <= 1024), "{:?}", after.iter().max());
+        assert!(after.iter().filter(|w| **w > 0).count() <= 45, "{} seconds", after.iter().filter(|w| **w > 0).count());
+        assert!(buf.target <= TARGET_DEPTH + 1, "still holding back {} blocks", buf.target);
+        assert!(buf.blocks.len() <= buf.target + 2, "{} waiting", buf.blocks.len());
+    }
+
+    #[test]
+    fn an_uneven_network_is_evened_out_before_it_reaches_the_speakers() {
+        // Everything comes in bundles, one every 80 ms.
+        let (_, wrong) = played_for_real(120, 0, |t| Some(t.div_ceil(80_000) * 80_000));
+        assert_eq!(wrong[10..].iter().sum::<u64>(), 0, "{wrong:?}");
+    }
+
+    #[test]
+    fn a_sender_with_a_slow_or_fast_clock_never_runs_dry_or_piles_up() {
+        for slow in [100, -100] {
+            let (buf, wrong) = played_for_real(1800, slow, |t| Some(t + 2_000 + (t / 5_000 % 3) * 1_000));
+            assert_eq!(buf.stats.underruns, 0, "{slow}: {:?}", buf.stats);
+            assert_eq!(buf.target, TARGET_DEPTH, "{slow}");
+            // 100 millionths are 180 ms in half an hour: that much has to
+            // be left out or filled in, and little more.
+            let all = wrong.iter().sum::<u64>();
+            assert!(all <= 2 * 180 * 48, "{slow}: {all} samples");
+        }
+    }
+
+    #[test]
+    fn a_new_session_forgets_what_the_old_connection_was_like() {
+        let (mut buf, _) = played_for_real(30, 0, |t| Some(t.div_ceil(80_000) * 80_000));
+        assert!(buf.target > 10, "{}", buf.target);
+        buf.fresh();
+        assert_eq!(buf.target, TARGET_DEPTH);
+        assert_eq!(buf.jitter.blocks_needed(), TARGET_DEPTH);
+        assert_eq!(buf.stats.buffer_ms, 10.0);
+    }
+
+    #[test]
+    fn stopping_and_starting_the_sound_doesnt_make_the_wait_longer() {
+        // Sound for 9 s, none for 3 s, over and over.
+        let (buf, _) = played_for_real(120, 0, |t| (t / 1_000_000 % 12 < 9).then_some(t + 3_000));
+        assert!(buf.target <= TARGET_DEPTH + 2, "{}", buf.target);
+    }
+
     #[test]
     fn piled_up_sound_is_trimmed_and_counted() {
         let mut buf = Buffer::default();
@@ -3687,6 +3918,32 @@ mod tests {
         assert!(l.accepts("192.168.4.4".parse().unwrap()));
     }
 
+    /// A PC last seen in another home is home today, and linking over the
+    /// internet is off: it's found and connects like any other.
+    #[test]
+    fn a_pc_from_another_home_connects_at_home_with_the_internet_off() {
+        let (mut a, mut b) = pair();
+        let (ai, bi) = (a.id(), b.id());
+        // Where a was last: somewhere on the internet.
+        b.set_allow_internet(true);
+        let p = b.peers.get_mut(&ai).unwrap();
+        p.addr = "81.2.69.160:47802".parse().unwrap();
+        b.set_allow_internet(false);
+        assert_eq!(b.peer(ai).unwrap().state, PeerState::Found, "let go of, and still known");
+        a.set_off(bi, false);
+        let to = b.address();
+        let start = std::time::Instant::now();
+        while start.elapsed().as_secs() < 12 && b.peer(ai).unwrap().state != PeerState::Paired {
+            let _ = a.introduce(&to);
+            a.poll();
+            b.poll();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(b.peer(ai).unwrap().state, PeerState::Paired);
+        assert!(crate::net::allowed(b.peer_addr(ai).unwrap().ip()));
+        assert!(a.peer(bi).is_some());
+    }
+
     /// Unlocked messages are refused even from the paired PC's own address,
     /// so nobody else on the network can send sound, pings or "forget".
     #[test]
@@ -4091,10 +4348,50 @@ mod tests {
     fn ready_pair() -> (UdpLink, UdpLink) {
         let (mut a, mut b) = pair();
         let (ai, bi) = (a.id(), b.id());
-        assert!(settle_udp(&mut a, &mut b, |a, b| a.pairings().len() == 1
-            && b.pairings().len() == 1));
-        assert!(a.peers[&bi].ready() && b.peers[&ai].ready());
+        assert!(settle_udp(&mut a, &mut b, |a, b| a.peers[&bi].ready()
+            && b.peers[&ai].ready()));
+        assert_eq!((a.pairings().len(), b.pairings().len()), (1, 1));
         (a, b)
+    }
+
+    /// The other PC slept, so its clock jumped: the delay shown is right
+    /// again with the first ping, not hours for a while.
+    #[test]
+    fn a_clock_that_jumps_doesnt_spoil_the_delay() {
+        let (mut a, mut b) = ready_pair();
+        let bi = b.id();
+        assert!(settle_udp(&mut a, &mut b, |a, _| a.peers[&bi].pings.len() > 3));
+        b.clock_skew_us += 8 * 3_600_000_000;
+        let p = a.peers.get_mut(&bi).unwrap();
+        (p.buffer.stats.delay_ms_avg, p.buffer.stats.delay_ms_max) = (28_800_000.0, 28_800_000.0);
+        assert!(settle_udp(&mut a, &mut b, |a, _| a.clock_offset_us(bi).unwrap() > 3_600_000_000));
+        let s = &a.peers[&bi].buffer.stats;
+        assert!(s.delay_ms_avg < 1000.0 && s.delay_ms_max < 1000.0);
+    }
+
+    /// Sound stopped coming from there: its last delay isn't shown for ever.
+    #[test]
+    fn the_delay_of_sound_that_stopped_is_forgotten() {
+        let (mut a, mut b) = ready_pair();
+        let bi = b.id();
+        let now = a.clock();
+        let p = a.peers.get_mut(&bi).unwrap();
+        p.buffer.stats.delay_ms_avg = 180.0;
+        // (It's kept for one more second.)
+        p.buffer.played_at = now + 1_000_000 - DELAY_OLD_US;
+        let start = std::time::Instant::now();
+        assert!(settle_udp(&mut a, &mut b, |a, _| a.peers[&bi].buffer.stats.delay_ms_avg == 0.0));
+        assert!(start.elapsed().as_millis() >= 900, "not at once: a short quiet keeps it");
+    }
+
+    /// Paired stays paired while the two lose touch: a program that saves
+    /// the pairing a moment later still finds it.
+    #[test]
+    fn a_pairing_can_be_saved_while_the_two_are_out_of_touch() {
+        let (mut a, b) = ready_pair();
+        a.peers.get_mut(&b.id()).unwrap().session = None;
+        let saved = a.pairings();
+        assert_eq!((saved.len(), saved[0].0), (1, b.id()));
     }
 
     /// A session start from `from`'s lock for `to`, newer than any seen.
@@ -4133,7 +4430,6 @@ mod tests {
             Some(elsewhere),
             "a PC that moved is followed"
         );
-        let _ = ai;
     }
 
     /// A session that carries nothing for a while is dropped and started
@@ -4445,7 +4741,6 @@ mod tests {
         a.peers.get_mut(&bi).unwrap().last_answer = 0;
         a.handle(known, &session_init(&b, &a, taken - 1_000_000));
         assert!(a.peers[&bi].ready(), "taken from the known address");
-        let _ = ai;
     }
 
     /// During a live session, an old start played back with the PC's own
@@ -4606,7 +4901,6 @@ mod tests {
         p.addr = "93.184.216.34:47800".parse().unwrap();
         b.set_lock_sound(false);
         assert_eq!(a.sound_locked(bi), Some(true));
-        let _ = ai;
     }
 
     /// b's switch is off, a's is on, so a never sends unlocked. An unlocked
@@ -4795,7 +5089,7 @@ mod tests {
         b.set_allow_home(false);
         assert!(!b.accepts("127.0.0.1".parse().unwrap()));
         assert!(!b.accepts("192.168.1.20".parse().unwrap()));
-        assert_eq!(b.pairings().len(), 0, "no live session while off");
+        assert!(!b.peers[&ai].ready(), "no live session while off");
         assert!(b.peers.contains_key(&ai), "the saved PC is kept");
         let outside = b.totals().outside;
         contract::pump(&mut a, &mut b, 700);

@@ -412,6 +412,10 @@ pub trait LinkTransport: Send {
     /// buffer is still filling (or ran dry). Call once per block time.
     fn play(&mut self, peer: LinkId, now_us: u64) -> Option<Block>;
 
+    /// Like `play`, but it keeps the time itself: ask as often as you like,
+    /// until it says `None`, and each block comes when it's due.
+    fn play_due(&mut self, peer: LinkId, now_us: u64) -> Option<Block>;
+
     /// Counts for sound from this PC.
     fn stats(&self, peer: LinkId) -> LinkStats;
 

@@ -43,6 +43,23 @@ pub fn load_or_make(path: &Path) -> io::Result<NoiseLock> {
     }
 }
 
+/// Whether there's a key file at `path` that can be read but isn't a whole
+/// key. False when it's fine, missing, or can't be opened.
+pub fn is_damaged(path: &Path) -> bool {
+    path.exists() && load_or_make(path).is_err_and(|e| e.kind() == io::ErrorKind::InvalidData)
+}
+
+/// Put a new key in place of a damaged one. Only for when the person asked
+/// for it: every PC paired before has to be paired again. A key that works
+/// is never replaced.
+pub fn replace_damaged(path: &Path) -> io::Result<()> {
+    if !is_damaged(path) {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "the Link key isn't damaged"));
+    }
+    let lock = NoiseLock::generate().map_err(|_| io::Error::other("couldn't make a Link key"))?;
+    save(path, &lock)
+}
+
 /// Save the key, readable by the user only. Writes a new private file next
 /// to it and swaps it in, so a crash or a full disk never leaves half a key
 /// where the key belongs. If saving fails, the new file is removed again,

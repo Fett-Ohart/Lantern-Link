@@ -159,6 +159,7 @@ unsafe extern "system" {
     fn OpenClipboard(h: HWND) -> i32;
     fn EmptyClipboard() -> i32;
     fn SetClipboardData(fmt: u32, mem: H) -> H;
+    fn GetClipboardData(fmt: u32) -> H;
     fn CloseClipboard() -> i32;
     fn FlashWindow(h: HWND, invert: i32) -> i32;
     fn SetForegroundWindow(h: HWND) -> i32;
@@ -217,10 +218,12 @@ unsafe extern "system" {
 unsafe extern "system" {
     fn GetModuleHandleW(n: *const u16) -> H;
     fn CreateMutexW(a: *const c_void, own: i32, name: *const u16) -> H;
+    fn CloseHandle(h: H) -> i32;
     fn GetLastError() -> u32;
     fn GlobalAlloc(f: u32, n: usize) -> H;
     fn GlobalLock(h: H) -> *mut c_void;
     fn GlobalUnlock(h: H) -> i32;
+    fn GlobalSize(h: H) -> usize;
     fn GlobalFree(h: H) -> H;
     fn LoadLibraryW(n: *const u16) -> H;
     fn GetProcAddress(m: H, n: *const u8) -> *const c_void;
@@ -242,18 +245,31 @@ unsafe extern "system" {
         n: u32,
     ) -> i32;
     fn RegDeleteKeyValueW(k: isize, sub: *const u16, name: *const u16) -> i32;
+    fn RegGetValueW(
+        k: isize,
+        sub: *const u16,
+        name: *const u16,
+        flags: u32,
+        kind: *mut u32,
+        data: *mut c_void,
+        size: *mut u32,
+    ) -> i32;
 }
 
 const WM_DESTROY: u32 = 0x2;
 const WM_SIZE: u32 = 0x5;
+const WM_ACTIVATE: u32 = 0x6;
+const WM_SETFOCUS: u32 = 0x7;
 const WM_PAINT: u32 = 0xF;
 const WM_CLOSE: u32 = 0x10;
 const WM_ERASEBKGND: u32 = 0x14;
+const WM_ENDSESSION: u32 = 0x16;
 const WM_SETCURSOR: u32 = 0x20;
 const WM_GETMINMAXINFO: u32 = 0x24;
 const WM_SETFONT: u32 = 0x30;
 const WM_KEYDOWN: u32 = 0x100;
 const WM_CHAR: u32 = 0x102;
+const WM_PASTE: u32 = 0x302;
 const WM_COMMAND: u32 = 0x111;
 const WM_TIMER: u32 = 0x113;
 const WM_CTLCOLOREDIT: u32 = 0x133;
@@ -284,6 +300,7 @@ const NIIF_INFO: u32 = 1;
 const MF_SEPARATOR: u32 = 0x800;
 const TPM_RIGHTBUTTON: u32 = 2;
 const EM_SETSEL: u32 = 0xB1;
+const EM_REPLACESEL: u32 = 0xC2;
 const EM_SETLIMITTEXT: u32 = 0xC5;
 const EM_SETCUEBANNER: u32 = 0x1501;
 const EN_SETFOCUS: u16 = 0x100;
@@ -316,6 +333,7 @@ const SRCCOPY: u32 = 0x00CC_0020;
 const SWP_NOZORDER: u32 = 0x4;
 const SWP_NOACTIVATE: u32 = 0x10;
 const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as i32 as isize;
+const RRF_RT_REG_BINARY: u32 = 8;
 const REG_SZ: u32 = 1;
 const VK_RETURN: usize = 0x0D;
 
@@ -388,6 +406,9 @@ enum Field {
     Code = 4,
 }
 
+/// The text boxes' numbers in the window: this and their place in FIELDS.
+const EDIT_IDS: usize = 100;
+
 const FIELDS: [Field; 5] = [
     Field::WelcomeName,
     Field::SettingsName,
@@ -416,6 +437,7 @@ enum Act {
     PlayAgain(String),
     Remove(String),
     RemoveYes(String),
+    NewKeyYes,
     Keep,
     Info(String),
     Pair(String),
@@ -438,6 +460,9 @@ enum Tone {
     Ok,
     Warn,
 }
+
+/// What `confirm` holds while a new key is asked about (never a PC's id).
+const NEW_KEY: &str = "new key";
 
 /// A PC's name as shown; a missing one reads "the other PC".
 fn pc_name(v: &Value) -> String {
@@ -1283,6 +1308,33 @@ fn pcs_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
     if !trouble.is_empty() {
         y += c.note(trouble, "warn", Tone::Warn, x, y, w, 13.0) + 18.0;
     }
+    if b(s, "keyDamaged") {
+        y -= 6.0;
+        if v.confirm == Some(NEW_KEY) {
+            y += c.text(
+                "Make a new key? Every PC you paired has to be paired again with a new code.",
+                x,
+                y,
+                w,
+                13.0,
+                Weight::Regular,
+                TEXT,
+            ) + 10.0;
+            let bw = c.pill("Make a new key", "", true, x, y, 36.0, Act::NewKeyYes);
+            c.pill("Not now", "", false, x + bw + 10.0, y, 36.0, Act::Keep);
+        } else {
+            c.pill(
+                "Make a new key",
+                "",
+                false,
+                x,
+                y,
+                36.0,
+                Act::Remove(NEW_KEY.into()),
+            );
+        }
+        y += 36.0 + 18.0;
+    }
     if s["soundWorks"] == json!(false) {
         y += c.note(
             "Lantern Link can't reach this PC's sound, so no sound can move. Your PCs stay paired.",
@@ -1456,7 +1508,7 @@ fn add_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
                 }
                 if home {
                     let lead = if found.is_empty() { "No other PCs found yet." } else { "Don't see it?" };
-                    cy += c.note(&format!("{lead} Open Lantern Link on that PC and check it's on the same home network. Or type its address on your home network:"), "", Tone::Plain, x, cy, w, 13.0) + 14.0;
+                    cy += c.note(&format!("{lead} Open Lantern Link on that PC and check it's on the same home network. In Windows, that network has to be set to Private (Settings, Network & internet), on both PCs. Or type its address on your home network:"), "", Tone::Plain, x, cy, w, 13.0) + 14.0;
                     c.field(Field::Address, x, cy, 260.0_f32.min(w - 110.0), 38.0);
                     c.pill("Connect", "", false, x + 260.0_f32.min(w - 110.0) + 8.0, cy + 1.0, 36.0, Act::Connect);
                     cy += 38.0 + 14.0;
@@ -1527,6 +1579,10 @@ fn away_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
             y += c.card(x, y, w, &mut |c, x, y, w| {
                 let mut cy = y;
                 cy += c.note("Your router opened one way in for Lantern Link. It closes when you turn this off.", "router", Tone::Ok, x, cy, w, 14.0) + 12.0;
+                if addr.is_empty() {
+                    cy += c.note("Your router didn't say your home's internet address, so Lantern Link can't show it. The easy way: ask the other home to turn this on and send you their address, then connect to them below.", "", Tone::Plain, x, cy, w, 13.0);
+                    return cy - y;
+                }
                 c.line("Your home's internet address", x, cy, w, 20.0, 13.0, Weight::Regular, DIM, Align::Left);
                 cy += 20.0 + 12.0;
                 let (t, size, color) = if shown { (addr.as_str(), 26.0, ACCENT) } else { ("Hidden", 20.0, DIM) };
@@ -1572,9 +1628,9 @@ fn away_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
         "shared" => {
             y += c.card(x, y, w, &mut |c, x, y, w| {
                 let mut cy = y;
-                cy += c.note("Your internet provider shares one address between many homes.", "away", Tone::Warn, x, cy, w, 14.0) + 10.0;
+                cy += c.note("PCs in other homes can't reach this one from the internet.", "away", Tone::Warn, x, cy, w, 14.0) + 10.0;
                 let more = format!(
-                    "That means PCs in other homes can't reach this one, and no router setting can change it. Ask the other home to turn this on and send you their address, then connect to them below.{}",
+                    "Most often your internet provider shares one address between many homes, which no setting can change. Sometimes there's a second router in front of yours (one from your internet provider, say), and opening the way in on that one fixes it. The easy way: ask the other home to turn this on and send you their address, then connect to them below.{}",
                     if home_on { " Linking with your PCs at home still works." } else { "" }
                 );
                 cy += c.note(&more, "", Tone::Plain, x, cy, w, 13.0);
@@ -1643,7 +1699,7 @@ fn settings_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
         c.line("Help", x, cy, w, 22.0, 15.0, Weight::Bold, TEXT, Align::Left);
         cy += 22.0 + 10.0;
         let rw = c.pill("Report a problem", "bug", false, x, cy, 36.0, Act::Report);
-        c.info("report", "Makes a short report you can read, then copy into a message or a bug report. It holds the app version, your system's name (like Windows), your settings and how many packets were sent or turned away, never addresses, keys, codes or PC names.", x + rw + 10.0, cy + 9.0);
+        c.info("report", "Makes a short report you can read, then copy into a message or a bug report. It holds the app version, your system's name (like Windows), your settings, how many packets were sent or turned away, and how the connection to each PC is doing (as PC 1, PC 2), never addresses, keys, codes or PC names.", x + rw + 10.0, cy + 9.0);
         cy += 36.0;
         if v.show_report {
             cy += 10.0;
@@ -1717,6 +1773,13 @@ struct App {
     edit_brush: H,
     /// Set while the app changes a box's text itself.
     quiet: bool,
+    /// The login entry waits for the saved settings to be readable.
+    login_waits: bool,
+    /// Switched off under Startup apps in Task Manager when last looked.
+    login_off: bool,
+    /// The text box that had the keyboard when the window went behind
+    /// another one.
+    typed_in: HWND,
     name_edited: [bool; 2],
     ticks: u64,
 }
@@ -1839,9 +1902,16 @@ impl App {
     /// copy of the program. If it can't be written, the switch goes off
     /// and the reason shows.
     fn sync_login(&mut self) {
+        // While the saved choice can't be read, the entry stays as it is;
+        // the tick calls this again once it can.
+        self.login_waits = b(&self.snap, "settingsBlocked");
+        if self.login_waits {
+            return;
+        }
         let want = b(&self.snap, "startAtLogin") && !b(&self.snap, "firstRun");
         let key = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
         let name = wide("Lantern Link");
+        self.login_off = want && off_in_task_manager();
         if want {
             let Ok(exe) = std::env::current_exe() else {
                 return;
@@ -1866,12 +1936,16 @@ impl App {
             if r != 0 {
                 self.call("set", json!(["startAtLogin", false]));
                 self.engine.set_login_trouble("Windows didn't let Lantern Link add itself to the programs that start with Windows, so it won't start by itself.");
+            } else if self.login_off {
+                self.engine.set_login_trouble("Lantern Link is turned off under Startup apps in Task Manager, so it won't start by itself. Turn it on there.");
             } else {
                 self.engine.set_login_trouble("");
             }
         } else {
             // SAFETY: as above; a missing value is fine.
             unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) };
+            // Off, there's nothing to say about it any more.
+            self.engine.set_login_trouble("");
         }
         self.refresh();
     }
@@ -1921,8 +1995,12 @@ impl App {
         d.callback = WM_APP_TRAY;
         d.icon = self.icon;
         copy_wide(&mut d.tip, "Lantern Link");
-        // SAFETY: our own icon data.
-        self.tray_on = unsafe { Shell_NotifyIconW(NIM_ADD, &d) } != 0;
+        // SAFETY: our own icon data. (Adding one that's still there fails:
+        // Windows also says "TaskbarCreated" when only the screen's scale
+        // changed. Then the icon is there, and brought up to date.)
+        self.tray_on = unsafe {
+            Shell_NotifyIconW(NIM_ADD, &d) != 0 || Shell_NotifyIconW(NIM_MODIFY, &d) != 0
+        };
     }
 
     /// A short notice from the tray icon.
@@ -2177,6 +2255,11 @@ impl App {
             Act::RemoveYes(id) => {
                 self.confirm = None;
                 self.call("remove", json!([id]));
+            }
+            Act::NewKeyYes => {
+                self.confirm = None;
+                self.call("newKey", json!([]));
+                self.refresh();
             }
             Act::Keep => self.confirm = None,
             Act::Info(name) => {
@@ -2558,6 +2641,19 @@ impl App {
         self.levels = self.engine.levels();
         if self.ticks.is_multiple_of(2) {
             self.refresh();
+            if self.login_waits && !b(&self.snap, "settingsBlocked") {
+                self.sync_login();
+            }
+            // Task Manager doesn't say when its switch changes, so the
+            // warning about it is looked at again every few seconds.
+            if self.ticks.is_multiple_of(60)
+                && !self.login_waits
+                && b(&self.snap, "startAtLogin")
+                && !b(&self.snap, "firstRun")
+                && off_in_task_manager() != self.login_off
+            {
+                self.sync_login();
+            }
             let st = sv(&self.snap, "pairState").to_string();
             // Another PC asked to pair: show where to type its code, and
             // ask for attention.
@@ -2568,7 +2664,8 @@ impl App {
                 self.set_text(Field::Code, "");
                 // SAFETY: our own window.
                 unsafe {
-                    if IsIconic(self.hwnd) != 0 {
+                    // (Put away in the tray while minimized, it stays there.)
+                    if IsIconic(self.hwnd) != 0 && IsWindowVisible(self.hwnd) != 0 {
                         ShowWindow(self.hwnd, SW_RESTORE);
                     }
                     FlashWindow(self.hwnd, 1);
@@ -2626,6 +2723,30 @@ impl App {
 }
 
 /// Text boxes pass Enter to the window (Connect, Pair), and don't beep.
+/// The text on the clipboard.
+fn pasted(owner: HWND) -> Option<String> {
+    // SAFETY: the clipboard's documented use: its block is only read, within
+    // its size, while the clipboard is open.
+    unsafe {
+        if OpenClipboard(owner) == 0 {
+            return None;
+        }
+        let mem = GetClipboardData(13);
+        let mut text = None;
+        if !mem.is_null() {
+            let p = GlobalLock(mem) as *const u16;
+            if !p.is_null() {
+                let all = std::slice::from_raw_parts(p, GlobalSize(mem) / 2);
+                let end = all.iter().position(|c| *c == 0).unwrap_or(all.len());
+                text = Some(String::from_utf16_lossy(&all[..end]));
+                GlobalUnlock(mem);
+            }
+        }
+        CloseClipboard();
+        text
+    }
+}
+
 unsafe extern "system" fn edit_proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
     // SAFETY: the old procedure was kept in the box's user data.
     unsafe {
@@ -2635,6 +2756,16 @@ unsafe extern "system" fn edit_proc(h: HWND, m: u32, w: usize, l: isize) -> isiz
             return 0;
         }
         if m == WM_CHAR && (w == 13 || w == 10) {
+            return 0;
+        }
+        // The other window shows the code as "123 456", and it's sent that
+        // way in a chat: a box for six digits wouldn't take it.
+        if m == WM_PASTE
+            && GetDlgCtrlID(h) as usize == EDIT_IDS + Field::Code as usize
+            && let Some(code) = pasted(h).and_then(|t| crate::convert::pasted_code(&t))
+        {
+            SendMessageW(h, EM_SETSEL, 0, -1);
+            SendMessageW(h, EM_REPLACESEL, 1, wide(&code).as_ptr() as isize);
             return 0;
         }
         CallWindowProcW(old, h, m, w, l)
@@ -2672,11 +2803,32 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> is
                 app.tick();
                 0
             }
+            // Back from another program, typing goes on in the same box:
+            // Windows itself hands the keyboard to the window only.
+            WM_ACTIVATE => {
+                if w & 0xffff == 0 {
+                    let f = GetFocus();
+                    app.typed_in = if !f.is_null() && GetParent(f) == hwnd { f } else { null_mut() };
+                }
+                DefWindowProcW(hwnd, m, w, l)
+            }
+            WM_SETFOCUS => {
+                let f = std::mem::replace(&mut app.typed_in, null_mut());
+                if !f.is_null() && IsWindowVisible(f) != 0 {
+                    SetFocus(f);
+                }
+                0
+            }
             WM_GETMINMAXINFO => {
                 let mm = &mut *(l as *mut MINMAXINFO);
+                // (Never more than the screen has: at 250 % that's less.)
+                let mut mi: MONITORINFO = std::mem::zeroed();
+                mi.size = size_of::<MONITORINFO>() as u32;
+                let known = GetMonitorInfoW(MonitorFromWindow(hwnd, 2), &mut mi) != 0;
+                let most = |all: i32| if known { all } else { i32::MAX };
                 mm.min_track = POINT {
-                    x: (640.0 * app.k) as i32,
-                    y: (480.0 * app.k) as i32,
+                    x: ((640.0 * app.k) as i32).min(most(mi.work.right - mi.work.left)),
+                    y: ((480.0 * app.k) as i32).min(most(mi.work.bottom - mi.work.top)),
                 };
                 0
             }
@@ -2775,7 +2927,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> is
                 let id = lo(w) as usize;
                 let code = hi(w);
                 if (100..105).contains(&id) {
-                    let f = FIELDS[id - 100];
+                    let f = FIELDS[id - EDIT_IDS];
                     match code {
                         EN_CHANGE if !app.quiet => {
                             match f {
@@ -2832,6 +2984,15 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> is
             }
             WM_APP_SHOW => {
                 app.show_window();
+                0
+            }
+            // Windows shuts down or the person signs out: the program is
+            // ended right after this, so the goodbyes go out now and the
+            // router's opening is closed.
+            WM_ENDSESSION => {
+                if w != 0 {
+                    app.engine.close();
+                }
                 0
             }
             WM_DESTROY => {
@@ -2894,6 +3055,29 @@ fn fit(x: i32, y: i32, want: (i32, i32), area: Option<&RECT>) -> (i32, i32, i32,
     )
 }
 
+/// Whether the person switched Lantern Link off under Startup apps in Task
+/// Manager. Windows keeps that apart from the entry itself: twelve bytes, the
+/// first one odd for "off".
+fn off_in_task_manager() -> bool {
+    let key = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
+    let name = wide("Lantern Link");
+    let mut data = [0u8; 16];
+    let mut size = data.len() as u32;
+    // SAFETY: a read of the user's own key into a buffer of the size given.
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_BINARY,
+            null_mut(),
+            data.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    r == 0 && size > 0 && data[0] & 1 == 1
+}
+
 /// Whether a program runs from Windows' temporary folder, as one opened from
 /// inside a .zip does.
 fn in_temp(exe: &std::path::Path) -> bool {
@@ -2906,17 +3090,28 @@ pub fn run() -> i32 {
     let class = wide(CLASS);
     // SAFETY: plain Win32 start-up on the main thread.
     unsafe {
-        // A second copy brings the first one forward and ends.
-        let mutex = CreateMutexW(null(), 0, wide("Local\\LanternLinkForWindows").as_ptr());
-        if !mutex.is_null() && GetLastError() == 183 {
+        // A second copy brings the first one forward and ends. One that has
+        // no window is starting, or was just quit and is still closing the
+        // router's opening: then this one waits a moment and tries again.
+        let since = std::time::Instant::now();
+        loop {
+            let mutex = CreateMutexW(null(), 0, wide("Local\\LanternLinkForWindows").as_ptr());
+            if mutex.is_null() || GetLastError() != 183 {
+                break;
+            }
             let other = FindWindowW(class.as_ptr(), null());
             if !other.is_null() {
                 let mut r = 0usize;
                 // The first copy may be hidden in the tray: it shows itself.
                 AllowSetForegroundWindow(-1);
                 SendMessageTimeoutW(other, WM_APP_SHOW, 0, 0, 2, 1000, &mut r);
+                return 0;
             }
-            return 0;
+            if since.elapsed() > std::time::Duration::from_secs(15) {
+                return 0;
+            }
+            CloseHandle(mutex);
+            std::thread::sleep(std::time::Duration::from_millis(200));
         }
         if !gdip::startup() {
             return fail("Lantern Link couldn't start Windows' drawing (GDI+).");
@@ -3030,7 +3225,7 @@ pub fn run() -> i32 {
                 10,
                 10,
                 hwnd,
-                (100 + i) as H,
+                (EDIT_IDS + i) as H,
                 inst,
                 null_mut(),
             );
@@ -3084,6 +3279,9 @@ pub fn run() -> i32 {
             code_font: null_mut(),
             edit_brush: CreateSolidBrush(colorref(FIELD)),
             quiet: false,
+            login_waits: false,
+            login_off: false,
+            typed_in: null_mut(),
             name_edited: [false; 2],
             ticks: 0,
         });

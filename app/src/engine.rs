@@ -189,6 +189,8 @@ struct State {
     link: Option<UdpLink>,
     /// Why Link isn't running, in plain words ("" when it is or is off).
     trouble: String,
+    /// What stops Link is a damaged key file: a new key is the way out.
+    key_damaged: bool,
     /// The kind of the last problem, for the report (no details).
     last_problem: &'static str,
     link_retry: u64,
@@ -394,6 +396,7 @@ impl State {
                 self.stop_link();
             }
             self.trouble.clear();
+            self.key_damaged = false;
             return;
         }
         if self.link.is_some() || self.now() < self.link_retry {
@@ -409,11 +412,15 @@ impl State {
                 } else {
                     why
                 };
+                self.key_damaged = self
+                    .key_file()
+                    .is_some_and(|p| lantern_lock::key_file::is_damaged(&p));
                 self.last_problem = "the lock couldn't start";
                 self.link_retry = self.now() + 10_000_000;
                 return;
             }
         };
+        self.key_damaged = false;
         match UdpLink::with_lock(&self.settings.name, &self.bind, lock) {
             Ok(mut link) => {
                 link.set_lock_sound(self.settings.lock_on);
@@ -461,8 +468,7 @@ impl State {
     }
 
     /// A switch went off: start Link again without those PCs, so they stop
-    /// hearing from this one. (Telling the core to drop PCs in another home
-    /// would unpair them on the other side.) A pairing of the other kind
+    /// hearing from this one. A pairing of the other kind
     /// finishes first; nothing is sent or played to those PCs meanwhile.
     fn restart_without_switched_off(&mut self) {
         if self.pair.busy() {
@@ -474,6 +480,36 @@ impl State {
 
     /// Tell the paired PCs that this one goes (they stay paired), so they
     /// don't show it as connected until they notice.
+    fn key_file(&self) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join("link-key"))
+    }
+
+    /// The person asked for a new key in place of a damaged one. The PCs
+    /// paired before don't know it, so they go from the list: each is paired
+    /// again with a code. False when the key isn't damaged, or a new one
+    /// couldn't be saved.
+    fn new_key(&mut self) -> bool {
+        let Some(path) = self.key_file().filter(|_| self.key_damaged) else {
+            return false;
+        };
+        match lantern_lock::key_file::replace_damaged(&path) {
+            Ok(()) => {
+                self.saved.clear();
+                self.save_pcs();
+            }
+            // Put right meanwhile: the key works, so nothing is forgotten.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => {
+                self.trouble = "Lantern Link couldn't save a new key in your settings folder. Check that your drive has free space, then try again.".into();
+                return false;
+            }
+        }
+        self.key_damaged = false;
+        self.trouble.clear();
+        self.link_retry = 0;
+        true
+    }
+
     fn say_goodbye(&mut self) {
         let ids: Vec<LinkId> = self.saved.iter().map(|p| p.id()).collect();
         if let Some(l) = self.link.as_mut() {
@@ -906,7 +942,16 @@ impl State {
             } else if self.pair.away {
                 "Lantern Link couldn't reach that PC. Check the address, and that Lantern Link is open on it. Over the internet, their router also has to let Lantern Link in (with UPnP on, or the port opened by hand).".into()
             } else {
-                "Lantern Link couldn't reach that PC. Check the address, and that Lantern Link is open on it.".into()
+                format!(
+                    "Lantern Link couldn't reach that PC. Check the address, and that Lantern Link is open on it.{}",
+                    // Windows calls most new networks "Public", where its
+                    // firewall keeps both PCs from hearing each other.
+                    if self.plat == "windows" {
+                        " On a Windows PC, also check that your home network is set to Private (Settings, Network & internet, then your network)."
+                    } else {
+                        " If that's a Windows PC, also check there that your home network is set to Private (Settings, Network & internet, then your network)."
+                    }
+                )
             };
             self.fail_pairing(&text);
         }
@@ -1550,7 +1595,7 @@ impl State {
                 || (l.tripped() && saved.iter().any(|pc| pc.id() == *id && pc.mode.receives()))
         });
         for p in &plans {
-            while let Some(mut b) = self.link.as_mut().and_then(|l| l.play(p.id, clock)) {
+            while let Some(mut b) = self.link.as_mut().and_then(|l| l.play_due(p.id, clock)) {
                 if !p.plays {
                     continue;
                 }
@@ -1691,6 +1736,7 @@ impl State {
             "firstRun": self.settings.first_run,
             "style": self.settings.style,
             "startAtLogin": self.settings.start_at_login,
+            "settingsBlocked": self.blocked.settings,
             "closeToTray": self.settings.close_to_tray,
             "minimizeToTray": self.settings.minimize_to_tray,
             "ownTitleBar": self.settings.own_title_bar,
@@ -1719,6 +1765,7 @@ impl State {
             "routerState": if !self.settings.away_on { "checking" } else if self.link.is_none() && (self.blocked.key || !self.trouble.is_empty()) { "stopped" } else { router.state },
             "publicAddress": if self.settings.away_on && router.state == "open" && !router.outside.is_empty() { format!("{}:{}", router.outside, self.router_port) } else { String::new() },
             "trouble": self.shown_trouble(),
+            "keyDamaged": self.key_damaged && self.link.is_none(),
             "loginTrouble": self.login_trouble,
             "version": env!("CARGO_PKG_VERSION"),
             "soundWorks": self.sound.works && self.list_answered,
@@ -1960,7 +2007,7 @@ fn system_name() -> String {
             value: *const u16,
             flags: u32,
             kind: *mut u32,
-            data: *mut u16,
+            data: *mut std::ffi::c_void,
             size: *mut u32,
         ) -> i32;
     }
@@ -1981,7 +2028,7 @@ fn system_name() -> String {
             val.as_ptr(),
             RRF_RT_REG_SZ,
             std::ptr::null_mut(),
-            buf.as_mut_ptr(),
+            buf.as_mut_ptr().cast(),
             &mut size,
         )
     } == 0;
@@ -2160,6 +2207,7 @@ impl Engine {
             saved,
             link: None,
             trouble: String::new(),
+            key_damaged: false,
             last_problem: "",
             link_retry: 0,
             restart_link: false,
@@ -2413,6 +2461,11 @@ impl Engine {
                             s.fail_pairing("Pairing stopped because \"Link with my PCs at home\" was turned off.");
                         }
                         if let Some(l) = s.link.as_mut() {
+                            // They're told now: afterwards nothing goes to
+                            // them any more.
+                            for p in s.saved.iter().filter(|p| !on && !p.away) {
+                                l.set_off(p.id(), true);
+                            }
                             l.set_allow_home(on);
                         }
                         if on {
@@ -2444,6 +2497,14 @@ impl Engine {
                                 }
                             }
                         } else {
+                            // At once, also while a PC at home is being
+                            // paired: nothing outside is heard any more.
+                            if let Some(l) = s.link.as_mut() {
+                                for p in s.saved.iter().filter(|p| p.away) {
+                                    l.set_off(p.id(), true);
+                                }
+                                l.set_allow_internet(false);
+                            }
                             s.restart_without_switched_off();
                         }
                         // The old run stops: turned off, its opening closes
@@ -2454,6 +2515,7 @@ impl Engine {
                     }
                     json!(true)
                 }
+                "newKey" => json!(s.new_key()),
                 "set" => {
                     let key = arg_str(args, 0);
                     let v = args.get(1).cloned().unwrap_or(Value::Null);
@@ -2532,8 +2594,10 @@ impl Engine {
     }
 }
 
-impl Drop for Engine {
-    fn drop(&mut self) {
+impl Engine {
+    /// Stop: say goodbye to the other PCs and close the router's opening,
+    /// waiting for it, and Link's port. Nothing works after this.
+    pub fn close(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
@@ -2548,6 +2612,12 @@ impl Drop for Engine {
         for r in router.into_iter().chain(closing) {
             r.finish();
         }
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 

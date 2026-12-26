@@ -164,22 +164,22 @@ been tested between two real homes yet.
   exactly, none were lost, and the average delay was about 43 ms, with 2
   short moments where the buffer ran dry. Music and test tones played
   smoothly.
-- **Windows:** the early Windows version has only been tested under Wine so
-  far, against a Linux PC. It still needs a test on a real Windows PC.
-- **Two-way sound:** sending both ways at once has passed tests between two
-  copies on one PC, but not yet between two real PCs.
+- **Windows (December 25, 2026):** a real Windows laptop and a Linux PC running
+  Lantern Audio found each other, paired and played music both ways at once,
+  with 15 to 28 ms of delay and no gaps heard. Closing and opening again
+  brought the sound back by itself. "One app" and a microphone haven't been
+  tried on a real Windows PC yet.
 - **Two homes:** linking over the internet is built in, but hasn't been
   tried between two real homes yet.
 - **Automated tests:** every build runs unit tests, shared checks for the
   network code, tests with hostile packets, a test where two separate
   copies pair and send sound both ways, and tests that click through the
-  whole window: 69 tests for the app, 101 for the shared core and 119 for the
-  window.
+  whole window.
 
 ## Plans
 
 - Fix the [known issues](#known-issues) below.
-- Try two-way sound between two real PCs, and linking two real homes.
+- Try linking two real homes.
 - A Linux download, once it's ready.
 - A signed Windows version, checked on a real Windows PC.
 
@@ -188,13 +188,10 @@ been tested between two real homes yet.
 The 14 problems that the December 16, 2026 release check found are fixed.
 These are still open:
 
-- **Two-way sound between two real PCs isn't tried yet.** It's tested
-  between two copies of the app on one PC.
 - **Linking two different homes over the internet isn't tried yet** with
   real PCs.
 - **Windows:** the early test version isn't signed yet, so Windows warns
-  before it runs. It's been tried under Wine only, and the Tab key doesn't
-  move between buttons yet. On Windows 10 older than version 2004,
+  before it runs. The Tab key doesn't move between buttons yet. On Windows 10 older than version 2004,
   "Everything you hear" also sends back what comes from the other PC.
 - **One at a time on the same PC:** Lantern Audio's built-in Link and this
   app use the same network port, so only one of them can link on a PC at

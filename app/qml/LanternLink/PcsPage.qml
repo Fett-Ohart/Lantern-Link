@@ -26,6 +26,16 @@ Page {
 
     // Only when something stops Link working: what, and what to do.
     Note { objectName: "pcs:trouble"; width: pg.contentW; tone: "warn"; icon: "warn"; text: pg.link && pg.link.trouble ? pg.link.trouble : ""; visible: text !== "" }
+    // The key file is damaged: a new key is the way out, asked about first.
+    property bool askingNewKey: false
+    Row {
+        visible: pg.link ? pg.link.keyDamaged === true : false
+        onVisibleChanged: pg.askingNewKey = false
+        spacing: 10
+        Txt { visible: pg.askingNewKey; text: "Every PC you paired has to be paired again with a new code."; width: Math.max(0, Math.min(naturalWidth, pg.contentW - 290)); wrapMode: Text.WordWrap; anchors.verticalCenter: parent.verticalCenter }
+        PillButton { objectName: "pcs:newkey"; text: "Make a new key"; height: 36; onClicked: if (pg.askingNewKey) pg.link.newKey(); else pg.askingNewKey = true }
+        PillButton { objectName: "pcs:notnow"; visible: pg.askingNewKey; text: "Not now"; height: 36; onClicked: pg.askingNewKey = false }
+    }
     Note {
         objectName: "pcs:nosound"; width: pg.contentW; tone: "warn"; icon: "warn"
         visible: pg.link ? pg.link.soundWorks === false : false
