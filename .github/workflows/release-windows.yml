@@ -31,7 +31,7 @@ name: Release (Windows)
 
 on:
   push:
-    branches: ["windows-release"]
+    branches: ["windows-release", "claude/project-thread-2m0i8t"]
   workflow_dispatch:
 
 permissions:
