@@ -196,7 +196,9 @@ themselves, on both screens, and nothing on the network can listen in.
    never used for real sound.)
 3. **Under that exchange the PCs swap their public keys**, and each saves the
    other's key as "paired". The pairing list is shown on the Link page with
-   a Remove button.
+   a Remove button. A paired PC that only says hello for 8 seconds and never
+   starts a session has most likely forgotten this one: it can then be paired
+   again with a new code, without removing it first.
 4. **Every session is locked to those saved keys** (Noise protocol, IK
    pattern: each side proves it holds its own key, and every packet is
    encrypted and checked). Packets from an unknown key are dropped unread.

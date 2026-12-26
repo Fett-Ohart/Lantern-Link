@@ -47,7 +47,7 @@ they fail if the window prints any QML or JavaScript warning.
 | Your PCs | paired PCs, what each sends or receives, video, Lock the sound | `PcsPage.qml`, `PeerCard.qml`, `VideoPart.qml` |
 | (every page) | a red bar while video is shown | `ShowingBar.qml` |
 | own window | the video of a PC being watched | `VideoWindow.qml`, `VideoPicture.qml` |
-| Add a PC | PCs found at home, or an address; this PC then shows a six-digit code to type on the other one. When another PC starts pairing, this page asks for the code it shows. | `AddPage.qml`, `CodeBoxes.qml` |
+| Add a PC | PCs found at home (also a paired one that forgot this PC), or an address; this PC then shows a six-digit code to type on the other one. When another PC starts pairing, this page asks for the code it shows. | `AddPage.qml`, `CodeBoxes.qml` |
 | A PC in another home | linking over the internet, router state, this home's address (hidden until Show), connecting to theirs | `AwayPage.qml` |
 | Settings | look, this PC's Link name, window and tray, Report a problem, credits | `SettingsPage.qml` |
 | tray | status, Stop showing video (while it is shown), Hide/Show, Pause all PCs, Settings, Quit | `Tray.qml` |

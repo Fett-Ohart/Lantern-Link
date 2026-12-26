@@ -5941,10 +5941,8 @@ mod tests {
     /// A new name reaches the paired PCs while everything goes on.
     #[test]
     fn a_new_name_ends_nothing() {
-        let (mut a, mut b) = paired_udp();
+        let (mut a, mut b) = ready_pair();
         let (ai, bi) = (a.id(), b.id());
-        let opened = a.peers[&bi].session.is_some();
-        assert!(opened);
         a.set_name("Desk in the attic");
         assert!(settle_udp(&mut a, &mut b, |a, b| {
             assert!(a.peers[&bi].ready() && b.peers[&ai].ready(), "still linked");

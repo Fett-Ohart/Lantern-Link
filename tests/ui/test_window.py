@@ -7,7 +7,7 @@
 import os, re, sys, unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools"))
-from PySide6.QtCore import QMetaObject, QPointF, Qt  # noqa: E402
+from PySide6.QtCore import QMetaObject, QPointF, Qt, QTimer  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 import shiboken6  # noqa: E402
 from qml_harness import Window, plain, wait  # noqa: E402
@@ -421,6 +421,25 @@ class Window_(unittest.TestCase):
         self.assertEqual(len(windows()), 1)
         w.call(w.link, "remove", "p1"); wait(60)
         self.assertEqual(windows(), [])
+
+    def test_ending_the_program_works_while_watching(self):
+        # A video window says no to an ordinary close, and that mustn't keep
+        # the program running unseen.
+        from qml_harness import app
+        w = self.w
+        # As in the app (cpp/widgets_app.cpp).
+        app().setQuitOnLastWindowClosed(False)
+        self.addCleanup(app().setQuitOnLastWindowClosed, True)
+        for how in ("quitApp", "close"):
+            with self.subTest(how):
+                w.win.setProperty("quitting", False); w.win.show()
+                w.call(w.link, "simOffer", "p1", "screen"); w.call(w.link, "videoWatch", "p1", True); wait(60)
+                self.assertTrue(any(x.objectName() == "videowindow:p1" for x in app().topLevelWindows()))
+                late = QTimer(); late.setSingleShot(True)
+                late.timeout.connect(lambda: app().exit(99)); late.start(3000)
+                QTimer.singleShot(50, lambda: QMetaObject.invokeMethod(w.win, how))
+                self.assertEqual(app().exec(), 0, "still running after 3 seconds")
+                late.stop()
 
     def test_a_paused_or_absent_pc_offers_no_video_buttons(self):
         w = self.w

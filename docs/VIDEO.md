@@ -65,7 +65,9 @@ another, beside the sound. This is how it works and what it promises.
 4. **Showing it.** The receiver puts the pieces together and unpacks them.
    Every picture carries the time it was taken; the two PCs' clocks are
    matched with pings, so picture and sound play together. If the picture is
-   slower, the sound waits for it, by 120 ms at most.
+   slower, the sound waits for it, by 120 ms at most. It goes by the usual
+   picture, and only waits longer once pictures have been slow for eight
+   seconds in a row: a short slow spell changes nothing.
 5. **Other apps.** On Linux a watched picture is also a camera called
    "Lantern Link: video from ..." (PipeWire), for apps like OBS. It's only
    fed while an app uses it. Windows lets only signed parts installed for
