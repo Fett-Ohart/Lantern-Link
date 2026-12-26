@@ -49,6 +49,6 @@
   <rect x="22.5" y="41" width="19" height="4.5" rx="1.8" fill="#eef0ff"/>
 </svg>
   <text x="335.2" y="300.8" font-family="Manrope" font-weight="700" font-size="84" fill="#eef0ff" text-anchor="start">Lantern Link</text>
-  <text x="335.2" y="353.3" font-family="Manrope" font-weight="500" font-size="30" fill="#b9c0e8" text-anchor="start">Send sound between your own PCs, paired with a code</text>
-  <rect x="335.2" y="386.3" width="509" height="42.0" rx="21.0" fill="#ffffff" fill-opacity="0.07" stroke="#3fe0ff" stroke-opacity="0.5"/><text x="352.0" y="414.0" font-family="Manrope" font-weight="600" font-size="21" fill="#8fe9ff" text-anchor="start">Early · not released yet · Free software (GPL-3.0)</text>
+  <text x="335.2" y="353.3" font-family="Manrope" font-weight="500" font-size="30" fill="#b9c0e8" text-anchor="start">Sound, video and files between your own PCs</text>
+  <rect x="335.2" y="386.3" width="509" height="42.0" rx="21.0" fill="#ffffff" fill-opacity="0.07" stroke="#3fe0ff" stroke-opacity="0.5"/><text x="352.0" y="414.0" font-family="Manrope" font-weight="600" font-size="21" fill="#8fe9ff" text-anchor="start">For Linux and Windows · Free software (GPL-3.0)</text>
 </svg>

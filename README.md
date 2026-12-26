@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.png" alt="Lantern Link: send sound between your own PCs, paired with a code" width="100%">
+  <img src="assets/banner.png" alt="Lantern Link: sound, video and files between your own PCs" width="100%">
 </p>
 
 # Lantern Link
@@ -73,9 +73,10 @@ The Lantern Link window is built and in this repo ([app/qml](app/qml)). It
 uses the same look as Lantern Audio: the Manrope font, Solar icons and the
 four styles (Midnight, Ember, Daylight and Console). It runs on the real Link
 code in this repo: it finds and pairs PCs, sends and plays sound through
-PipeWire, and opens the router only while "Link with a PC in another home"
+PipeWire, shows screens and cameras, sends files, and opens the router only while "Link with a PC in another home"
 is on. These
-pictures are taken from the real window, with made-up PCs.
+pictures are taken from the real window, with made-up PCs. (The Windows one is
+the real Windows program, run on Linux with Wine.)
 
 | Your PCs | Add a PC |
 | --- | --- |
@@ -85,9 +86,13 @@ pictures are taken from the real window, with made-up PCs.
 | --- | --- |
 | <img src="assets/app/another-home-open.png" alt="A PC in another home: the router opened the way in, the address stays hidden until Show"> | <img src="assets/app/settings.png" alt="Settings: the four looks, this PC's name, window and tray options, and Report a problem"> |
 
+| Showing a screen | A file asks first |
+| --- | --- |
+| <img src="assets/app/your-pcs-showing.png" alt="Showing a screen: a red bar on top of every page says so, with Stop showing in it"> | <img src="assets/app/your-pcs-file.png" alt="Another PC wants to send a file: Save, Save somewhere else, or No thanks"> |
+
 | First start | On Windows |
 | --- | --- |
-| <img src="assets/app/welcome.png" alt="Welcome: name this PC and two plain choices"> | <img src="assets/app/your-pcs-windows.png" alt="The Windows version, where you pick where each PC plays the sound. On Linux, each PC has a switch and a volume there"> |
+| <img src="assets/app/welcome.png" alt="Welcome: name this PC and two plain choices"> | <img src="assets/app/your-pcs-windows.png" alt="The Windows program, where you pick where each PC plays the sound. On Linux, each PC has a switch and a volume there"> |
 
 The Windows app draws its own window, so it can look a little different. On Linux, sound from another PC plays on your main output and
 also comes in on its own sound device, named after that PC, which apps like
@@ -305,7 +310,8 @@ CXX-Qt libraries (MIT or Apache-2.0).
 
 The pictures in `assets/` are our own. The icon, banner and social preview
 are drawn by `tools/make_pictures.py`, and the window pictures in
-`assets/app/` are taken from the real app by `tools/app_shots.py`. The text in
+`assets/app/` are taken from the real app by `tools/app_shots.py` (the Windows
+one by hand, from the Windows program in Wine). The text in
 them uses the Manrope font (SIL Open Font License 1.1).
 
 The desktop entry, app info and package scripts are in `packaging/`. See
