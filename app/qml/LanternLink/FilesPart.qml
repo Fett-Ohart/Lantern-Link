@@ -19,6 +19,11 @@ Column {
     readonly property string pcName: Theme.pcName(peer.name)
     readonly property real inX: labelW + 8
     readonly property bool sendingNow: !!files.out && ["looking", "asking", "going"].indexOf(files.out.state) >= 0
+    // The card just moved, because files came, went or ended: a second press
+    // meant for a button that went would hit another one, so for a moment
+    // none on the card count.
+    readonly property bool settling: settle.running
+    Timer { id: settle; interval: 700 }
     // Files can go to it now.
     readonly property bool ready: files.can === true && !sendingNow
     readonly property bool there: incoming ? !!files.into : peer.files !== undefined && (peer.online === true || !!files.out)
@@ -52,7 +57,15 @@ Column {
         // A press meant for what was here a moment ago does nothing.
         property bool fresh: false
         readonly property string key: (s.batch || "") + ":" + (s.state || "") + (s.hidden === true ? ":hidden" : "")
-        onKeyChanged: { fresh = true; freshTimer.restart() }
+        property string was: ":"
+        onKeyChanged: {
+            if (key === was) return
+            was = key
+            fresh = true; freshTimer.restart()
+            settle.restart()
+            // They've arrived: "already on their way" is over too.
+            if (name === "out" && s.state && !runs) f.problem = ""
+        }
         Timer { id: freshTimer; interval: 400; onTriggered: way.fresh = false }
         visible: side !== null && side !== undefined
         width: f.roomW; spacing: 8

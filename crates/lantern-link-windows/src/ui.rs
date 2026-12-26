@@ -2315,6 +2315,8 @@ struct App {
     /// What the window last showed about files with a PC (coming in or
     /// not), and since when.
     files_said: HashMap<(String, bool), (String, Instant)>,
+    /// When files last came, went or ended.
+    files_moved: Option<Instant>,
 }
 
 impl App {
@@ -3665,6 +3667,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> is
             WM_LBUTTONDOWN => {
                 let (x, y) = mouse_xy(l);
                 let (x, y) = (x / app.k, y / app.k);
+                if app.settling(x, y) {
+                    app.down = None;
+                    return 0;
+                }
                 app.down = app
                     .hits
                     .iter()
@@ -4113,6 +4119,7 @@ pub fn run() -> i32 {
             drops: Vec::new(),
             files_problem: Default::default(),
             files_said: HashMap::new(),
+            files_moved: None,
         });
         app.make_fonts();
         let name = sv(&app.snap, "name").to_string();

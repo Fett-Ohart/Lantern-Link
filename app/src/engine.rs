@@ -523,6 +523,10 @@ impl State {
                     link.set_off(p.id(), p.mode == Mode::Off);
                 }
                 link.set_takes_files(true);
+                // This is the one copy of the program now.
+                let own = Some(&self.settings.files_folder).filter(|f| !f.is_empty());
+                let folders = self.files_to.iter().cloned().chain(own.map(PathBuf::from));
+                lantern_link::files::clear_left_over(folders.collect());
                 if let Some(f) = self.files_kept.take() {
                     link.keep_files(f);
                 }

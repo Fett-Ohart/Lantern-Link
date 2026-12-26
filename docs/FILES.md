@@ -12,15 +12,17 @@ Link core.
   big. It goes away by itself 15 seconds after the other PC stops asking.
 - **A place that person knows.** Files go into the folder "Lantern Link" in
   that PC's Downloads. "Save somewhere else..." picks another folder for just
-  these files, and the switch "Always put them there" (or Settings) keeps it.
-  The question is still asked every time. A picked folder that isn't there,
+  these files, and the switch "Always put them there" keeps it. So does
+  Settings, or the Other PCs page in Lantern Audio. The question is still asked every time. A picked folder that isn't there,
   on an unplugged disk say, is never made anew. The names come from the other PC, so they're cleaned first: a
   name can't lead to another folder, and names Windows can't use are changed.
 - **Nothing is replaced.** When a file of that name is there, the new one
   gets a number, like "photo (2).jpg".
 - **No half files.** A file has a ".part" name until all of it is there and
   its check sum fits. Stopped or broken files are deleted, and one that a
-  power cut left is deleted with a later transfer, after a day.
+  crash or a power cut left is deleted at the next start, or with a later
+  transfer to that folder. The program that writes one keeps it locked, so
+  two programs on one PC leave each other's alone.
 - **Only what was asked about.** The files that come must have the names and
   sizes the question had (as many as it could tell), or nothing is saved.
 - **Nothing is opened.** Lantern Link never starts what came. Only save files
@@ -48,6 +50,10 @@ Link core.
 Files don't depend on Pause or on which way the sound goes, but "Off" ends the
 connection, and files with it.
 
+A second press meant for a button that just went doesn't hit the one that took
+its place: for 0.7 seconds after files come, go or end, presses on that PC's
+card don't count.
+
 ## The way a file takes
 
 All files of a lot are one long stream, cut into pieces of 1,120 bytes, so a
@@ -70,7 +76,7 @@ only taken sealed. The first byte says what one is:
   how long the way really takes.
 - **Disks** are read and written on threads of their own, so a slow disk never
   holds up the sound. When the receiving disk can't keep up, the sender waits.
-  It asks for the room first, and for 32 MB more.
+  It asks for the room first, and keeps 32 MB more free.
 - **Older copies.** A copy that takes files says so in its pings (bit 4, see
   [LINK.md](LINK.md)). To others nothing is offered, and the card says that
   Lantern Link there needs an update.

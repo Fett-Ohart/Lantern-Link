@@ -166,17 +166,22 @@ impl State {
 
     /// Put files in the folder just picked from now on, or not after all.
     pub(super) fn files_always(&mut self, id: LinkId, on: bool) -> bool {
-        let Some((_, folder, before)) = self.files_other.get(&id) else {
+        let now = self.settings.files_folder.clone();
+        let Some((_, folder, before)) = self.files_other.get_mut(&id) else {
             return false;
         };
         // A folder whose name isn't text can't be kept.
         let Some(folder) = folder.to_str() else {
             return false;
         };
+        // Another one may have been picked in Settings meanwhile.
+        if now != folder {
+            *before = now;
+        }
         let to = match on {
             true => folder,
             false if before == folder => "",
-            false => before,
+            false => before.as_str(),
         };
         self.settings.files_folder = to.into();
         self.save_settings();
@@ -358,6 +363,13 @@ mod tests {
             b.e.call("filesAlways", &[to_a.clone(), json!(on)]);
             assert_eq!(part(&b, "into")["always"], on);
             assert_eq!(snap(&b)["filesFolder"], if on { own_text } else { "" });
+        }
+        // Off goes back to what Settings said meanwhile.
+        let other = json!(b.dir.to_str().unwrap());
+        assert_eq!(b.e.call("filesFolder", std::slice::from_ref(&other)), json!(true));
+        for (on, want) in [(true, json!(own_text)), (false, other), (true, json!(own_text))] {
+            b.e.call("filesAlways", &[to_a.clone(), json!(on)]);
+            assert_eq!(snap(&b)["filesFolder"], want);
         }
         // The next ones go there without asking where.
         let q = ask(&a, &b, &to_b, &f);
