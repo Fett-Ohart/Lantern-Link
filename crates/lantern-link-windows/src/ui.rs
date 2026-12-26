@@ -217,6 +217,7 @@ unsafe extern "system" {
 unsafe extern "system" {
     fn GetModuleHandleW(n: *const u16) -> H;
     fn CreateMutexW(a: *const c_void, own: i32, name: *const u16) -> H;
+    fn CloseHandle(h: H) -> i32;
     fn GetLastError() -> u32;
     fn GlobalAlloc(f: u32, n: usize) -> H;
     fn GlobalLock(h: H) -> *mut c_void;
@@ -249,6 +250,7 @@ const WM_SIZE: u32 = 0x5;
 const WM_PAINT: u32 = 0xF;
 const WM_CLOSE: u32 = 0x10;
 const WM_ERASEBKGND: u32 = 0x14;
+const WM_ENDSESSION: u32 = 0x16;
 const WM_SETCURSOR: u32 = 0x20;
 const WM_GETMINMAXINFO: u32 = 0x24;
 const WM_SETFONT: u32 = 0x30;
@@ -416,6 +418,7 @@ enum Act {
     PlayAgain(String),
     Remove(String),
     RemoveYes(String),
+    NewKeyYes,
     Keep,
     Info(String),
     Pair(String),
@@ -438,6 +441,9 @@ enum Tone {
     Ok,
     Warn,
 }
+
+/// What `confirm` holds while a new key is asked about (never a PC's id).
+const NEW_KEY: &str = "new key";
 
 /// A PC's name as shown; a missing one reads "the other PC".
 fn pc_name(v: &Value) -> String {
@@ -1283,6 +1289,33 @@ fn pcs_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
     if !trouble.is_empty() {
         y += c.note(trouble, "warn", Tone::Warn, x, y, w, 13.0) + 18.0;
     }
+    if b(s, "keyDamaged") {
+        y -= 6.0;
+        if v.confirm == Some(NEW_KEY) {
+            y += c.text(
+                "Make a new key? Every PC you paired has to be paired again with a new code.",
+                x,
+                y,
+                w,
+                13.0,
+                Weight::Regular,
+                TEXT,
+            ) + 10.0;
+            let bw = c.pill("Make a new key", "", true, x, y, 36.0, Act::NewKeyYes);
+            c.pill("Not now", "", false, x + bw + 10.0, y, 36.0, Act::Keep);
+        } else {
+            c.pill(
+                "Make a new key",
+                "",
+                false,
+                x,
+                y,
+                36.0,
+                Act::Remove(NEW_KEY.into()),
+            );
+        }
+        y += 36.0 + 18.0;
+    }
     if s["soundWorks"] == json!(false) {
         y += c.note(
             "Lantern Link can't reach this PC's sound, so no sound can move. Your PCs stay paired.",
@@ -1872,6 +1905,8 @@ impl App {
         } else {
             // SAFETY: as above; a missing value is fine.
             unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) };
+            // Off, there's nothing to say about it any more.
+            self.engine.set_login_trouble("");
         }
         self.refresh();
     }
@@ -1921,8 +1956,12 @@ impl App {
         d.callback = WM_APP_TRAY;
         d.icon = self.icon;
         copy_wide(&mut d.tip, "Lantern Link");
-        // SAFETY: our own icon data.
-        self.tray_on = unsafe { Shell_NotifyIconW(NIM_ADD, &d) } != 0;
+        // SAFETY: our own icon data. (Adding one that's still there fails:
+        // Windows also says "TaskbarCreated" when only the screen's scale
+        // changed. Then the icon is there, and brought up to date.)
+        self.tray_on = unsafe {
+            Shell_NotifyIconW(NIM_ADD, &d) != 0 || Shell_NotifyIconW(NIM_MODIFY, &d) != 0
+        };
     }
 
     /// A short notice from the tray icon.
@@ -2177,6 +2216,11 @@ impl App {
             Act::RemoveYes(id) => {
                 self.confirm = None;
                 self.call("remove", json!([id]));
+            }
+            Act::NewKeyYes => {
+                self.confirm = None;
+                self.call("newKey", json!([]));
+                self.refresh();
             }
             Act::Keep => self.confirm = None,
             Act::Info(name) => {
@@ -2834,6 +2878,15 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> is
                 app.show_window();
                 0
             }
+            // Windows shuts down or the person signs out: the program is
+            // ended right after this, so the goodbyes go out now and the
+            // router's opening is closed.
+            WM_ENDSESSION => {
+                if w != 0 {
+                    app.engine.close();
+                }
+                0
+            }
             WM_DESTROY => {
                 app.tray_remove();
                 PostQuitMessage(0);
@@ -2906,17 +2959,28 @@ pub fn run() -> i32 {
     let class = wide(CLASS);
     // SAFETY: plain Win32 start-up on the main thread.
     unsafe {
-        // A second copy brings the first one forward and ends.
-        let mutex = CreateMutexW(null(), 0, wide("Local\\LanternLinkForWindows").as_ptr());
-        if !mutex.is_null() && GetLastError() == 183 {
+        // A second copy brings the first one forward and ends. One that has
+        // no window is starting, or was just quit and is still closing the
+        // router's opening: then this one waits a moment and tries again.
+        let since = std::time::Instant::now();
+        loop {
+            let mutex = CreateMutexW(null(), 0, wide("Local\\LanternLinkForWindows").as_ptr());
+            if mutex.is_null() || GetLastError() != 183 {
+                break;
+            }
             let other = FindWindowW(class.as_ptr(), null());
             if !other.is_null() {
                 let mut r = 0usize;
                 // The first copy may be hidden in the tray: it shows itself.
                 AllowSetForegroundWindow(-1);
                 SendMessageTimeoutW(other, WM_APP_SHOW, 0, 0, 2, 1000, &mut r);
+                return 0;
             }
-            return 0;
+            if since.elapsed() > std::time::Duration::from_secs(15) {
+                return 0;
+            }
+            CloseHandle(mutex);
+            std::thread::sleep(std::time::Duration::from_millis(200));
         }
         if !gdip::startup() {
             return fail("Lantern Link couldn't start Windows' drawing (GDI+).");

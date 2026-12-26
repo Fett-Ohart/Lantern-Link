@@ -274,8 +274,48 @@ pub fn pick_home_broadcasts(list: &[Interface]) -> Vec<Ipv4Addr> {
     out
 }
 
-/// Every IPv4 network this PC is on (Linux; elsewhere an empty list, and
-/// the hello goes to `255.255.255.255` only).
+/// The broadcast address of the network `address` is on, for a network
+/// `prefix` bits long (`192.168.1.20` and 24 give `192.168.1.255`). None
+/// for a network too small to have one (31 or 32 bits) or a prefix that
+/// can't be.
+pub fn broadcast_of(address: Ipv4Addr, prefix: u8) -> Option<Ipv4Addr> {
+    if prefix == 0 || prefix > 30 {
+        return None;
+    }
+    let host = u32::MAX >> prefix;
+    Some(Ipv4Addr::from(u32::from(address) | host))
+}
+
+/// True for a Windows network adapter, by its name or description, that is
+/// a VPN or one made for virtual machines or containers (Hyper-V and WSL,
+/// VirtualBox, VMware, TAP and WireGuard tunnels, Tailscale, ZeroTier and
+/// the like). Like `virtual_network` on Linux: its addresses look like a
+/// home network's but aren't the home's.
+pub fn virtual_adapter(name: &str) -> bool {
+    const NOT_HOME: [&str; 16] = [
+        "vethernet",
+        "hyper-v",
+        "virtualbox",
+        "vmware",
+        "tap-windows",
+        "tap adapter",
+        "wireguard",
+        "wintun",
+        "tailscale",
+        "zerotier",
+        "nordlynx",
+        "openvpn",
+        "hamachi",
+        "docker",
+        "wsl",
+        "npcap loopback",
+    ];
+    let name = name.to_lowercase();
+    NOT_HOME.iter().any(|p| name.contains(p))
+}
+
+/// Every IPv4 network this PC is on (Linux and Windows; elsewhere an empty
+/// list, and the hello goes to `255.255.255.255` only).
 #[cfg(target_os = "linux")]
 pub fn interfaces() -> Vec<Interface> {
     use std::ffi::{c_char, c_int, c_uint, c_void};
@@ -345,7 +385,163 @@ pub fn interfaces() -> Vec<Interface> {
     out
 }
 
-#[cfg(not(target_os = "linux"))]
+/// Every IPv4 network this PC is on, from Windows' own list of network
+/// adapters (GetAdaptersAddresses, in iphlpapi.dll that comes with every
+/// Windows). Windows doesn't give a broadcast address, so it's worked out
+/// from each address and its network's length.
+#[cfg(windows)]
+pub fn interfaces() -> Vec<Interface> {
+    use std::ffi::c_void;
+    // The start of IP_ADAPTER_ADDRESSES_LH and IP_ADAPTER_UNICAST_ADDRESS_LH
+    // (iptypes.h), only as far as the fields read here. Windows fills the
+    // whole of each; only these leading fields are read.
+    #[repr(C)]
+    struct Adapter {
+        length_and_index: u64,
+        next: *mut Adapter,
+        adapter_name: *mut u8,
+        first_unicast: *mut Unicast,
+        first_anycast: *mut c_void,
+        first_multicast: *mut c_void,
+        first_dns_server: *mut c_void,
+        dns_suffix: *mut u16,
+        description: *mut u16,
+        friendly_name: *mut u16,
+        physical_address: [u8; 8],
+        physical_address_length: u32,
+        flags: u32,
+        mtu: u32,
+        if_type: u32,
+        oper_status: u32,
+    }
+    #[repr(C)]
+    struct Unicast {
+        length_and_flags: u64,
+        next: *mut Unicast,
+        sockaddr: *mut SockAddrIn,
+        sockaddr_length: i32,
+        prefix_origin: u32,
+        suffix_origin: u32,
+        dad_state: u32,
+        valid_lifetime: u32,
+        preferred_lifetime: u32,
+        lease_lifetime: u32,
+        on_link_prefix_length: u8,
+    }
+    #[repr(C)]
+    struct SockAddrIn {
+        family: u16,
+        port: u16,
+        addr: [u8; 4],
+    }
+    #[link(name = "iphlpapi")]
+    unsafe extern "system" {
+        fn GetAdaptersAddresses(
+            family: u32,
+            flags: u32,
+            reserved: *mut c_void,
+            addresses: *mut Adapter,
+            size: *mut u32,
+        ) -> u32;
+    }
+    const AF_INET: u32 = 2;
+    // Skip what isn't needed: anycast, multicast and DNS server lists.
+    const FLAGS: u32 = 0x2 | 0x4 | 0x8;
+    const ERROR_BUFFER_OVERFLOW: u32 = 111;
+    const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
+    const IF_TYPE_TUNNEL: u32 = 131;
+    const IF_TYPE_PPP: u32 = 23;
+    const OPER_STATUS_UP: u32 = 1;
+
+    /// A wide (UTF-16) text Windows ends with a zero.
+    ///
+    /// SAFETY: `p` is null or points at a zero-ended UTF-16 text.
+    unsafe fn wide(p: *const u16) -> String {
+        if p.is_null() {
+            return String::new();
+        }
+        let mut n = 0;
+        // SAFETY: read up to the zero that ends the text (capped, so a
+        // broken list can't run on forever).
+        unsafe {
+            while n < 512 && *p.add(n) != 0 {
+                n += 1;
+            }
+            String::from_utf16_lossy(std::slice::from_raw_parts(p, n))
+        }
+    }
+
+    let mut out = Vec::new();
+    // Windows asks for about 15 KB to start with; it says how much more it
+    // needs if that's too little. A Vec of u64 keeps the list aligned.
+    let mut size: u32 = 15 * 1024;
+    let mut buf: Vec<u64> = Vec::new();
+    let mut got = false;
+    for _ in 0..3 {
+        buf = vec![0u64; (size as usize).div_ceil(8)];
+        size = (buf.len() * 8) as u32;
+        // SAFETY: `buf` is `size` bytes, writable and aligned for the list.
+        let r = unsafe {
+            GetAdaptersAddresses(
+                AF_INET,
+                FLAGS,
+                std::ptr::null_mut(),
+                buf.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        if r == 0 {
+            got = true;
+            break;
+        }
+        if r != ERROR_BUFFER_OVERFLOW {
+            return out;
+        }
+    }
+    if !got {
+        return out;
+    }
+    // SAFETY: Windows filled `buf` with a list of adapters, each with a
+    // list of addresses, all pointing inside `buf`, which lives until the
+    // end of this function. An address is only read as IPv4 after its
+    // family says it is one.
+    unsafe {
+        let mut at: *const Adapter = buf.as_ptr().cast();
+        while !at.is_null() {
+            let a = &*at;
+            let name = wide(a.friendly_name);
+            let description = wide(a.description);
+            let usable = a.oper_status == OPER_STATUS_UP
+                && !matches!(
+                    a.if_type,
+                    IF_TYPE_SOFTWARE_LOOPBACK | IF_TYPE_TUNNEL | IF_TYPE_PPP
+                )
+                && !virtual_adapter(&name)
+                && !virtual_adapter(&description);
+            let mut u = a.first_unicast as *const Unicast;
+            while !u.is_null() {
+                let ua = &*u;
+                if !ua.sockaddr.is_null()
+                    && ua.sockaddr_length as usize >= std::mem::size_of::<SockAddrIn>()
+                    && u32::from((*ua.sockaddr).family) == AF_INET
+                {
+                    let address = Ipv4Addr::from((*ua.sockaddr).addr);
+                    out.push(Interface {
+                        address,
+                        broadcast: broadcast_of(address, ua.on_link_prefix_length),
+                        usable: usable && !address.is_loopback(),
+                    });
+                }
+                u = ua.next;
+            }
+            at = a.next;
+        }
+    }
+    drop(buf);
+    out
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn interfaces() -> Vec<Interface> {
     Vec::new()
 }
@@ -513,6 +709,66 @@ mod tests {
         }
         for name in ["eth0", "enp3s0", "eno1", "wlan0", "wlp2s0", "br0", "lo"] {
             assert!(!virtual_network(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_broadcast_address_is_worked_out_from_the_network_length() {
+        let a: Ipv4Addr = "192.168.0.42".parse().unwrap();
+        assert_eq!(broadcast_of(a, 24), Some("192.168.0.255".parse().unwrap()));
+        assert_eq!(
+            broadcast_of(a, 16),
+            Some("192.168.255.255".parse().unwrap())
+        );
+        assert_eq!(
+            broadcast_of("10.1.2.3".parse().unwrap(), 8),
+            Some("10.255.255.255".parse().unwrap())
+        );
+        assert_eq!(broadcast_of(a, 30), Some("192.168.0.43".parse().unwrap()));
+        for none in [0, 31, 32, 33, 255] {
+            assert_eq!(broadcast_of(a, none), None, "{none}");
+        }
+        // A Windows PC on a home network says hello on it.
+        let list = [Interface {
+            address: a,
+            broadcast: broadcast_of(a, 24),
+            usable: true,
+        }];
+        assert_eq!(
+            pick_home_broadcasts(&list),
+            vec!["192.168.0.255".parse::<Ipv4Addr>().unwrap()]
+        );
+    }
+
+    #[test]
+    fn windows_vpn_and_virtual_machine_adapters_are_skipped() {
+        for name in [
+            "vEthernet (WSL)",
+            "vEthernet (Default Switch)",
+            "Hyper-V Virtual Ethernet Adapter",
+            "VirtualBox Host-Only Ethernet Adapter",
+            "VMware Virtual Ethernet Adapter for VMnet8",
+            "TAP-Windows Adapter V9",
+            "WireGuard Tunnel",
+            "Wintun Userspace Tunnel",
+            "Tailscale",
+            "ZeroTier Virtual Port",
+            "NordLynx",
+            "OpenVPN Data Channel Offload",
+            "LogMeIn Hamachi Virtual Ethernet Adapter",
+            "Npcap Loopback Adapter",
+        ] {
+            assert!(virtual_adapter(name), "{name}");
+        }
+        for name in [
+            "Ethernet",
+            "Wi-Fi",
+            "Ethernet 2",
+            "Intel(R) Ethernet Connection I219-V",
+            "Realtek PCIe GbE Family Controller",
+            "Intel(R) Wi-Fi 6 AX201 160MHz",
+        ] {
+            assert!(!virtual_adapter(name), "{name}");
         }
     }
 

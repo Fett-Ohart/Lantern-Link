@@ -187,6 +187,33 @@ pub(super) fn pc(tag: &str, name: &str) -> Pc {
     Pc { e, heard, dir }
 }
 
+/// A damaged key file isn't a dead end: the person can have a new key, and
+/// only then.
+#[test]
+fn a_damaged_key_is_replaced_only_when_asked() {
+    let dir = folder("newkey");
+    std::fs::write(dir.join("link-key"), "half a k").unwrap();
+    let e = engine_in(&dir, Arc::new(Heard::default()));
+    e.call("set", &[json!("firstRun"), json!(false)]);
+    wait_for("the damaged key to be told", 5, || {
+        e.snapshot()["keyDamaged"] == json!(true)
+    });
+    assert_ne!(e.snapshot()["trouble"], json!(""));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("link-key")).unwrap(),
+        "half a k",
+        "not touched by itself"
+    );
+    assert_eq!(e.call("newKey", &[]), json!(true));
+    wait_for("Link to start", 5, || {
+        e.snapshot()["keyDamaged"] == json!(false) && e.snapshot()["trouble"] == json!("")
+    });
+    // A key that works is never replaced.
+    let key = std::fs::read(dir.join("link-key")).unwrap();
+    assert_eq!(e.call("newKey", &[]), json!(false));
+    assert_eq!(std::fs::read(dir.join("link-key")).unwrap(), key);
+}
+
 pub(super) fn wait_for(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
     let until = Instant::now() + Duration::from_secs(secs);
     while Instant::now() < until {

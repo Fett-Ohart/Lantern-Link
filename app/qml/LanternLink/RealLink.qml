@@ -54,6 +54,7 @@ QtObject {
     // otherwise "".
     property string trouble: ""
     property string loginTrouble: ""
+    property bool keyDamaged: false              // a new key is the way out
     property string version: ""
     // False when PipeWire couldn't be reached, so no sound can move.
     property bool soundWorks: true
@@ -114,6 +115,7 @@ QtObject {
         secondsLeft = s.secondsLeft; pairError = s.pairError
         routerState = s.routerState; publicAddress = s.publicAddress
         trouble = s.trouble; soundWorks = s.soundWorks
+        keyDamaged = s.keyDamaged === true
         loginTrouble = typeof s.loginTrouble === "string" ? s.loginTrouble : ""
         if (typeof s.version === "string") version = s.version
         var changed = false
@@ -152,6 +154,7 @@ QtObject {
     function setOutput(id, index) { return _call("setOutput", [id, index, String(_outputIds[index] || "")]) === true }
     function setPaused(id, on) { return _call("setPaused", [id, !!on]) === true }
     function playAgain(id) { return _call("playAgain", [id]) === true }
+    function newKey() { return _call("newKey", []) === true }
     function remove(id) { return _call("remove", [id]) === true }
     function rename(newName) { var n = _call("rename", [String(newName)]); return typeof n === "string" ? n : name }
 

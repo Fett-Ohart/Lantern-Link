@@ -189,6 +189,8 @@ struct State {
     link: Option<UdpLink>,
     /// Why Link isn't running, in plain words ("" when it is or is off).
     trouble: String,
+    /// What stops Link is a damaged key file: a new key is the way out.
+    key_damaged: bool,
     /// The kind of the last problem, for the report (no details).
     last_problem: &'static str,
     link_retry: u64,
@@ -394,6 +396,7 @@ impl State {
                 self.stop_link();
             }
             self.trouble.clear();
+            self.key_damaged = false;
             return;
         }
         if self.link.is_some() || self.now() < self.link_retry {
@@ -409,11 +412,15 @@ impl State {
                 } else {
                     why
                 };
+                self.key_damaged = self
+                    .key_file()
+                    .is_some_and(|p| lantern_lock::key_file::is_damaged(&p));
                 self.last_problem = "the lock couldn't start";
                 self.link_retry = self.now() + 10_000_000;
                 return;
             }
         };
+        self.key_damaged = false;
         match UdpLink::with_lock(&self.settings.name, &self.bind, lock) {
             Ok(mut link) => {
                 link.set_lock_sound(self.settings.lock_on);
@@ -474,6 +481,36 @@ impl State {
 
     /// Tell the paired PCs that this one goes (they stay paired), so they
     /// don't show it as connected until they notice.
+    fn key_file(&self) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join("link-key"))
+    }
+
+    /// The person asked for a new key in place of a damaged one. The PCs
+    /// paired before don't know it, so they go from the list: each is paired
+    /// again with a code. False when the key isn't damaged, or a new one
+    /// couldn't be saved.
+    fn new_key(&mut self) -> bool {
+        let Some(path) = self.key_file().filter(|_| self.key_damaged) else {
+            return false;
+        };
+        match lantern_lock::key_file::replace_damaged(&path) {
+            Ok(()) => {
+                self.saved.clear();
+                self.save_pcs();
+            }
+            // Put right meanwhile: the key works, so nothing is forgotten.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => {
+                self.trouble = "Lantern Link couldn't save a new key in your settings folder. Check that your drive has free space, then try again.".into();
+                return false;
+            }
+        }
+        self.key_damaged = false;
+        self.trouble.clear();
+        self.link_retry = 0;
+        true
+    }
+
     fn say_goodbye(&mut self) {
         let ids: Vec<LinkId> = self.saved.iter().map(|p| p.id()).collect();
         if let Some(l) = self.link.as_mut() {
@@ -1550,7 +1587,7 @@ impl State {
                 || (l.tripped() && saved.iter().any(|pc| pc.id() == *id && pc.mode.receives()))
         });
         for p in &plans {
-            while let Some(mut b) = self.link.as_mut().and_then(|l| l.play(p.id, clock)) {
+            while let Some(mut b) = self.link.as_mut().and_then(|l| l.play_due(p.id, clock)) {
                 if !p.plays {
                     continue;
                 }
@@ -1719,6 +1756,7 @@ impl State {
             "routerState": if !self.settings.away_on { "checking" } else if self.link.is_none() && (self.blocked.key || !self.trouble.is_empty()) { "stopped" } else { router.state },
             "publicAddress": if self.settings.away_on && router.state == "open" && !router.outside.is_empty() { format!("{}:{}", router.outside, self.router_port) } else { String::new() },
             "trouble": self.shown_trouble(),
+            "keyDamaged": self.key_damaged && self.link.is_none(),
             "loginTrouble": self.login_trouble,
             "version": env!("CARGO_PKG_VERSION"),
             "soundWorks": self.sound.works && self.list_answered,
@@ -2160,6 +2198,7 @@ impl Engine {
             saved,
             link: None,
             trouble: String::new(),
+            key_damaged: false,
             last_problem: "",
             link_retry: 0,
             restart_link: false,
@@ -2454,6 +2493,7 @@ impl Engine {
                     }
                     json!(true)
                 }
+                "newKey" => json!(s.new_key()),
                 "set" => {
                     let key = arg_str(args, 0);
                     let v = args.get(1).cloned().unwrap_or(Value::Null);
@@ -2532,8 +2572,10 @@ impl Engine {
     }
 }
 
-impl Drop for Engine {
-    fn drop(&mut self) {
+impl Engine {
+    /// Stop: say goodbye to the other PCs and close the router's opening,
+    /// waiting for it, and Link's port. Nothing works after this.
+    pub fn close(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
@@ -2548,6 +2590,12 @@ impl Drop for Engine {
         for r in router.into_iter().chain(closing) {
             r.finish();
         }
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 

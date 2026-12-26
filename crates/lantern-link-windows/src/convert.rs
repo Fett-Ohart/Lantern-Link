@@ -206,6 +206,22 @@ pub fn wav_bytes(samples: &[i16]) -> Vec<u8> {
 /// Link's sound (48,000 a second, left and right, 16-bit) made ready for
 /// an output that wants another rate, channel count or sample kind. The
 /// other direction from `Converter`.
+/// The least sound that was waiting since the last look back (see
+/// [`Spreader::settle`]).
+pub struct Settle {
+    since: std::time::Duration,
+    low: usize,
+}
+
+impl Default for Settle {
+    fn default() -> Settle {
+        Settle {
+            since: std::time::Duration::ZERO,
+            low: usize::MAX,
+        }
+    }
+}
+
 pub struct Spreader {
     fmt: Format,
     /// Link frames per output frame.
@@ -242,6 +258,24 @@ impl Spreader {
     pub fn keep_newest(&mut self, frames: usize) {
         while self.held.len() > frames.max(2) {
             self.held.pop_front();
+        }
+    }
+
+    /// Work off sound that has been waiting for nothing: call with every
+    /// look, after taking what there was room for. If more than 10 ms were
+    /// never needed for a whole second (the output took a moment to open, or
+    /// the PC was busy), all but 5 ms of that is left out, so it isn't heard
+    /// late from then on.
+    pub fn settle(&mut self, s: &mut Settle, now: std::time::Duration) {
+        s.low = s.low.min(self.held.len());
+        if now.saturating_sub(s.since) >= std::time::Duration::from_secs(1) {
+            if s.low > RATE as usize / 100 {
+                self.keep_newest(self.held.len() - s.low + RATE as usize / 200);
+            }
+            *s = Settle {
+                since: now,
+                low: usize::MAX,
+            };
         }
     }
 
@@ -298,6 +332,30 @@ mod tests {
             .iter()
             .flat_map(|(l, r)| l.to_le_bytes().into_iter().chain(r.to_le_bytes()))
             .collect()
+    }
+
+    #[test]
+    fn sound_that_piled_up_while_the_output_opened_is_worked_off() {
+        // 120 ms came before the output was there; from then on 5 ms come
+        // and go at a time.
+        let run = |piled: usize| {
+            let mut sp = Spreader::new(Format {
+                rate: 48_000,
+                channels: 2,
+                kind: SampleKind::F32,
+            });
+            let mut settle = Settle::default();
+            sp.push(&vec![0; piled * 2]);
+            for i in 0..800u64 {
+                sp.push(&[0; 480]);
+                sp.take(240);
+                sp.settle(&mut settle, std::time::Duration::from_millis(i * 5));
+            }
+            sp.waiting()
+        };
+        assert!(run(48 * 120) <= 48 * 11, "{}", run(48 * 120));
+        // A small cushion stays as it is.
+        assert_eq!(run(48 * 8), 48 * 8);
     }
 
     #[test]
