@@ -111,7 +111,7 @@ Page {
                         if (pg.showReport) copyRep.forceActiveFocus()
                     }
                 }
-                Info { name: "report"; anchors.verticalCenter: parent.verticalCenter; text: "Makes a short report you can read, then copy into a message or a bug report. It holds the app version, your system's name (like Linux Mint), your settings and how many packets were sent or turned away, never addresses, keys, codes or PC names." }
+                Info { name: "report"; anchors.verticalCenter: parent.verticalCenter; text: "Makes a short report you can read, then copy into a message or a bug report. It holds the app version, your system's name (like Linux Mint), your settings, how many packets were sent or turned away, and how the connection to each PC is doing (as PC 1, PC 2), never addresses, keys, codes or PC names." }
             }
             Rectangle {
                 visible: pg.showReport; width: parent.width; height: rep.implicitHeight + 20; radius: 10; color: pg.t.well; border.color: pg.t.border

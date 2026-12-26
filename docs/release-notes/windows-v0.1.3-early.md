@@ -17,6 +17,10 @@
 2. Download the new file and run it. Your settings and paired PCs are kept.
 3. Do this on every Windows PC that has Lantern Link.
 
+**If your PCs don't find each other,** set your home network to Private in Windows on both (Settings, Network & internet).
+
+**Coming from 0.1.0?** An old and a new copy don't find each other, so update every Windows PC. If you picked one app to send, pick it again. If you opened port 47800 on your router by hand, change it to 47801. A PC in another home has to be paired again (press Remove first).
+
 **Windows will warn you before it runs**, because the file isn't signed yet. Click **More info**, then **Run anyway**. Only do that for a file you downloaded from this page.
 
 **Not done or not checked yet**

@@ -243,6 +243,15 @@ unsafe extern "system" {
         n: u32,
     ) -> i32;
     fn RegDeleteKeyValueW(k: isize, sub: *const u16, name: *const u16) -> i32;
+    fn RegGetValueW(
+        k: isize,
+        sub: *const u16,
+        name: *const u16,
+        flags: u32,
+        kind: *mut u32,
+        data: *mut u8,
+        size: *mut u32,
+    ) -> i32;
 }
 
 const WM_DESTROY: u32 = 0x2;
@@ -318,6 +327,7 @@ const SRCCOPY: u32 = 0x00CC_0020;
 const SWP_NOZORDER: u32 = 0x4;
 const SWP_NOACTIVATE: u32 = 0x10;
 const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as i32 as isize;
+const RRF_RT_REG_BINARY: u32 = 8;
 const REG_SZ: u32 = 1;
 const VK_RETURN: usize = 0x0D;
 
@@ -1560,6 +1570,10 @@ fn away_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
             y += c.card(x, y, w, &mut |c, x, y, w| {
                 let mut cy = y;
                 cy += c.note("Your router opened one way in for Lantern Link. It closes when you turn this off.", "router", Tone::Ok, x, cy, w, 14.0) + 12.0;
+                if addr.is_empty() {
+                    cy += c.note("Your router didn't say your home's internet address, so Lantern Link can't show it. The easy way: ask the other home to turn this on and send you their address, then connect to them below.", "", Tone::Plain, x, cy, w, 13.0);
+                    return cy - y;
+                }
                 c.line("Your home's internet address", x, cy, w, 20.0, 13.0, Weight::Regular, DIM, Align::Left);
                 cy += 20.0 + 12.0;
                 let (t, size, color) = if shown { (addr.as_str(), 26.0, ACCENT) } else { ("Hidden", 20.0, DIM) };
@@ -1605,9 +1619,9 @@ fn away_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
         "shared" => {
             y += c.card(x, y, w, &mut |c, x, y, w| {
                 let mut cy = y;
-                cy += c.note("Your internet provider shares one address between many homes.", "away", Tone::Warn, x, cy, w, 14.0) + 10.0;
+                cy += c.note("PCs in other homes can't reach this one from the internet.", "away", Tone::Warn, x, cy, w, 14.0) + 10.0;
                 let more = format!(
-                    "That means PCs in other homes can't reach this one, and no router setting can change it. Ask the other home to turn this on and send you their address, then connect to them below.{}",
+                    "Most often your internet provider shares one address between many homes, which no setting can change. Sometimes there's a second router in front of yours (one from your internet provider, say), and opening the way in on that one fixes it. The easy way: ask the other home to turn this on and send you their address, then connect to them below.{}",
                     if home_on { " Linking with your PCs at home still works." } else { "" }
                 );
                 cy += c.note(&more, "", Tone::Plain, x, cy, w, 13.0);
@@ -1676,7 +1690,7 @@ fn settings_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
         c.line("Help", x, cy, w, 22.0, 15.0, Weight::Bold, TEXT, Align::Left);
         cy += 22.0 + 10.0;
         let rw = c.pill("Report a problem", "bug", false, x, cy, 36.0, Act::Report);
-        c.info("report", "Makes a short report you can read, then copy into a message or a bug report. It holds the app version, your system's name (like Windows), your settings and how many packets were sent or turned away, never addresses, keys, codes or PC names.", x + rw + 10.0, cy + 9.0);
+        c.info("report", "Makes a short report you can read, then copy into a message or a bug report. It holds the app version, your system's name (like Windows), your settings, how many packets were sent or turned away, and how the connection to each PC is doing (as PC 1, PC 2), never addresses, keys, codes or PC names.", x + rw + 10.0, cy + 9.0);
         cy += 36.0;
         if v.show_report {
             cy += 10.0;
@@ -1750,6 +1764,8 @@ struct App {
     edit_brush: H,
     /// Set while the app changes a box's text itself.
     quiet: bool,
+    /// The login entry waits for the saved settings to be readable.
+    login_waits: bool,
     name_edited: [bool; 2],
     ticks: u64,
 }
@@ -1872,6 +1888,12 @@ impl App {
     /// copy of the program. If it can't be written, the switch goes off
     /// and the reason shows.
     fn sync_login(&mut self) {
+        // While the saved choice can't be read, the entry stays as it is;
+        // the tick calls this again once it can.
+        self.login_waits = b(&self.snap, "settingsBlocked");
+        if self.login_waits {
+            return;
+        }
         let want = b(&self.snap, "startAtLogin") && !b(&self.snap, "firstRun");
         let key = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
         let name = wide("Lantern Link");
@@ -1899,6 +1921,8 @@ impl App {
             if r != 0 {
                 self.call("set", json!(["startAtLogin", false]));
                 self.engine.set_login_trouble("Windows didn't let Lantern Link add itself to the programs that start with Windows, so it won't start by itself.");
+            } else if off_in_task_manager() {
+                self.engine.set_login_trouble("Lantern Link is turned off under Startup apps in Task Manager, so it won't start by itself. Turn it on there.");
             } else {
                 self.engine.set_login_trouble("");
             }
@@ -2602,6 +2626,9 @@ impl App {
         self.levels = self.engine.levels();
         if self.ticks.is_multiple_of(2) {
             self.refresh();
+            if self.login_waits && !b(&self.snap, "settingsBlocked") {
+                self.sync_login();
+            }
             let st = sv(&self.snap, "pairState").to_string();
             // Another PC asked to pair: show where to type its code, and
             // ask for attention.
@@ -2947,6 +2974,29 @@ fn fit(x: i32, y: i32, want: (i32, i32), area: Option<&RECT>) -> (i32, i32, i32,
     )
 }
 
+/// Whether the person switched Lantern Link off under Startup apps in Task
+/// Manager. Windows keeps that apart from the entry itself: twelve bytes, the
+/// first one odd for "off".
+fn off_in_task_manager() -> bool {
+    let key = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
+    let name = wide("Lantern Link");
+    let mut data = [0u8; 16];
+    let mut size = data.len() as u32;
+    // SAFETY: a read of the user's own key into a buffer of the size given.
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_BINARY,
+            null_mut(),
+            data.as_mut_ptr(),
+            &mut size,
+        )
+    };
+    r == 0 && size > 0 && data[0] & 1 == 1
+}
+
 /// Whether a program runs from Windows' temporary folder, as one opened from
 /// inside a .zip does.
 fn in_temp(exe: &std::path::Path) -> bool {
@@ -3148,6 +3198,7 @@ pub fn run() -> i32 {
             code_font: null_mut(),
             edit_brush: CreateSolidBrush(colorref(FIELD)),
             quiet: false,
+            login_waits: false,
             name_edited: [false; 2],
             ticks: 0,
         });

@@ -950,7 +950,7 @@ impl State {
                     if self.plat == "windows" {
                         " On a Windows PC, also check that your home network is set to Private (Settings, Network & internet, then your network)."
                     } else {
-                        ""
+                        " If that's a Windows PC, also check there that your home network is set to Private (Settings, Network & internet, then your network)."
                     }
                 )
             };
@@ -1737,6 +1737,7 @@ impl State {
             "firstRun": self.settings.first_run,
             "style": self.settings.style,
             "startAtLogin": self.settings.start_at_login,
+            "settingsBlocked": self.blocked.settings,
             "closeToTray": self.settings.close_to_tray,
             "minimizeToTray": self.settings.minimize_to_tray,
             "ownTitleBar": self.settings.own_title_bar,

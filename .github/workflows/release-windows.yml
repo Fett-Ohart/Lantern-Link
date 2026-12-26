@@ -109,9 +109,11 @@ jobs:
             echo "::error::Windows would break this program as it loads it (see RUST at the top)"; exit 1
           fi
           x86_64-w64-mingw32-objdump -p "$out/$exe" | grep -q DIR64 || { echo "::error::Couldn't read the program's address list"; exit 1; }
+          # The libraries' licenses travel with the program.
+          python3 tools/licenses.py "$out/LICENSES.txt"
           cd "$out"
-          zip -q -X "Lantern-Link-for-Windows-$NAME.zip" "$exe"
-          sha256sum "$exe" "Lantern-Link-for-Windows-$NAME.zip" > SHA256SUMS
+          zip -q -X "Lantern-Link-for-Windows-$NAME.zip" "$exe" LICENSES.txt
+          sha256sum "$exe" "Lantern-Link-for-Windows-$NAME.zip" LICENSES.txt > SHA256SUMS
           ls -l
           cat SHA256SUMS
 
@@ -195,6 +197,7 @@ jobs:
           gh release create "$tag" "$@" --repo "$GITHUB_REPOSITORY" \
             "$RUNNER_TEMP"/out/Lantern-Link-for-Windows-*.exe \
             "$RUNNER_TEMP"/out/Lantern-Link-for-Windows-*.zip \
+            "$RUNNER_TEMP"/out/LICENSES.txt \
             "$RUNNER_TEMP"/out/SHA256SUMS
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,assets \
             --jq '"draft=\(.isDraft) files=\([.assets[].name]|join(","))"'

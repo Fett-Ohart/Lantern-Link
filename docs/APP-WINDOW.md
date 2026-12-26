@@ -70,6 +70,8 @@ shows up through the properties. `revision` goes up whenever `peers` or
 | `lockOn` | bool | Lock the sound. **On by default.** Pairing and keys are always locked; over the internet sound is always locked. |
 | `lanternAudioRunning` | bool | Lantern Audio is running here, so "A Lantern Audio mix" can be offered (Linux only) |
 | `firstRun` | bool | show the Welcome page |
+| `settingsBlocked` | bool | the saved settings can't be read right now |
+| `keyDamaged` | bool | the key file is damaged; `newKey()` makes a new one, and every PC has to be paired again |
 | `style` | string | the saved look: `midnight`, `ember`, `daylight` or `console` |
 | `metering` | bool | set by the window: true only while Your PCs is on screen and a paired PC is online, not paused and not set to Off. False while hidden, minimized or on another page, so meters stop. |
 | `revision`, `levelTick` | int | change counters for redraws |
