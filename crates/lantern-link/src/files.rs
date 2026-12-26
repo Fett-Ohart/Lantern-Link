@@ -520,8 +520,28 @@ fn mark_as_from_elsewhere(_file: &Path) {
     }
 }
 
-/// Delete half files that a power cut left here more than a day ago. Only
-/// ones with exactly the name [`Saver`] gives them.
+/// Clean up what a crash or a power cut left in these folders. For when the
+/// app starts; on a thread of its own, since a disk may sleep.
+pub fn clear_left_over(folders: Vec<PathBuf>) {
+    let _ = std::thread::Builder::new()
+        .name("lantern-link-clear".into())
+        .spawn(move || folders.iter().for_each(|f| clear_old_parts(f)));
+}
+
+/// Whether a half file isn't being written by any program: whoever does keeps
+/// it locked. `None` when the disk can't lock files.
+fn left_over(path: &Path) -> Option<bool> {
+    let f = File::options().write(true).open(path).ok()?;
+    match f.try_lock() {
+        Ok(()) => Some(true),
+        Err(std::fs::TryLockError::WouldBlock) => Some(false),
+        Err(std::fs::TryLockError::Error(_)) => None,
+    }
+}
+
+/// Delete half files that nothing writes any more: ones nobody keeps locked,
+/// or where that can't be told, ones older than a day. Only ones with exactly
+/// the name [`Saver`] gives them.
 fn clear_old_parts(dir: &Path) {
     for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = f.file_name();
@@ -533,7 +553,15 @@ fn clear_old_parts(dir: &Path) {
             // (Windows' own list of the folder can be behind.)
             let m = std::fs::metadata(f.path()).ok()?;
             let age = SystemTime::now().duration_since(m.modified().ok()?).ok()?;
-            Some(m.is_file() && age > Duration::from_secs(24 * 3600))
+            let free = match m.is_file() {
+                true => left_over(&f.path()),
+                false => Some(false),
+            };
+            // (A brand new one may be about to be locked.)
+            Some(match free {
+                Some(free) => free && age > Duration::from_secs(10),
+                None => age > Duration::from_secs(24 * 3600),
+            })
         };
         if ours && old() == Some(true) {
             let _ = std::fs::remove_file(f.path());
@@ -573,8 +601,9 @@ impl Saver {
             return Err(Unsaved(
                 Say::Full,
                 format!(
-                    "There isn't enough room on this PC's disk: these files need {}, and {} is free.",
+                    "There isn't enough room on this PC's disk: these files need {}, {} has to stay free, and {} is free.",
                     size_words(total),
+                    size_words(SPARE_ROOM),
                     size_words(free)
                 ),
             ));
@@ -650,6 +679,9 @@ impl Saver {
                         .create_new(true)
                         .open(&temp)
                         .map_err(|e| cant_write(&e))?;
+                    // Says it's in use (see clear_old_parts). Not every disk
+                    // can.
+                    let _ = file.try_lock();
                     let s = Saving {
                         file: Some(file),
                         temp,

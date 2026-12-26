@@ -195,8 +195,9 @@ ApplicationWindow {
     property var toldAt: ({})
     function tellOnce(key, title, text, always) {
         var now = Date.now()
-        if (toldAt[key] !== undefined && now - toldAt[key] < 20000) return
+        if (toldAt[key] !== undefined && now - toldAt[key] < 20000) return false
         if (tell(title, text, always)) toldAt[key] = now
+        return true
     }
     function followVideo() {
         var said = {}
@@ -226,7 +227,10 @@ ApplicationWindow {
                 if (!s) continue
                 said[key] = s.batch + ":" + s.state
                 if (said[key] === filesOf[key]) continue
-                if (ways[k] === "into" && s.state === "asking") tellOnce(key + ":ask", s.title, "Open Lantern Link to say yes or no.", page !== 0)
+                if (ways[k] === "into" && s.state === "asking") {
+                    // Too soon after the last one: told once that's over.
+                    if (!tellOnce(key + ":ask", s.title, "Open Lantern Link to say yes or no.", page !== 0)) said[key] = filesOf[key]
+                }
                 else if (s.state === "done" || s.state === "no" || (s.state === "failed" && filesOf[key] !== undefined)) tell(s.title, s.state === "done" && ways[k] === "into" ? (s.where ? "In " + s.where + "." : "") : "")
             }
         }

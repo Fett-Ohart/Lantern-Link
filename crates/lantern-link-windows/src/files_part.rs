@@ -14,6 +14,8 @@ pub(super) const WM_APP_PICKED: u32 = 0x8005;
 pub(super) const WM_DROPFILES: u32 = 0x0233;
 /// A press this soon after a button changed was meant for the one before.
 const FRESH: Duration = Duration::from_millis(400);
+/// The same for the whole card, which moves with them.
+const SETTLE: Duration = Duration::from_millis(700);
 /// Room for the names of several thousand files.
 const NAMES_ROOM: usize = 1 << 20;
 
@@ -390,7 +392,7 @@ pub(super) fn to_it(c: &mut Ctx, v: &View, p: &Value, name: &str, x: f32, y: f32
             DIM,
             Align::Left,
         );
-        c.info(&format!("files:{id}"), &format!("Sends files of any size straight to {name}, always locked. Nothing is sent until someone there presses Save. Sound and video go first, so a big file waits a little for them. To send a folder, pack it into a .zip file."), lx + bw + 8.0 + tw + 8.0, cy + 9.0);
+        c.info(&format!("files:{id}"), &format!("Sends files of any size straight to {name}, always locked. The names and sizes go first, for the question there. The files themselves are only sent once someone there presses Save. Sound and video go first, so a big file waits a little for them. To send a folder, pack it into a .zip file."), lx + bw + 8.0 + tw + 8.0, cy + 9.0);
         cy += 36.0 + 14.0;
     }
     if b(p, "online") && b(f, "old") {
@@ -596,7 +598,21 @@ impl App {
                 }
             }
         }
+        // Cards move when files come, go or end.
+        let same = said.len() == self.files_said.len()
+            && (said.iter()).all(|(k, v)| self.files_said.get(k).is_some_and(|w| w.0 == v.0));
+        if !same {
+            self.files_moved = Some(Instant::now());
+        }
         self.files_said = said;
+    }
+
+    /// A second press meant for a button that just went would hit another
+    /// one that took its place, so for a moment none on the cards count.
+    pub(super) fn settling(&self, x: f32, y: f32) -> bool {
+        self.page == Page::Pcs
+            && self.files_moved.is_some_and(|at| at.elapsed() < SETTLE)
+            && self.drops.iter().any(|(r, _)| r.contains(x, y))
     }
 }
 

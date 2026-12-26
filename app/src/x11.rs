@@ -882,7 +882,7 @@ impl Eye for Screen {
 
     fn why(&self) -> Option<String> {
         self.changed.then(|| {
-            "Your screens were changed around, so the video stopped. Press Show a screen to go on."
+            "Your screens were changed around, so the video stopped. Show it again to go on."
                 .into()
         })
     }

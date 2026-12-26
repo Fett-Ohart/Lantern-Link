@@ -34,7 +34,7 @@ Window {
     function shape() {
         if (shaped || pictureH <= 0 || pictureW <= 0 || visibility !== Window.Windowed) return
         shaped = true
-        var s = Math.min(1, vw.screen.desktopAvailableWidth * 0.8 / pictureW, vw.screen.desktopAvailableHeight * 0.8 / pictureH)
+        var s = Math.min(1, vw.screen.width * 0.8 / pictureW, vw.screen.height * 0.8 / pictureH)
         vw.width = Math.max(vw.minimumWidth, Math.round(pictureW * s)); vw.height = Math.max(vw.minimumHeight, Math.round(pictureH * s))
     }
 

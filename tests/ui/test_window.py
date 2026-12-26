@@ -127,6 +127,34 @@ class Window_(unittest.TestCase):
         w.click("files:p1:out:no")
         self.assertIsNone(self.f()["out"])
 
+    def test_a_second_press_on_save_hits_nothing_else(self):
+        w = self.w
+        other = "choice:mode:p1:receive"
+
+        def on():
+            return plain(w.link.property("peers"))[0]["mode"] == "receive"
+
+        self.assertFalse(on())
+
+        def press(name):
+            i = w.find(name)
+            at = i.mapToScene(QPointF(i.width() / 2, i.height() / 2)).toPoint()
+            QTest.mouseClick(w.win, Qt.LeftButton, Qt.NoModifier, at)
+
+        w.call(w.link, "simFile", "p1", "in", {})
+        wait(100)
+        press(other)
+        self.assertFalse(on(), "the card just moved")
+        wait(800)
+        press("files:p1:in:yes")
+        self.assertEqual(self.f()["into"]["state"], "going")
+        wait(50)
+        press(other)
+        self.assertFalse(on(), "a second press")
+        wait(800)
+        press(other)
+        self.assertTrue(on(), "then it counts again")
+
     def test_files_from_another_pc_wait_for_a_yes(self):
         w = self.w
         w.call(w.link, "simFile", "p1", "in", {})

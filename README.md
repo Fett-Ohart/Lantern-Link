@@ -85,12 +85,11 @@ pictures are taken from the real window, with made-up PCs.
 | --- | --- |
 | <img src="assets/app/another-home-open.png" alt="A PC in another home: the router opened the way in, the address stays hidden until Show"> | <img src="assets/app/settings.png" alt="Settings: the four looks, this PC's name, window and tray options, and Report a problem"> |
 
-| First start | Windows design (preview) |
+| First start | On Windows |
 | --- | --- |
 | <img src="assets/app/welcome.png" alt="Welcome: name this PC and two plain choices"> | <img src="assets/app/your-pcs-windows.png" alt="The Windows version, where you pick where each PC plays the sound. On Linux, each PC has a switch and a volume there"> |
 
-The Windows picture is a preview of the planned design; the early test
-version may look different. On Linux, sound from another PC plays on your main output and
+The Windows app draws its own window, so it can look a little different. On Linux, sound from another PC plays on your main output and
 also comes in on its own sound device, named after that PC, which apps like
 OBS can pick.
 
@@ -202,7 +201,7 @@ is always locked. We tried it once so far
 
 - Fix the [known issues](#known-issues) below.
 - Try linking more homes, with routers of many kinds.
-- A signed Windows version, checked on a real Windows PC.
+- A signed Windows version.
 
 ## Known issues
 

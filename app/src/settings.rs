@@ -128,7 +128,7 @@ impl Settings {
             close_to_tray: b("closeToTray", d.close_to_tray),
             minimize_to_tray: b("minimizeToTray", d.minimize_to_tray),
             own_title_bar: b("ownTitleBar", d.own_title_bar),
-            video_card: b("videoCard", d.video_card),
+            video_card: b("useVideoCard", d.video_card),
             files_folder: v["filesFolder"]
                 .as_str()
                 .filter(|f| Path::new(f).is_absolute())
@@ -142,7 +142,7 @@ impl Settings {
             "name": self.name, "homeOn": self.home_on, "lockOn": self.lock_on, "awayOn": self.away_on,
             "firstRun": self.first_run, "style": self.style, "startAtLogin": self.start_at_login,
             "closeToTray": self.close_to_tray, "minimizeToTray": self.minimize_to_tray, "ownTitleBar": self.own_title_bar,
-            "videoCard": self.video_card, "filesFolder": self.files_folder,
+            "useVideoCard": self.video_card, "filesFolder": self.files_folder,
         })
     }
 

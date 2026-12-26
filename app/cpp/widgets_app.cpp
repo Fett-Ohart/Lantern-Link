@@ -67,6 +67,8 @@ void lantern_link_pick_files(const char* what_utf8, const char* title_utf8, int 
     d->setFileMode(folder ? QFileDialog::Directory : QFileDialog::ExistingFiles);
     if (folder)
         d->setOption(QFileDialog::ShowDirsOnly);
+    // Only what's on this PC, not a phone or a server in the file manager.
+    d->setSupportedSchemes({ QStringLiteral("file") });
     d->setDirectoryUrl(last.isValid() ? last
                                       : QUrl::fromLocalFile(QStandardPaths::writableLocation(QStandardPaths::HomeLocation)));
     const QByteArray what(what_utf8);
