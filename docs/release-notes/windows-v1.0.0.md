@@ -3,14 +3,14 @@
 **Send sound, video and files between your own PCs.** Lantern Link for Linux 1.0 has its own page here, and the same Link is built into Lantern Audio 1.0. They all link with each other.
 
 **What it does**
-- **Sound between your PCs,** either way or both ways at once, with very little delay. Send everything you hear, one microphone, or only the apps you choose.
+- **Sound between your PCs,** either way or both ways at once, with very little delay. Send everything you hear, one microphone, or just one app.
 - **Your screen, one window or a camera.** Nothing is shown until you press Start showing and someone on the other PC presses Watch, and a red bar tells you the whole time it's on.
 - **Files.** Press Send files, or drop them on a PC. Someone there presses Save each time, nothing gets replaced, and sound and video always go first.
 - **At home or far away.** Pair two PCs once with a six-digit code. For a PC in another home, turn on "Link with a PC in another home" on both and use the code it shows.
 - **Private.** Everything goes straight from one PC to the other, never through a server, and it's locked (encrypted) on the way.
 - **Careful with your ears.** Sound that is suddenly much louder comes up slowly, and if it stays far too loud it's stopped until you press Play again.
 
-**House to house by way of Australia.** On Dec 26, 2026 we linked a Windows laptop at home with a Linux PC that went out to the internet through Brisbane. Sound and screen arrived about a quarter of a second later. At home it was around 42 thousandths of a second for a screen, and 15 to 28 for sound.
+**House to house by way of Australia.** On Dec 26, 2026 we linked a Windows laptop at home with a Linux PC that went out to the internet through Brisbane (over a VPN). Sound and screen arrived about a quarter of a second later. At home it was around 42 thousandths of a second for a screen, and 15 to 28 for sound.
 
 **How to install or update**
 1. If an older Lantern Link is running, right-click its icon in the tray and pick **Quit**.
@@ -23,7 +23,7 @@
 
 **Good to know**
 - "One app", a microphone and a camera haven't been tried on many real Windows PCs yet. "One app" needs Windows 10 version 2004 or newer.
-- "Use the graphics card for video" is marked Experimental and is off until you turn it on.
+- "Use the graphics card for video" is marked Experimental: it hasn't been tried on a real card yet. It's off until you turn it on.
 - The Tab key doesn't move between buttons yet.
 - Something wrong? **Report a problem** in Settings copies a report with no names, addresses or keys in it. Please put it in an issue.
 

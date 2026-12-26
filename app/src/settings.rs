@@ -101,7 +101,7 @@ impl Default for Settings {
             close_to_tray: true,
             minimize_to_tray: true,
             own_title_bar: true,
-            video_card: true,
+            video_card: false,
             files_folder: String::new(),
         }
     }

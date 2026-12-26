@@ -728,7 +728,7 @@ fn settings_paused_mode_and_source_are_kept() {
         ("closeToTray", json!(false)),
         ("minimizeToTray", json!(false)),
         ("ownTitleBar", json!(false)),
-        ("videoCard", json!(false)),
+        ("videoCard", json!(true)),
     ] {
         assert_eq!(a.e.call("set", &[json!(k), v.clone()]), json!(true), "{k}");
         assert_eq!(snap(&a)[k], v, "{k}");
@@ -2610,6 +2610,9 @@ fn a_graphics_card_that_cannot_help_leaves_video_working() {
     wait_for("the card to be seen", 5, || {
         snap(&a)["videoCardThere"] == true
     });
+    // (Off until someone turns it on.)
+    assert_eq!(snap(&a)["videoCard"], false);
+    assert_eq!(a.e.call("set", &[json!("videoCard"), json!(true)]), json!(true));
     assert_eq!(snap(&a)["videoCard"], true);
     assert_eq!(snap(&a)["videoCardNote"], "");
     wait_for("both to be online again", 15, || {

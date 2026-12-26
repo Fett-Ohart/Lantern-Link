@@ -56,7 +56,7 @@ QtObject {
     property string loginTrouble: ""
     property string filesFolder: ""
     property string filesWhere: "the folder \"Lantern Link\" in your Downloads"
-    property bool videoCard: true
+    property bool videoCard: false
     property bool videoCardThere: false
     property string videoCardNote: ""
     // This PC's key file is damaged, so a new key is offered.

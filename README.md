@@ -41,7 +41,7 @@ doesn't need this one too.
 - **Send, receive or both:** for each paired PC you choose whether this PC
   sends sound to it, plays sound from it, or both at once.
 - **Choose what to send:** everything you hear on this PC, one
-  microphone, only the apps you choose, or one of Lantern Audio's mixes
+  microphone, only the apps you choose (on Windows, one app), or one of Lantern Audio's mixes
   (the stream mix, your mix or the voice chat mix) when Lantern Audio is running.
 - **Only the apps you choose:** Lantern Link adds a sound device called
   "Lantern Link: to" and the other PC's name. Point an app at it and only
@@ -149,8 +149,8 @@ PCs has to be reachable from outside on UDP port 47801:
   another PC already has it.
 
 Only one of the two PCs needs to be reachable. Over the internet the sound
-is always locked. Linking two homes is built into the app, but it hasn't
-been tested between two real homes yet.
+is always locked. We tried it once so far
+(December 26, 2026), with one PC going out to the internet in another country.
 
 ## How it works
 
@@ -190,8 +190,9 @@ been tested between two real homes yet.
   with 15 to 28 ms of delay and no gaps heard. Closing and opening again
   brought the sound back by itself. "One app" and a microphone haven't been
   tried on a real Windows PC yet.
-- **Two homes:** linking over the internet is built in, but hasn't been
-  tried between two real homes yet.
+- **Two homes:** tried once on December 26, 2026: a Windows laptop at home and
+  a Linux PC that went out to the internet through Brisbane (a VPN), with
+  sound and a shown screen, at about 245 ms. More tries are welcome.
 - **Automated tests:** every build runs unit tests, shared checks for the
   network code, tests with hostile packets, a test where two separate
   copies pair and send sound both ways, and tests that click through the
@@ -200,8 +201,7 @@ been tested between two real homes yet.
 ## Plans
 
 - Fix the [known issues](#known-issues) below.
-- Try linking two real homes.
-- A Linux download, once it's ready.
+- Try linking more homes, with routers of many kinds.
 - A signed Windows version, checked on a real Windows PC.
 
 ## Known issues
@@ -210,7 +210,7 @@ The 14 problems that the December 16, 2026 release check found are fixed.
 These are still open:
 
 - **Video on the graphics card** is experimental: it hasn't been tried on
-  many cards, and is off until you turn it on.
+  a real card yet, and is off until you turn it on.
 - **Windows:** the program isn't signed yet, so Windows warns
   before it runs. The Tab key doesn't move between buttons yet. On Windows 10 older than version 2004,
   "Everything you hear" also sends back what comes from the other PC.
