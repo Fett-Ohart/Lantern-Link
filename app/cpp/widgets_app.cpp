@@ -67,9 +67,12 @@ void lantern_link_pick_files(const char* pc_utf8, const char* title_utf8)
     d->setDirectoryUrl(last.isValid() ? last
                                       : QUrl::fromLocalFile(QStandardPaths::writableLocation(QStandardPaths::HomeLocation)));
     const QByteArray pc(pc_utf8);
-    QObject::connect(d, &QFileDialog::urlsSelected, d, [pc, d](const QList<QUrl>& urls) {
+    // (Its own signals for picked files differ: Qt 6.4's own window only
+    // tells of paths, a desktop's only of addresses.)
+    QObject::connect(d, &QDialog::accepted, d, [pc, d] {
         last = d->directoryUrl();
         QByteArray list;
+        const QList<QUrl> urls = d->selectedUrls();
         for (const QUrl& u : urls)
             list += u.toEncoded() + '\n';
         lantern_link_files_picked(pc.constData(), list.constData());

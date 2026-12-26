@@ -123,7 +123,8 @@ mod tests {
     #[test]
     fn a_file_goes_over_once_the_other_pc_says_yes() {
         let (a, b, to_b, to_a, f) = with_file("files", 5_000_000);
-        let url = format!("file://{}", f.display()).replace(' ', "%20");
+        let path = f.display().to_string().replace('\\', "/");
+        let url = format!("file:///{}", path.trim_start_matches('/')).replace(' ', "%20");
         assert_eq!(a.e.call("filesSend", &[to_b, json!([url])]), json!(""));
         wait_for("the question", 5, || part(&b, "into")["state"] == "asking");
         let q = part(&b, "into");
