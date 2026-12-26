@@ -721,7 +721,7 @@ struct Peer {
     /// until the lock proves it's the same PC.
     maybe: Option<Maybe>,
     /// Where an answer to a hello of ours last came from in this paired PC's
-    /// name, if not its known address, and when. Unproven, like `maybe`.
+    /// name, and when. Unproven, like `maybe`.
     answered_at: Option<(SocketAddr, u64)>,
     my_stamp: u64,
     /// The newest session start accepted from the other PC, and the reply
@@ -1632,8 +1632,7 @@ impl UdpLink {
         self.peers.get(&peer).map(|p| now.saturating_sub(p.heard))
     }
 
-    /// Where a paired PC (or one that says it is) just answered a hello from,
-    /// when that isn't the address known for it.
+    /// Where a paired PC (or one that says it is) just answered a hello from.
     pub fn answered_from(&self, peer: LinkId) -> Option<SocketAddr> {
         let (at, when) = self.peers.get(&peer)?.answered_at?;
         (self.clock().saturating_sub(when) < PROVE_US).then_some(at)
@@ -1641,8 +1640,7 @@ impl UdpLink {
 
     /// The person typed this address for a paired PC, and an answer came
     /// from there: look for it there from now on. Its saved key stays, so
-    /// nobody else there can pass for it, and its hello from anywhere else
-    /// brings it back.
+    /// nobody else there can pass for it.
     pub fn look_at(&mut self, peer: LinkId, at: SocketAddr) {
         if let Some(p) = self.peers.get_mut(&peer).filter(|p| p.addr != at) {
             p.hang_up();
@@ -1953,7 +1951,7 @@ impl UdpLink {
         let me = self.id;
         match kind {
             Kind::Hello | Kind::HelloBack => {
-                if crate::net::public_v4(from.ip()) {
+                if kind == Kind::Hello && crate::net::public_v4(from.ip()) {
                     self.totals.far_hellos += 1;
                 }
                 let Some(name) = parse_name(body) else {
@@ -1976,10 +1974,10 @@ impl UdpLink {
                         from,
                     )
                 });
+                if p.key.is_some() && kind == Kind::HelloBack {
+                    p.answered_at = Some((from, now));
+                }
                 if p.key.is_some() && p.addr != from {
-                    if kind == Kind::HelloBack {
-                        p.answered_at = Some((from, now));
-                    }
                     // It may have moved (with both PCs at new addresses, a
                     // hello is all that gets through): asked to prove it.
                     if p.session.is_some() || p.pending() {
@@ -1987,7 +1985,7 @@ impl UdpLink {
                         // Said hello over the internet while linked at
                         // home: nothing changes, but a word back lets it
                         // tell the person so.
-                        if kind == Kind::Hello && crate::net::public_v4(from.ip()) {
+                        if kind == Kind::Hello && !p.pending() && crate::net::public_v4(from.ip()) {
                             let reply = self.packet(Kind::HelloBack, &self.hello_body());
                             let _ = self.send_to(from, &reply);
                         }

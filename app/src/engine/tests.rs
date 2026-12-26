@@ -3325,12 +3325,43 @@ fn pcs_paired_at_home_link_from_afar() {
         let a = start(&da, "81.2.69.160:47801", home_a);
         let b = start(&db, "81.2.69.161:47801", home_b);
         std::thread::sleep(Duration::from_millis(500));
-        b.e.call("connectTo", &[json!("81.2.69.160:47801"), json!(true)]);
-        let until = Instant::now() + Duration::from_secs(25);
-        while Instant::now() < until && state(&b) == "showing" && snap(&b)["shownCode"] == "" {
+        let reach = || {
+            b.e.call("connectTo", &[json!("81.2.69.160:47801"), json!(true)]);
+            let until = Instant::now() + Duration::from_secs(25);
+            while Instant::now() < until && state(&b) == "showing" && snap(&b)["shownCode"] == "" {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        // Cancelled, then a wrong code: each time it can be tried again.
+        for how in ["cancel", "wrong code"] {
+            reach();
+            if snap(&b)["shownCode"] == "" {
+                wrong.push(format!(
+                    "{home_a} {home_b} {b_knows}: no code, before {how}"
+                ));
+                continue;
+            }
+            // Asked again soon after: it takes a rest first.
+            wait_for("the question", 40, || state(&a) == "code");
+            if how == "wrong code" {
+                let right = snap(&b)["shownCode"].as_str().unwrap().to_string();
+                let other = if right == "111111" {
+                    "222222"
+                } else {
+                    "111111"
+                };
+                a.e.call("submitCode", &[json!(other)]);
+                wait_for("no", 5, || state(&b) == "failed");
+            }
+            b.e.call("cancelPair", &[]);
+            a.e.call("cancelPair", &[]);
+            std::thread::sleep(Duration::from_millis(1200));
+        }
+        reach();
+        let until = Instant::now() + Duration::from_secs(40);
+        while Instant::now() < until && state(&a) != "code" && state(&b) == "showing" {
             std::thread::sleep(Duration::from_millis(50));
         }
-        std::thread::sleep(Duration::from_millis(1500));
         let line = format!(
             "home here {home_a}, there {home_b}, it knows this one {b_knows}: there {} ({}), here {}, {}",
             state(&b),
