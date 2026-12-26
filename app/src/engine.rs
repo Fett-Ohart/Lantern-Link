@@ -943,7 +943,16 @@ impl State {
             } else if self.pair.away {
                 "Lantern Link couldn't reach that PC. Check the address, and that Lantern Link is open on it. Over the internet, their router also has to let Lantern Link in (with UPnP on, or the port opened by hand).".into()
             } else {
-                "Lantern Link couldn't reach that PC. Check the address, and that Lantern Link is open on it.".into()
+                format!(
+                    "Lantern Link couldn't reach that PC. Check the address, and that Lantern Link is open on it.{}",
+                    // Windows calls most new networks "Public", where its
+                    // firewall keeps both PCs from hearing each other.
+                    if self.plat == "windows" {
+                        " On a Windows PC, also check that your home network is set to Private (Settings, Network & internet, then your network)."
+                    } else {
+                        ""
+                    }
+                )
             };
             self.fail_pairing(&text);
         }

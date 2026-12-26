@@ -1489,7 +1489,7 @@ fn add_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
                 }
                 if home {
                     let lead = if found.is_empty() { "No other PCs found yet." } else { "Don't see it?" };
-                    cy += c.note(&format!("{lead} Open Lantern Link on that PC and check it's on the same home network. Or type its address on your home network:"), "", Tone::Plain, x, cy, w, 13.0) + 14.0;
+                    cy += c.note(&format!("{lead} Open Lantern Link on that PC and check it's on the same home network. In Windows, that network has to be set to Private (Settings, Network & internet), on both PCs. Or type its address on your home network:"), "", Tone::Plain, x, cy, w, 13.0) + 14.0;
                     c.field(Field::Address, x, cy, 260.0_f32.min(w - 110.0), 38.0);
                     c.pill("Connect", "", false, x + 260.0_f32.min(w - 110.0) + 8.0, cy + 1.0, 36.0, Act::Connect);
                     cy += 38.0 + 14.0;

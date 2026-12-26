@@ -418,8 +418,7 @@ pub fn interfaces() -> Vec<Interface> {
     struct Unicast {
         length_and_flags: u64,
         next: *mut Unicast,
-        sockaddr: *mut SockAddrIn,
-        sockaddr_length: i32,
+        address: SocketAddress,
         prefix_origin: u32,
         suffix_origin: u32,
         dad_state: u32,
@@ -428,6 +427,16 @@ pub fn interfaces() -> Vec<Interface> {
         lease_lifetime: u32,
         on_link_prefix_length: u8,
     }
+    // (A struct of its own, as Windows has it: its padding at the end moves
+    // everything after it.)
+    #[repr(C)]
+    struct SocketAddress {
+        sockaddr: *mut SockAddrIn,
+        sockaddr_length: i32,
+    }
+    // Where Windows puts it (64-bit), checked when this is built.
+    #[cfg(target_pointer_width = "64")]
+    const _: () = assert!(std::mem::offset_of!(Unicast, on_link_prefix_length) == 56);
     #[repr(C)]
     struct SockAddrIn {
         family: u16,
@@ -521,11 +530,11 @@ pub fn interfaces() -> Vec<Interface> {
             let mut u = a.first_unicast as *const Unicast;
             while !u.is_null() {
                 let ua = &*u;
-                if !ua.sockaddr.is_null()
-                    && ua.sockaddr_length as usize >= std::mem::size_of::<SockAddrIn>()
-                    && u32::from((*ua.sockaddr).family) == AF_INET
+                if !ua.address.sockaddr.is_null()
+                    && ua.address.sockaddr_length as usize >= std::mem::size_of::<SockAddrIn>()
+                    && u32::from((*ua.address.sockaddr).family) == AF_INET
                 {
-                    let address = Ipv4Addr::from((*ua.sockaddr).addr);
+                    let address = Ipv4Addr::from((*ua.address.sockaddr).addr);
                     out.push(Interface {
                         address,
                         broadcast: broadcast_of(address, ua.on_link_prefix_length),
