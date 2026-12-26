@@ -262,6 +262,9 @@ fn way(
     if !detail.is_empty() {
         cy += c.text(detail, lx, cy, lw, 12.0, Weight::Regular, DIM) + 4.0;
     }
+    if asks && c.draw {
+        c.asks_at.get_or_insert(y);
+    }
     if asks {
         let t = format!(
             "Only save files you expect. They go into {}.",
@@ -457,6 +460,7 @@ impl App {
     fn after_files(&mut self) {
         self.refresh();
         self.follow_files();
+        self.follow_waiting();
         self.invalidate();
     }
 
@@ -594,6 +598,7 @@ impl App {
                         let t = "Open Lantern Link to say yes or no.";
                         if self.tell_once(format!("{id}:files"), title, t, always) {
                             self.files_later.remove(&id);
+                            self.flash();
                         } else {
                             self.files_later.insert(id, is);
                         }

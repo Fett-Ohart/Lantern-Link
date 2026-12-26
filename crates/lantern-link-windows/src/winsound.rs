@@ -90,6 +90,7 @@ enum What {
 /// again a few seconds later.
 fn record(what: What, shared: Arc<Shared>) {
     std::thread::spawn(move || {
+        lantern_link::turns::take(lantern_link::turns::Turn::Sound);
         wasapi::com_init();
         // (Looked for here: that can take a moment.)
         let app = match &what {
@@ -174,6 +175,7 @@ fn record(what: What, shared: Arc<Shared>) {
 
 fn play(output: String, shared: Arc<Shared>) {
     std::thread::spawn(move || {
+        lantern_link::turns::take(lantern_link::turns::Turn::Sound);
         wasapi::com_init();
         let mut out = match wasapi::Render::open(&output) {
             Ok(o) => o,

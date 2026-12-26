@@ -91,6 +91,8 @@ mod peer {
         let mode = arg("--mode").unwrap_or_else(|| "both".into());
         let code_file = arg("--code-file");
         let connect = arg("--connect");
+        // A file to send to the first PC it's paired with, once.
+        let mut send_file = arg("--send-file");
         let _ = std::fs::create_dir_all(&dir);
         let heard = Arc::new(Heard::default());
         let (h_out, key) = (heard.clone(), dir.join("link-key"));
@@ -163,6 +165,16 @@ mod peer {
                         e.call("setMode", &[json!(id), json!(mode)])
                     );
                 }
+            }
+            if let Some(f) = &send_file
+                && let Some(p) = s["peers"].as_array().and_then(|p| p.first())
+                && p["files"]["can"] == true
+            {
+                println!(
+                    "send -> {}",
+                    e.call("filesSend", &[p["id"].clone(), json!([f])])
+                );
+                send_file = None;
             }
             let secs = start.elapsed().as_secs();
             if secs != last_print {

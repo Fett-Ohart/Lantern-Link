@@ -182,6 +182,28 @@ class Window_(unittest.TestCase):
         w.click("files:p1:in:no")
         self.assertIsNone(self.f()["into"], "No thanks puts the question away")
 
+    def test_waiting_files_are_said_on_every_page(self):
+        w = self.w
+        bar, dot = w.find("waiting"), w.find("nav:waits")
+        self.assertFalse(bar.isVisible() or dot.isVisible())
+        for page in (1, 2, 3):
+            w.page(page)
+            w.call(w.link, "simFile", "p1", "in", {"batch": str(20 + page)})
+            wait(60)
+            self.assertTrue(bar.isVisible() and dot.isVisible(), page)
+            self.assertIn("holiday.zip", w.find("waiting:text").property("text"))
+            self.assertIn("holiday.zip", w.link.property("toldWaiting"))
+            w.click("waiting:open")
+            self.assertEqual(w.win.property("page"), 0)
+            self.assertFalse(bar.isVisible(), "the question itself is here")
+            self.assertTrue(dot.isVisible() and w.find("files:p1:in:yes").isVisible())
+            wait(450)
+            w.click("files:p1:in:no")
+            wait(60)
+            self.assertFalse(dot.isVisible())
+            self.assertEqual(w.link.property("toldWaiting"), "", "the message goes too")
+            w.win.setProperty("toldAt", {})
+
     def test_files_can_go_somewhere_else_and_stay_there(self):
         w = self.w
         w.call(w.link, "simFile", "p1", "in", {})

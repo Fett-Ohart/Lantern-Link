@@ -216,6 +216,29 @@ ApplicationWindow {
         for (var j = watching.count - 1; j >= 0; j--) if (!link || !link.peer(watching.get(j).wid)) watching.remove(j)
         saidOf = said
     }
+    // Files from another PC that wait for a yes or no: said on every page, on
+    // the tray icon, and by a desktop message that stays until it's seen.
+    readonly property var asking: link ? (link.revision, link.peers.filter(function (p) { return p.files && p.files.into && p.files.into.state === "asking" })) : []
+    readonly property string waitingText: asking.length === 0 ? "" : asking.length > 1 ? "Files from " + asking.length + " PCs are waiting for your answer" : String(asking[0].files.into.title || "A file is waiting for your answer")
+    readonly property bool waitingSeen: waitingText === "" || (inFront && page === 0)
+    onWaitingSeenChanged: if (waitingSeen && link && link.tellWaiting) link.tellWaiting("", "")
+    // Pressed in the bar or the desktop's message (cpp/waiting_notice.cpp).
+    function openWaiting() {
+        // A name half typed in Settings stays there, unsaved, to finish later.
+        if (page === 3) settingsPage.holdName = true
+        page = 0
+        if (!inFront) showFromTray()
+        Qt.callLater(pcsPage.showAsking)
+    }
+    function askOnce(key, title) {
+        var now = Date.now()
+        if (toldAt[key] !== undefined && now - toldAt[key] < 20000) return false
+        if (waitingSeen) return true
+        toldAt[key] = now
+        link.tellWaiting(title, "Open Lantern Link to say yes or no.")
+        if (visible) window.alert(0)
+        return true
+    }
     // Files: a question that waits, and how it ended, each told once.
     property var filesOf: ({})
     // A question came too soon after the last one: looked at again until
@@ -233,7 +256,7 @@ ApplicationWindow {
                 if (said[key] === filesOf[key]) continue
                 if (ways[k] === "into" && s.state === "asking") {
                     // Too soon after the last one: told once that's over.
-                    if (!tellOnce(key + ":ask", s.title, "Open Lantern Link to say yes or no.", page !== 0)) { said[key] = filesOf[key]; held = true }
+                    if (!askOnce(key + ":ask", s.title)) { said[key] = filesOf[key]; held = true }
                 }
                 else if (s.state === "done" || s.state === "no" || (s.state === "failed" && filesOf[key] !== undefined)) tell(s.title, s.state === "done" && ways[k] === "into" ? (s.where ? "In " + s.where + "." : "") : "")
             }
@@ -296,13 +319,15 @@ ApplicationWindow {
                         border.color: on && window.t.metal ? window.t.accent : (activeFocus ? window.t.accent : "transparent")
                         border.width: (on && window.t.metal) || activeFocus ? 1 : 0
                         activeFocusOnTab: true
-                        Accessible.role: Accessible.PageTab; Accessible.name: modelData[1]
+                        readonly property bool waits: modelData[2] === 0 && window.waitingText !== ""
+                        Accessible.role: Accessible.PageTab; Accessible.name: modelData[1] + (waits ? ", a file is waiting" : "")
                         Accessible.selectable: true; Accessible.selected: navItem.on
                         Keys.onPressed: (e) => { if (e.key === Qt.Key_Space || e.key === Qt.Key_Return || e.key === Qt.Key_Enter) { window.page = navItem.modelData[2]; e.accepted = true } }
                         Accessible.onPressAction: window.page = navItem.modelData[2]
                         FocusRing { }
                         Rectangle { visible: navItem.on && !window.t.metal; width: 3; height: 26; radius: 2; color: window.t.accent; anchors.verticalCenter: parent.verticalCenter; x: -10 }
                         Icon { anchors.centerIn: parent; name: navItem.modelData[0]; width: 28; height: 28; color: navItem.on ? window.t.accent : window.t.dim }
+                        Rectangle { objectName: navItem.modelData[2] === 0 ? "nav:waits" : ""; visible: navItem.waits; width: 12; height: 12; radius: 6; x: 36; y: 10; color: window.t.warn; border.width: 2; border.color: window.t.rail }
                         MouseArea { id: navArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: window.page = navItem.modelData[2] }
                         ToolTip.visible: navArea.containsMouse; ToolTip.delay: 500; ToolTip.text: modelData[1]
                     }
@@ -324,10 +349,12 @@ ApplicationWindow {
 
         ShowingBar { id: showingBar; objectName: "showing"; anchors.left: rail.right; anchors.right: parent.right; anchors.top: titleBar.bottom; link: window.link }
 
+        WaitingBar { id: waitingBar; objectName: "waiting"; visible: window.waitingText !== "" && window.page !== 0 && !area.welcome; anchors.left: rail.right; anchors.right: parent.right; anchors.top: showingBar.bottom; text: window.waitingText; onOpen: window.openWaiting() }
+
         Item {
             id: area
             objectName: "area"
-            anchors.left: rail.right; anchors.right: parent.right; anchors.top: showingBar.bottom; anchors.bottom: parent.bottom
+            anchors.left: rail.right; anchors.right: parent.right; anchors.top: waitingBar.bottom; anchors.bottom: parent.bottom
             // Clear of the strip that resizes the window from its right edge,
             // so a page's scroll bar can be dragged along its whole width.
             anchors.rightMargin: window.resizeEdges ? 6 : 0

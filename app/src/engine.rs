@@ -2772,6 +2772,7 @@ impl Engine {
         let thread = std::thread::Builder::new()
             .name("lantern-link".into())
             .spawn(move || {
+                lantern_link::turns::take(lantern_link::turns::Turn::Link);
                 while !sp.load(Ordering::Relaxed) {
                     // Every millisecond while a PC is online to send to or
                     // play from, less often when only Link is listening (even

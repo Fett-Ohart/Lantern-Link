@@ -26,6 +26,9 @@ another, beside the sound. This is how it works and what it promises.
   away before Start showing, nothing takes its place by itself. When screens
   are plugged in, taken away or moved around while one of several is shown,
   showing stops at once: which is which can't be told for sure then.
+- **Sound goes first on a busy PC too.** Video work stands back behind other
+  programs, and on Windows the sound goes ahead of them, so a full processor
+  costs pictures, not sound.
 - **Always locked.** Video is sealed like the sound (ChaCha20-Poly1305), and
   the switch that can unlock sound at home doesn't touch it. It goes straight
   from one PC to the other, never through a server.

@@ -49,6 +49,11 @@ pub mod qobject {
         #[qinvokable]
         fn tray_ready(self: &LinkCore) -> bool;
 
+        /// A desktop message about files that wait for an answer. It stays
+        /// until it's pressed or put away; "" takes it away.
+        #[qinvokable]
+        fn tell_waiting(self: &LinkCore, title: &QString, text: &QString);
+
         /// Open the desktop's window for picking files to send to a PC.
         #[qinvokable]
         fn pick_files(self: &LinkCore, pc: &QString, title: &QString);
@@ -220,6 +225,13 @@ impl qobject::LinkCore {
         unsafe { lantern_link_tray_available() != 0 }
     }
 
+    pub fn tell_waiting(&self, title: &QString, text: &QString) {
+        let c = |t: &QString| std::ffi::CString::new(t.to_string().replace('\0', "")).unwrap_or_default();
+        let (title, text) = (c(title), c(text));
+        // SAFETY: two C strings, on the window's thread.
+        unsafe { lantern_link_ask(title.as_ptr(), text.as_ptr()) }
+    }
+
     pub fn pick_files(&self, pc: &QString, title: &QString) {
         self.pick(pc, title, false);
     }
@@ -325,6 +337,8 @@ unsafe extern "C" fn lantern_link_picture_done(shot: *const Shot) {
 unsafe extern "C" {
     /// cpp/widgets_app.cpp
     fn lantern_link_tray_available() -> i32;
+    /// cpp/waiting_notice.cpp
+    fn lantern_link_ask(title: *const std::ffi::c_char, text: *const std::ffi::c_char);
     fn lantern_link_pick_files(
         what: *const std::ffi::c_char,
         title: *const std::ffi::c_char,

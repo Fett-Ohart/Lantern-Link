@@ -917,7 +917,12 @@ impl Pace {
             let by = (base + may) / (base + queue);
             if self.quick {
                 // On a long way that alone would take a minute to get going.
-                by.clamp(1.25, 2.0)
+                // On a short one a big step is a hiccup in the sound beside.
+                if live && base < 40_000.0 {
+                    by.clamp(1.1, 1.25)
+                } else {
+                    by.clamp(1.25, 2.0)
+                }
             } else {
                 by.clamp(0.5, 1.25)
             }

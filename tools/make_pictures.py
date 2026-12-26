@@ -171,17 +171,20 @@ icon_svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="
 for size in (32, 64, 256, 512):
     write("lantern-link", icon_svg, size)
 
-def showing_picture(folder):
-    """The tray icon with a red dot, for while this PC shows video."""
+def showing_picture(folder, name, color):
+    """The tray icon with a dot: red while this PC shows video, amber while
+    files wait for an answer."""
     im = Image.open(os.path.join(folder, "lantern-link-64.png")).convert("RGBA")
     big = Image.new("RGBA", (512, 512))
     d = ImageDraw.Draw(big)
     d.ellipse((272, 272, 508, 508), fill="#0b1024")
-    d.ellipse((300, 300, 480, 480), fill="#ff3b4f")
+    d.ellipse((300, 300, 480, 480), fill=color)
     im.alpha_composite(big.resize((64, 64), Image.LANCZOS))
-    im.save(os.path.join(folder, "lantern-link-showing-64.png"))
+    im.save(os.path.join(folder, "lantern-link-%s-64.png" % name))
 
 
-showing_picture(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app", "qml", "LanternLink", "images"))
+images = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app", "qml", "LanternLink", "images")
+showing_picture(images, "showing", "#ff3b4f")
+showing_picture(images, "waiting", "#ffb02e")
 write("banner", hero(1280, 400, 180, 72, 28, False))
 write("social-preview", hero(1280, 640, 220, 84, 30, True))

@@ -11,9 +11,12 @@ Platform.SystemTrayIcon {
     property var link
     // Showing video is always said first, and the icon gets a red dot.
     readonly property string showing: win && win.showingText ? win.showingText : ""
+    // Files that wait for an answer: an amber dot.
+    readonly property string waiting: win && win.waitingText ? win.waitingText : ""
     readonly property string status: {
         if (!link) return ""
         if (showing !== "") return showing
+        if (waiting !== "") return waiting
         var r = link.revision, online = 0, paused = 0
         for (var i = 0; i < link.peers.length; i++) {
             var p = link.peers[i]
@@ -28,7 +31,7 @@ Platform.SystemTrayIcon {
     }
     // Shown once the icon is set, so the desktop never gets an empty one.
     Component.onCompleted: visible = true
-    icon.source: Qt.resolvedUrl(showing !== "" ? "images/lantern-link-showing-64.png" : "images/lantern-link-64.png")
+    icon.source: Qt.resolvedUrl(showing !== "" ? "images/lantern-link-showing-64.png" : waiting !== "" ? "images/lantern-link-waiting-64.png" : "images/lantern-link-64.png")
     tooltip: "Lantern Link: " + status
     onActivated: (reason) => {
         // A double-click also sends a Trigger first, so Trigger alone is enough.

@@ -191,6 +191,7 @@ impl Sending {
         let thread = std::thread::Builder::new()
             .name("lantern-video-out".into())
             .spawn(move || {
+                lantern_link::turns::take(lantern_link::turns::Turn::Video);
                 let end = match open(&t.stop) {
                     Ok(eye) => {
                         *lock(&t.state) = SendState::On;
@@ -591,7 +592,10 @@ impl Showing {
         let t = s.clone();
         let thread = std::thread::Builder::new()
             .name("lantern-video-in".into())
-            .spawn(move || show_loop(&t))
+            .spawn(move || {
+                lantern_link::turns::take(lantern_link::turns::Turn::Video);
+                show_loop(&t)
+            })
             .ok();
         Showing { s, thread }
     }

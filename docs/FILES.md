@@ -72,7 +72,8 @@ only taken sealed. The first byte says what one is:
 - **Lost packets** are sent again: Came tells what's missing.
 - **Speed.** The sender watches how long packets take. As soon as they start
   to wait in a queue somewhere (12 ms while sound or video moves, 35 ms
-  otherwise) it slows down, before anything gets lost. Every 8 seconds it
+  otherwise) it slows down, before anything gets lost. Beside sound or
+  video it also gets going in small steps, so its start isn't heard. Every 8 seconds it
   sends less for a moment, so its own queue runs empty and it learns again
   how long the way really takes.
 - **Disks** are read and written on threads of their own, so a slow disk never

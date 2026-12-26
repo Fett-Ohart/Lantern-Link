@@ -120,6 +120,9 @@ QtObject {
     signal filesPicked(string id, var urls)
     signal folderPicked(string id, string batch, string folder)
     property string filesFolder: ""
+    // The desktop message about waiting files, as last asked for.
+    property string toldWaiting: ""
+    function tellWaiting(title, text) { toldWaiting = title }
     readonly property string filesWhere: filesFolder === "" ? "the folder \"Lantern Link\" in your Downloads" : "the folder \"" + filesFolder.split("/").pop() + "\""
     property string simFolder: "/home/me/Trip"               // what the folder picker answers
     property var simPicks: ["file:///home/me/holiday.zip"]   // what the file picker answers

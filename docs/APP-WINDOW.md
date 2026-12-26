@@ -47,6 +47,7 @@ they fail if the window prints any QML or JavaScript warning.
 | (first start) | Welcome | `WelcomePage.qml` |
 | Your PCs | paired PCs, what each sends or receives, video, Lock the sound | `PcsPage.qml`, `PeerCard.qml`, `VideoPart.qml` |
 | (every page) | a red bar while video is shown | `ShowingBar.qml` |
+| (every page but Your PCs) | an amber bar while files wait for a yes or no | `WaitingBar.qml` |
 | own window | the video of a PC being watched | `VideoWindow.qml`, `VideoPicture.qml` |
 | Add a PC | PCs found at home (also a paired one that forgot this PC), or an address; this PC then shows a six-digit code to type on the other one. When another PC starts pairing, this page asks for the code it shows. | `AddPage.qml`, `CodeBoxes.qml` |
 | A PC in another home | linking over the internet, router state, this home's address (hidden until Show), connecting to theirs | `AwayPage.qml` |
@@ -116,6 +117,7 @@ Lantern Audio mix) is `stream`, `personal` or `chat`.
 | `videoStart(id, what, thing)` | string | "" when it started, or a plain reason. `thing` is an id from the list, or "" where the desktop asks. |
 | `videoStop(id)`, `videoWatch(id, on)` | bool | stop showing; watch or stop watching (false when nothing is offered) |
 | `videoQuality(id, rows, rate, sharp)` | bool | rows 720, 1080, 1440 or 2160; rate 30 or 60. Works while it's shown too, and is kept. |
+| `tellWaiting(title, text)` | nothing | a desktop message about waiting files that stays until it's pressed or put away; empty takes it away (`cpp/waiting_notice.cpp`) |
 | `filesPick(id)` | bool | open the desktop's file window; the signal `filesPicked(id, urls)` comes when something was picked |
 | `filesSend(id, files)` | string | offer files (paths or file URLs) to that PC; "" or a plain reason |
 | `filesAnswer(id, batch, yes, folder)` | bool | Save or No thanks, for exactly the files that were shown; `folder` (optional) is where to save just these |

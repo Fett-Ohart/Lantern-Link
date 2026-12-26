@@ -83,7 +83,18 @@ Page {
         if (addBtn.visible) addBtn.forceActiveFocus(); else homeToggle.forceActiveFocus()
     }
     Component.onCompleted: syncIds()
+    // The card with files that wait for an answer, into view.
+    function showAsking() {
+        for (var i = 0; i < cards.count; i++) {
+            var c = cards.itemAt(i)
+            if (!c || !c.peer.files || !c.peer.files.into || c.peer.files.into.state !== "asking") continue
+            var top = c.mapToItem(pg.contentItem, 0, 0).y
+            pg.contentY = Math.max(0, Math.min(top - 24, pg.contentHeight - pg.height))
+            return
+        }
+    }
     Repeater {
+        id: cards
         model: ids
         PeerCard {
             required property string pid

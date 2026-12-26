@@ -167,6 +167,7 @@ unsafe extern "system" {
     fn GetClipboardData(fmt: u32) -> H;
     fn CloseClipboard() -> i32;
     fn FlashWindow(h: HWND, invert: i32) -> i32;
+    fn FlashWindowEx(how: *const FLASHWINFO) -> i32;
     fn SetForegroundWindow(h: HWND) -> i32;
     fn GetForegroundWindow() -> HWND;
     fn FindWindowW(class: *const u16, name: *const u16) -> HWND;
@@ -288,6 +289,7 @@ const WM_DPICHANGED: u32 = 0x2E0;
 const WM_APP_ENTER: u32 = 0x8001;
 /// The tray icon's clicks.
 const WM_APP_TRAY: u32 = 0x8002;
+const NIN_BALLOONUSERCLICK: u32 = 0x405;
 /// A second copy asks this one to show its window.
 const WM_APP_SHOW: u32 = 0x8003;
 /// The person closed a video window; the number says which.
@@ -429,6 +431,8 @@ const FIELDS: [Field; 5] = [
 #[derive(Clone, Debug)]
 enum Act {
     Nav(Page),
+    /// To the files that wait for an answer.
+    Waiting,
     Home(bool),
     Lock(bool),
     Away(bool),
@@ -670,6 +674,8 @@ struct Ctx<'a> {
     /// The cards files can be dropped on.
     drops: Vec<(RectF, String)>,
     bubble: Option<(RectF, String)>,
+    /// Where a question about files is.
+    asks_at: Option<f32>,
 }
 
 impl Ctx<'_> {
@@ -1684,6 +1690,24 @@ fn video_part(c: &mut Ctx, v: &View, p: &Value, name: &str, x: f32, y: f32, w: f
 }
 
 /// What this PC shows right now, in one line; "" when nothing.
+/// Files from other PCs that wait for a yes or no, in words, or "".
+fn waiting_text(s: &Value) -> String {
+    let list: Vec<&str> = s["peers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| &p["files"]["into"])
+        .filter(|f| sv(f, "state") == "asking")
+        .map(|f| sv(f, "title"))
+        .collect();
+    match list.as_slice() {
+        [] => String::new(),
+        [""] => "A file is waiting for your answer".into(),
+        [one] => one.to_string(),
+        more => format!("Files from {} PCs are waiting for your answer", more.len()),
+    }
+}
+
 fn showing_text(s: &Value, named: bool) -> String {
     let list: Vec<&Value> = s["peers"]
         .as_array()
@@ -2306,6 +2330,15 @@ struct App {
     icon_showing: H,
     /// What was shown at the last look ("" for nothing).
     showing: String,
+    /// The tray icon with an amber dot, for while files wait for an answer.
+    icon_waiting: H,
+    /// What waits for an answer ("" for nothing), since when, and how often
+    /// it was said again.
+    waiting: String,
+    waiting_since: Instant,
+    waiting_said: usize,
+    /// Bring the card that asks into view with the next drawing.
+    show_asking: bool,
     /// What was last said about each PC's video: offered, shown.
     said: HashMap<String, (String, String)>,
     told: HashMap<String, Instant>,
@@ -2690,6 +2723,7 @@ impl App {
         }
         match a {
             Act::Nav(p) => self.go(p),
+            Act::Waiting => self.open_waiting(),
             Act::Home(on) => {
                 self.call("setHome", json!([on]));
             }
@@ -2964,6 +2998,7 @@ impl App {
         self.refresh();
         self.follow_video();
         self.follow_files();
+        self.follow_waiting();
         self.invalidate();
     }
 
@@ -3091,7 +3126,54 @@ impl App {
         }
     }
 
-    /// The tray icon and its text: a red dot while video is shown.
+    /// Files that wait for an answer: the bar on every other page, the tray
+    /// icon, and the message again after 2 and after 10 minutes.
+    fn follow_waiting(&mut self) {
+        let waiting = waiting_text(&self.snap);
+        if waiting != self.waiting {
+            self.waiting = waiting;
+            self.waiting_since = Instant::now();
+            self.waiting_said = 0;
+            self.tray_sign();
+            self.invalidate();
+        }
+        if self.waiting.is_empty() {
+            return;
+        }
+        let due = [120, 600].get(self.waiting_said).copied();
+        if due.is_some_and(|s| self.waiting_since.elapsed() >= Duration::from_secs(s)) {
+            self.waiting_said += 1;
+            let title = self.waiting.clone();
+            self.tell(
+                &title,
+                "Open Lantern Link to say yes or no.",
+                self.page != Page::Pcs,
+            );
+        }
+    }
+
+    /// Pressed in the bar or the message by the clock: to the question.
+    fn open_waiting(&mut self) {
+        self.go(Page::Pcs);
+        self.show_asking = true;
+        self.invalidate();
+    }
+
+    /// Flash in the taskbar until the window is in front.
+    pub(crate) fn flash(&self) {
+        let f = FLASHWINFO {
+            size: std::mem::size_of::<FLASHWINFO>() as u32,
+            hwnd: self.hwnd,
+            flags: 2 | 12, // the taskbar button, until it's in front
+            count: 0,
+            timeout: 0,
+        };
+        // SAFETY: our own window and a plain struct.
+        unsafe { FlashWindowEx(&f) };
+    }
+
+    /// The tray icon and its text: a red dot while video is shown, an amber
+    /// one while files wait for an answer.
     fn tray_sign(&self) {
         if !self.tray_on {
             return;
@@ -3099,15 +3181,28 @@ impl App {
         let mut d = self.tray_data();
         d.flags = NIF_ICON | NIF_TIP;
         let on = !self.showing.is_empty();
-        d.icon = if on { self.icon_showing } else { self.icon };
+        d.icon = if on {
+            self.icon_showing
+        } else if !self.waiting.is_empty() {
+            self.icon_waiting
+        } else {
+            self.icon
+        };
         let tip = if on {
             format!("Lantern Link: {}", self.showing)
+        } else if !self.waiting.is_empty() {
+            format!("Lantern Link: {}", self.waiting)
         } else {
             "Lantern Link".into()
         };
         copy_wide(&mut d.tip, &tip);
         // SAFETY: our own icon.
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) };
+    }
+
+    /// The bar about waiting files shows: not on the page with the question.
+    fn waits_here(&self) -> bool {
+        !self.waiting.is_empty() && self.page != Page::Pcs && !b(&self.snap, "firstRun")
     }
 
     fn paint_now(&mut self) {
@@ -3145,6 +3240,9 @@ impl App {
                 } else {
                     44.0
                 };
+                // Then an amber one while files wait, on every other page.
+                let ask = if self.waits_here() { 44.0 } else { 0.0 };
+                let (red, bar) = (bar, bar + ask);
                 let clip = RectF::new(left, bar, w - left, h - bar);
                 let mut ctx = Ctx {
                     c: &c,
@@ -3158,6 +3256,7 @@ impl App {
                     fields: Vec::new(),
                     drops: Vec::new(),
                     bubble: None,
+                    asks_at: None,
                 };
                 let report = self.report.clone();
                 let view = View {
@@ -3192,6 +3291,35 @@ impl App {
                     bar + h + 28.0
                 };
                 c.clip(None);
+                if ask > 0.0 {
+                    ctx.clip = RectF::new(0.0, 0.0, w, h);
+                    c.fill_rect(RectF::new(left, red, w - left, ask), 0x29ffb547);
+                    c.fill_rect(RectF::new(left, bar - 1.0, w - left, 1.0), 0x80ffb547);
+                    c.dot(left + 29.0, red + ask / 2.0, 5.0, WARN);
+                    let answer = "Answer";
+                    let bw = ctx.width(answer, 13.0, Weight::SemiBold) + 32.0;
+                    ctx.line(
+                        &self.waiting,
+                        left + 46.0,
+                        red,
+                        w - left - 46.0 - bw - 30.0,
+                        ask,
+                        13.0,
+                        Weight::SemiBold,
+                        TEXT,
+                        Align::Left,
+                    );
+                    ctx.pill(
+                        answer,
+                        "",
+                        false,
+                        w - bw - 18.0,
+                        red + 7.0,
+                        30.0,
+                        Act::Waiting,
+                    );
+                }
+                let bar = red;
                 if bar > 0.0 {
                     ctx.clip = RectF::new(0.0, 0.0, w, h);
                     c.fill_rect(RectF::new(left, 0.0, w - left, bar), 0x29ff4f7b);
@@ -3261,6 +3389,10 @@ impl App {
                             28.0,
                             if on { ACCENT } else { DIM },
                         );
+                        if p == Page::Pcs && !self.waiting.is_empty() {
+                            c.dot(r.x + 42.0, r.y + 15.0, 7.0, BG);
+                            c.dot(r.x + 42.0, r.y + 15.0, 5.0, WARN);
+                        }
                         ctx.hit(r, Act::Nav(p));
                         if ctx.hover(r) {
                             ctx.bubble = Some((r, label.to_string()));
@@ -3297,6 +3429,15 @@ impl App {
                 hits = std::mem::take(&mut ctx.hits);
                 fields = std::mem::take(&mut ctx.fields);
                 self.drops = std::mem::take(&mut ctx.drops);
+                if self.show_asking {
+                    self.show_asking = false;
+                    if let Some(y) = ctx.asks_at
+                        && (y < bar + 20.0 || y + 160.0 > h)
+                    {
+                        self.scroll += y - bar - 60.0;
+                        self.invalidate();
+                    }
+                }
                 self.content_h = content;
             }
             BitBlt(hdc, 0, 0, pw, ph, mem, 0, 0, SRCCOPY);
@@ -3304,7 +3445,9 @@ impl App {
             DeleteObject(bmp);
             DeleteDC(mem);
             self.hits = hits;
-            self.place_edits(&fields, h, if self.showing.is_empty() { 0.0 } else { 44.0 });
+            let top = if self.showing.is_empty() { 0.0 } else { 44.0 };
+            let ask = if self.waits_here() { 44.0 } else { 0.0 };
+            self.place_edits(&fields, h, top + ask);
         }
         // The page got shorter than where it was scrolled to.
         let was = self.scroll;
@@ -3435,6 +3578,7 @@ impl App {
             self.refresh();
             self.follow_video();
             self.follow_files();
+            self.follow_waiting();
             if self.ticks.is_multiple_of(20) {
                 self.look_for_things();
             }
@@ -3782,6 +3926,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> is
             WM_APP_TRAY => {
                 match l as u32 {
                     WM_LBUTTONUP_ | WM_LBUTTONDBLCLK => app.show_window(),
+                    // The message by the clock was pressed.
+                    NIN_BALLOONUSERCLICK => {
+                        app.show_window();
+                        if !app.waiting.is_empty() {
+                            app.open_waiting();
+                        }
+                    }
                     WM_RBUTTONUP | WM_CONTEXTMENU => app.tray_menu(),
                     _ => {}
                 }
@@ -3976,6 +4127,11 @@ pub fn run() -> i32 {
         ))
         .map(|p| p.icon())
         .unwrap_or(tray_icon);
+        let icon_waiting = Picture::from_png(include_bytes!(
+            "../../../app/qml/LanternLink/images/lantern-link-waiting-64.png"
+        ))
+        .map(|p| p.icon())
+        .unwrap_or(tray_icon);
         let wc = WNDCLASSEXW {
             size: std::mem::size_of::<WNDCLASSEXW>() as u32,
             style: 0,
@@ -4121,6 +4277,11 @@ pub fn run() -> i32 {
             numbers: 0,
             icon_showing,
             showing: String::new(),
+            icon_waiting,
+            waiting: String::new(),
+            waiting_since: Instant::now(),
+            waiting_said: 0,
+            show_asking: false,
             said: HashMap::new(),
             told: HashMap::new(),
             drops: Vec::new(),
@@ -4173,6 +4334,16 @@ unsafe extern "system" {
 #[link(name = "shell32")]
 unsafe extern "system" {
     fn Shell_NotifyIconW(msg: u32, data: *const NOTIFYICONDATAW) -> i32;
+}
+
+/// FLASHWINFO.
+#[repr(C)]
+struct FLASHWINFO {
+    size: u32,
+    hwnd: HWND,
+    flags: u32,
+    count: u32,
+    timeout: u32,
 }
 
 /// NOTIFYICONDATAW, Windows Vista and newer layout.

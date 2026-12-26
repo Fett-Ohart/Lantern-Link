@@ -191,6 +191,7 @@ QtObject {
         }
     }
     // Files: the picker is the desktop's own, and answers later.
+    function tellWaiting(title, text) { LinkCore.tell_waiting(title, text) }
     function filesPick(id) { LinkCore.pick_files(id, "Send files to " + ((peer(id) || ({})).name || "the other PC")); return true }
     function filesSend(id, urls) { return String(_call("filesSend", [id, urls]) || "") }
     // `folder` (optional) is where to save just these.

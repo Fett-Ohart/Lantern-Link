@@ -69,6 +69,7 @@ fn main() {
     let mut resources: Vec<String> = fonts.iter().map(|f| format!("{DIR}/fonts/{f}")).collect();
     resources.push(format!("{DIR}/images/lantern-link-64.png"));
     resources.push(format!("{DIR}/images/lantern-link-showing-64.png"));
+    resources.push(format!("{DIR}/images/lantern-link-waiting-64.png"));
     resources.push(format!("{DIR}/images/lantern-link-256.png"));
     let builder = CxxQtBuilder::new_qml_module(module)
         .files(["src/core.rs"])
@@ -83,6 +84,9 @@ fn main() {
         .qt_module("DBus")
         .qt_module("Quick")
         .cpp_file("cpp/pw_video.cpp")
+        // A desktop message that stays, about files that wait.
+        .cpp_file("cpp/waiting_notice.h")
+        .cpp_file("cpp/waiting_notice.cpp")
         .cpp_file("cpp/portal.h")
         .cpp_file("cpp/portal.cpp")
         .cpp_file("cpp/video_view.h")

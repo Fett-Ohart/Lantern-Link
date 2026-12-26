@@ -13,5 +13,6 @@ pub mod loud;
 pub mod net;
 pub mod report;
 pub mod test_sound;
+pub mod turns;
 pub mod upnp;
 pub mod video;

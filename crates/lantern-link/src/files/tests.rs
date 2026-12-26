@@ -891,3 +891,20 @@ fn dropped_files_become_paths() {
         assert_eq!(is(no), None, "{no}");
     }
 }
+
+#[test]
+fn it_starts_gently_beside_sound() {
+    for mb in [2.0, 10.0, 25.0] {
+        let p = Place::new();
+        let mut n = Net::new(mb);
+        n.live = true;
+        n.pace = 1_500;
+        let id = n.ask(vec![p.file("a.bin", &noise((mb * 3e6) as usize, 3))]);
+        assert!(n.b.answer(A, n.now, id, Some(made(p.to()))));
+        let end = n.now + 1_500_000;
+        n.until(9, "a while", |n| n.now >= end);
+        let most = n.waits.iter().max().copied().unwrap_or(0);
+        // The sound beside it is only 15 to 30 ms ahead.
+        assert!(most < 25_000, "{mb} MB/s: {most} us, {} packets", n.sent);
+    }
+}
