@@ -2462,6 +2462,11 @@ impl Engine {
                             s.fail_pairing("Pairing stopped because \"Link with my PCs at home\" was turned off.");
                         }
                         if let Some(l) = s.link.as_mut() {
+                            // They're told now: afterwards nothing goes to
+                            // them any more.
+                            for p in s.saved.iter().filter(|p| !on && !p.away) {
+                                l.set_off(p.id(), true);
+                            }
                             l.set_allow_home(on);
                         }
                         if on {

@@ -1143,6 +1143,8 @@ fn turning_home_off_with_away_on_leaves_pcs_at_home() {
     });
     a.e.call("setAway", &[json!(true)]);
     a.e.call("setHome", &[json!(false)]);
+    // Told at once, not found out after 15 seconds of silence.
+    wait_for("B hears of it", 5, || snap(&b)["peers"][0]["online"] == false);
     std::thread::sleep(Duration::from_secs(18));
     let before = b.heard.played.load(Ordering::Relaxed);
     std::thread::sleep(Duration::from_secs(1));

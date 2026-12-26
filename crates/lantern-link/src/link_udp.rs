@@ -27,6 +27,10 @@ use crate::lock::{Handshake, KEY_LEN, Lock, Pairing, PretendLock, ReplayWindow, 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{SocketAddr, UdpSocket};
 
+/// Two measurements of the other PC's clock this far apart: it was set, or
+/// that PC slept.
+const CLOCK_JUMP_US: u64 = 1_000_000;
+
 const MAGIC: &[u8; 4] = b"LLNK";
 /// 2: packets locked with the lock in lock.rs (version 1 had the stand-in
 /// pairing and is refused).
@@ -367,6 +371,13 @@ impl Buffer {
                 }
             }
         }
+    }
+
+    /// Start measuring the delay again (the clocks it's measured with moved).
+    fn forget_delay(&mut self) {
+        self.delay_count = 0;
+        self.stats.delay_ms_avg = 0.0;
+        self.stats.delay_ms_max = 0.0;
     }
 
     fn target_ms(&self) -> f64 {
@@ -2024,6 +2035,12 @@ impl UdpLink {
                 // Their clock minus ours, assuming the way there and back
                 // take as long as each other.
                 let offset = (t2 as i128 - (t1 as i128 + now as i128) / 2) as i64;
+                // The other PC slept, or its program started again: its clock
+                // jumped, and what was measured before says nothing now.
+                if !p.pings.is_empty() && offset.abs_diff(p.offset()) > CLOCK_JUMP_US + rtt {
+                    p.pings.clear();
+                    p.buffer.forget_delay();
+                }
                 p.pings.push((rtt, offset));
                 if p.pings.len() > PING_KEEP {
                     p.pings.remove(0);
@@ -4325,6 +4342,21 @@ mod tests {
         (a, b)
     }
 
+    /// The other PC slept, so its clock jumped: the delay shown is right
+    /// again with the first ping, not hours for a while.
+    #[test]
+    fn a_clock_that_jumps_doesnt_spoil_the_delay() {
+        let (mut a, mut b) = ready_pair();
+        let bi = b.id();
+        assert!(settle_udp(&mut a, &mut b, |a, _| a.peers[&bi].pings.len() > 3));
+        b.clock_skew_us += 8 * 3_600_000_000;
+        let p = a.peers.get_mut(&bi).unwrap();
+        (p.buffer.stats.delay_ms_avg, p.buffer.stats.delay_ms_max) = (28_800_000.0, 28_800_000.0);
+        assert!(settle_udp(&mut a, &mut b, |a, _| a.clock_offset_us(bi).unwrap() > 3_600_000_000));
+        let s = &a.peers[&bi].buffer.stats;
+        assert!(s.delay_ms_avg < 1000.0 && s.delay_ms_max < 1000.0);
+    }
+
     /// Paired stays paired while the two lose touch: a program that saves
     /// the pairing a moment later still finds it.
     #[test]
@@ -4371,7 +4403,6 @@ mod tests {
             Some(elsewhere),
             "a PC that moved is followed"
         );
-        let _ = ai;
     }
 
     /// A session that carries nothing for a while is dropped and started
@@ -4683,7 +4714,6 @@ mod tests {
         a.peers.get_mut(&bi).unwrap().last_answer = 0;
         a.handle(known, &session_init(&b, &a, taken - 1_000_000));
         assert!(a.peers[&bi].ready(), "taken from the known address");
-        let _ = ai;
     }
 
     /// During a live session, an old start played back with the PC's own
@@ -4844,7 +4874,6 @@ mod tests {
         p.addr = "93.184.216.34:47800".parse().unwrap();
         b.set_lock_sound(false);
         assert_eq!(a.sound_locked(bi), Some(true));
-        let _ = ai;
     }
 
     /// b's switch is off, a's is on, so a never sends unlocked. An unlocked
