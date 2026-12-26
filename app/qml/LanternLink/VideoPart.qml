@@ -254,6 +254,13 @@ Column {
             }
             Info { name: "videosize"; anchors.verticalCenter: parent.verticalCenter; text: "The largest picture to send. 1080p suits most PCs. Larger ones look sharper but work both PCs and the network harder. Lantern Link makes it smaller by itself when it has to." }
         }
+        Txt {
+            objectName: "video:" + v.pid + ":enough"
+            visible: v.out === "on" && v.video.enough === true
+            x: 72; width: Math.min(520, parent.width - x)
+            wrapMode: Text.WordWrap; font.pixelSize: 12; color: v.t.dim
+            text: "Your " + (v.video.what || "screen") + " is " + v.video.wholeW + " x " + v.video.wholeH + ", so the picture doesn't get larger than that."
+        }
         Row {
             spacing: 8
             Txt { width: 64; text: "Speed"; color: v.t.dim; anchors.verticalCenter: parent.verticalCenter }

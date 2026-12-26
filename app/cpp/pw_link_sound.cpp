@@ -191,6 +191,7 @@ struct Stream {
     std::atomic<bool> off{true};
     Clock::time_point off_since = Clock::now();
     bool was_fed = false;
+    bool ours = false;  // Lantern Link's own playing goes into it
     bool wrong = false; // joined to something it shouldn't be
     bool unsure = false; // it was open before the list was read again
 };
@@ -225,6 +226,7 @@ void look(Stream *s) {
     }
     s->open.store(clean);
     s->wrong = known && fit == Watch::No && !w.no_speakers();
+    s->ours = known && w.hears_ours();
     if (s->wrong && !w.astray) {
         w.astray = true;
         w.astray_at = Clock::now() + kSettle * 3;
@@ -240,13 +242,14 @@ void look(Stream *s) {
 }
 
 // Whether it has been as it shouldn't for this long: 1, it isn't joined where
-// it should be; 2, there's nothing to join it to; else 0. `then` is called
+// it should be; 2, there's nothing to join it to; 3, Lantern Link's own playing
+// goes into it; else 0. `then` is called
 // with that before anything can change.
 template <typename Then> int off_for(Stream *s, Clock::duration t, Then then) {
     if (!s->off.load() || !s->loop) return 0;
     auto &a = api();
     a.lock(s->loop);
-    const int why = !s->off.load() || Clock::now() - s->off_since <= t ? 0 : s->wrong ? 1 : 2;
+    const int why = !s->off.load() || Clock::now() - s->off_since <= t ? 0 : s->ours ? 3 : s->wrong ? 1 : 2;
     then(why);
     a.unlock(s->loop);
     return why;

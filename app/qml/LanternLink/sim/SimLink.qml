@@ -53,7 +53,7 @@ QtObject {
 
     // ---- A PC in another home --------------------------------------------
     property bool awayOn: false
-    // routerState: "checking" | "open" | "refused" | "taken" | "shared" | "stopped"
+    // routerState: "checking" | "open" | "refused" | "silent" | "taken" | "shared" | "stopped"
     property string routerState: "open"
     // Off: a router that opened the way in but didn't say the address.
     property bool routerSaysAddress: true

@@ -162,6 +162,12 @@ switches a copy to "nothing unless asked" before any PC pairs, and
 calls either (the demo's pretend PCs) asks every paired PC for its sound,
 as copies did before.
 
+A PC paired at home can be paired again over the internet without removing it
+first: type its home's internet address, and the code. Its saved key stays
+until the new code is proven. The check for this needs two internet addresses,
+so it runs in a network of its own: `pcs_paired_at_home_link_from_afar` in
+`app/src/engine/tests.rs` says how.
+
 Copies that want to find each other at home all use UDP port 47801
 (`net::HOME_PORT`); port 47800 (`net::LINK_PORT`) is the test app's. A copy
 with home linking turned off calls `set_allow_home(false)`: nothing from the

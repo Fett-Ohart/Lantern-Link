@@ -43,9 +43,9 @@ can use it to:
 - **Only the apps you choose:** Lantern Link adds a sound device called
   "Lantern Link: to" and the other PC's name. Point an app at it and only
   that app's sound goes to that PC.
-- **Sound that arrives plays on this PC:** each PC has its own switch and
-  volume, and its sound is never sent back to it. On Linux it also gets its
-  own device, called "Lantern Link: from" and the other PC's name, like a
+- **Sound that arrives plays on this PC,** and is never sent back to where it
+  came from. On Linux each PC has its own switch and volume, and its sound also
+  gets its own device, called "Lantern Link: from" and the other PC's name, like a
   microphone, so OBS, Discord or a recording app can pick it up on its own.
 - **At home or in another home:** at home there is nothing to set up. For a
   PC somewhere else, see
@@ -81,11 +81,12 @@ pictures are taken from the real window, with made-up PCs.
 
 | First start | Windows design (preview) |
 | --- | --- |
-| <img src="assets/app/welcome.png" alt="Welcome: name this PC and two plain choices"> | <img src="assets/app/your-pcs-windows.png" alt="The Windows version, where you pick where each PC plays the sound. On Linux, received sound comes in on its own sound device"> |
+| <img src="assets/app/welcome.png" alt="Welcome: name this PC and two plain choices"> | <img src="assets/app/your-pcs-windows.png" alt="The Windows version, where you pick where each PC plays the sound. On Linux, each PC has a switch and a volume there"> |
 
 The Windows picture is a preview of the planned design; the early test
-version may look different. On Linux, sound from another PC comes in on its own sound device,
-named after that PC, which apps like OBS can pick.
+version may look different. On Linux, sound from another PC plays on your main output and
+also comes in on its own sound device, named after that PC, which apps like
+OBS can pick.
 
 The other looks:
 
@@ -125,6 +126,13 @@ PCs has to be reachable from outside on UDP port 47801:
 - **Router with UPnP off:** you can open the port by hand in the router's
   settings ("port forwarding": UDP port 47801 to this PC). Lantern Link
   tells you which port, and you can remove it the same way.
+- **Windows Firewall:** on a Windows PC that has to be reachable, Windows
+  Firewall must allow Lantern Link too. Windows asks the first time; if that
+  was cancelled, allow it in Windows Security under "Firewall & network
+  protection", "Allow an app through firewall".
+- **A VPN on this PC** often hides your own router from Lantern Link, so it
+  says no router answered. This PC can still connect to a PC whose own
+  router opened the way in.
 - **Shared internet address:** some internet providers share one address
   between several homes (called carrier-grade NAT). Then nothing from
   outside can reach that PC, and Lantern Link says so. If there's a second

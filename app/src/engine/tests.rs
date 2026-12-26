@@ -331,7 +331,8 @@ fn received_sound_plays_on_the_speakers_and_isnt_sent_back() {
         a.e.call("setHear", &[to_b, json!(true), json!(7)]),
         json!(false)
     );
-    // Kept for the next start.
+    // Kept for the next start, once the slider rests.
+    std::thread::sleep(Duration::from_millis(1500));
     let text = std::fs::read_to_string(a.dir.join("pcs.json")).unwrap();
     let saved: Value = serde_json::from_str(&text).unwrap();
     assert!(saved.to_string().contains("\"hear\":false,"), "{saved}");
@@ -3211,6 +3212,9 @@ fn what_was_picked_is_sent_or_nothing_is() {
     // What it receives can't be heard for a while: said, and no longer than
     // that's so.
     let played = || peer()["playNote"].as_str().unwrap().to_string();
+    // A mix that is sent may hold what plays here, so nothing plays here.
+    assert!(played().contains("while a Lantern Audio mix is sent"));
+    a.e.call("setSource", &[json!(id), json!("all")]);
     assert_eq!(played(), "");
     for (what, why) in [(1, "kept silent"), (2, "isn't ready")] {
         play.store(what, Ordering::Relaxed);
@@ -3273,4 +3277,91 @@ fn a_howl_is_stopped_until_play_again() {
         *b.heard.loudest.lock().unwrap() >= 7000
     });
     assert_eq!(peer("tooLoud"), false);
+}
+
+/// Paired at home, then one of the PCs goes to another home: what happens
+/// when it's reached over the internet, whichever PC still knows the other
+/// and whether home linking is on. Needs two internet addresses, in a
+/// network of its own:
+/// `unshare -rn sh -c 'ip link set lo up; ip addr add 81.2.69.160/32 dev lo;
+/// ip addr add 81.2.69.161/32 dev lo; <the tests> --ignored from_afar'`
+#[test]
+#[ignore]
+fn pcs_paired_at_home_link_from_afar() {
+    let mut wrong = Vec::new();
+    for (i, (home_a, home_b, b_knows)) in [
+        (true, true, true),
+        (true, true, false),
+        (false, false, true),
+        (false, false, false),
+        (true, false, true),
+        (false, true, true),
+        (true, false, false),
+        (false, true, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (a, b) = two(&format!("afar{i}"));
+        pair(&a, &b);
+        let (da, db) = (a.dir.clone(), b.dir.clone());
+        drop((a, b));
+        if !b_knows {
+            std::fs::remove_file(db.join("pcs.json")).unwrap();
+        }
+        let start = |dir: &Path, bind: &str, home: bool| {
+            let heard = Arc::new(Heard::default());
+            let e = engine_at(dir, heard.clone(), RouterLook::Off, 0, bind);
+            let p = Pc {
+                e,
+                heard,
+                dir: dir.to_path_buf(),
+            };
+            addr(&p);
+            p.e.call("setHome", &[json!(home)]);
+            p.e.call("setAway", &[json!(true)]);
+            p
+        };
+        let a = start(&da, "81.2.69.160:47801", home_a);
+        let b = start(&db, "81.2.69.161:47801", home_b);
+        std::thread::sleep(Duration::from_millis(500));
+        b.e.call("connectTo", &[json!("81.2.69.160:47801"), json!(true)]);
+        let until = Instant::now() + Duration::from_secs(25);
+        while Instant::now() < until && state(&b) == "showing" && snap(&b)["shownCode"] == "" {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::thread::sleep(Duration::from_millis(1500));
+        let line = format!(
+            "home here {home_a}, there {home_b}, it knows this one {b_knows}: there {} ({}), here {}, {}",
+            state(&b),
+            snap(&b)["pairError"],
+            state(&a),
+            report(&a)
+                .lines()
+                .find(|l| l.starts_with("Packets"))
+                .unwrap()
+        );
+        println!("{line}");
+        if state(&a) != "code" {
+            wrong.push(line);
+            continue;
+        }
+        let code = snap(&b)["shownCode"].clone();
+        assert_eq!(a.e.call("submitCode", &[code]), json!(true));
+        let until = Instant::now() + Duration::from_secs(6);
+        let linked = |p: &Pc| {
+            let s = snap(p);
+            state(p) == "done"
+                && s["peers"].as_array().unwrap().len() == 1
+                && s["peers"][0]["online"] == true
+                && s["peers"][0]["away"] == true
+        };
+        while Instant::now() < until && !(linked(&a) && linked(&b)) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if !(linked(&a) && linked(&b)) {
+            wrong.push(format!("{line}, and never linked"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

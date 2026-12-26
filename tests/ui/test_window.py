@@ -102,6 +102,21 @@ class Window_(unittest.TestCase):
         self.assertFalse(w.find("video:p1:nothing").property("visible"))
         self.assertTrue(w.find("video:p1:notyet").property("visible"))
 
+    def test_a_size_larger_than_the_screen_says_so(self):
+        w = self.w
+        w.page(0)
+        peers = plain(w.link.property("peers"))
+        peers[0]["video"].update(out="on", what="screen", w=1920, h=1080, fps=60, rows=2160, wholeW=1920, wholeH=1080, enough=True)
+        w.link.setProperty("peers", peers)
+        wait(60)
+        note = w.find("video:p1:enough")
+        self.assertTrue(note.property("visible"))
+        self.assertIn("1920 x 1080", note.property("text"))
+        peers[0]["video"].update(rows=1080, enough=False)
+        w.link.setProperty("peers", peers)
+        wait(60)
+        self.assertFalse(w.find("video:p1:enough").property("visible"))
+
     # ---- the lock --------------------------------------------------------
     def test_lock_is_on_by_default_and_off_shows_a_calm_note(self):
         w = self.w
@@ -339,7 +354,7 @@ class Window_(unittest.TestCase):
         w = self.w
         w.page(2)
         w.call(w.link, "setAway", True)
-        for state, card in (("open", "away:open"), ("refused", "away:refused"), ("taken", "away:refused"), ("shared", "away:shared"), ("stopped", "away:stopped")):
+        for state, card in (("open", "away:open"), ("refused", "away:refused"), ("silent", "away:refused"), ("taken", "away:refused"), ("shared", "away:shared"), ("stopped", "away:stopped")):
             w.link.setProperty("routerState", state)
             wait(40)
             for other in ("away:open", "away:refused", "away:shared", "away:stopped"):
