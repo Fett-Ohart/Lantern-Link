@@ -102,6 +102,24 @@ Page {
 
     Card {
         width: pg.contentW
+        Column {
+            width: parent.width; spacing: 12
+            Txt { text: "Files from your PCs"; font.pixelSize: 15; font.weight: Font.Bold }
+            Txt {
+                objectName: "settings:filesfolder"; width: parent.width; wrapMode: Text.Wrap; font.capitalization: Font.MixedCase
+                text: pg.link && pg.link.filesFolder ? pg.link.filesFolder : "\"Lantern Link\" in your Downloads"
+            }
+            Flow {
+                width: parent.width; spacing: 8
+                PillButton { objectName: "settings:filespick"; about: "for files from your PCs"; text: "Pick a folder..."; onClicked: pg.link.filesPickAlways() }
+                PillButton { objectName: "settings:filesreset"; visible: pg.link !== null && pg.link.filesFolder !== ""; text: "Use Downloads"; onClicked: pg.link.setFilesFolder("") }
+            }
+            Note { width: parent.width; text: "Files you say yes to go there. Lantern Link still asks every time." }
+        }
+    }
+
+    Card {
+        width: pg.contentW
         visible: pg.link !== null && pg.link.videoCardThere === true
         Column {
             width: parent.width; spacing: 12

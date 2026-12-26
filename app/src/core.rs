@@ -53,6 +53,10 @@ pub mod qobject {
         #[qinvokable]
         fn pick_files(self: &LinkCore, pc: &QString, title: &QString);
 
+        /// The same for a folder to save files in. `what` comes back with it.
+        #[qinvokable]
+        fn pick_folder(self: &LinkCore, what: &QString, title: &QString);
+
         /// They were picked: one address on each line.
         #[qsignal]
         fn files_picked(self: Pin<&mut LinkCore>, pc: QString, list: QString);
@@ -217,11 +221,19 @@ impl qobject::LinkCore {
     }
 
     pub fn pick_files(&self, pc: &QString, title: &QString) {
+        self.pick(pc, title, false);
+    }
+
+    pub fn pick_folder(&self, what: &QString, title: &QString) {
+        self.pick(what, title, true);
+    }
+
+    fn pick(&self, what: &QString, title: &QString, folder: bool) {
         *PICKING.lock().unwrap_or_else(|e| e.into_inner()) = Some(self.qt_thread());
         let text = |t: &QString| std::ffi::CString::new(t.to_string().replace('\0', ""));
-        if let (Ok(pc), Ok(title)) = (text(pc), text(title)) {
+        if let (Ok(pc), Ok(title)) = (text(what), text(title)) {
             // SAFETY: two C strings, on the window's thread.
-            unsafe { lantern_link_pick_files(pc.as_ptr(), title.as_ptr()) };
+            unsafe { lantern_link_pick_files(pc.as_ptr(), title.as_ptr(), folder.into()) };
         }
     }
 
@@ -313,7 +325,11 @@ unsafe extern "C" fn lantern_link_picture_done(shot: *const Shot) {
 unsafe extern "C" {
     /// cpp/widgets_app.cpp
     fn lantern_link_tray_available() -> i32;
-    fn lantern_link_pick_files(pc: *const std::ffi::c_char, title: *const std::ffi::c_char);
+    fn lantern_link_pick_files(
+        what: *const std::ffi::c_char,
+        title: *const std::ffi::c_char,
+        folder: std::ffi::c_int,
+    );
 }
 
 #[cfg(test)]

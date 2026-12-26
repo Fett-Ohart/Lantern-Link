@@ -1304,10 +1304,10 @@ impl UdpLink {
         &mut self,
         peer: LinkId,
         batch: u64,
-        folder: Option<std::path::PathBuf>,
+        to: Option<crate::files::SaveTo>,
     ) -> bool {
         let now = self.clock();
-        self.files.answer(peer, now, batch, folder)
+        self.files.answer(peer, now, batch, to)
     }
 
     /// Stop sending files to this PC (`out`) or getting them from it. Once
@@ -1322,7 +1322,15 @@ impl UdpLink {
 
     /// Files going to and coming from this PC, for the window.
     pub fn files(&self, peer: LinkId) -> (Option<Side>, Option<Side>) {
-        self.files.view(peer, self.clock(), &self.name_of(peer))
+        self.files
+            .view(peer, self.clock(), &self.name_of(peer), false)
+    }
+
+    /// The same, with no name of a file that comes from there: for while
+    /// this PC shows its screen, a window or a camera.
+    pub fn files_unnamed(&self, peer: LinkId) -> (Option<Side>, Option<Side>) {
+        self.files
+            .view(peer, self.clock(), &self.name_of(peer), true)
     }
 
     /// Files are moving: poll about every millisecond.
@@ -6074,7 +6082,11 @@ mod tests {
         assert!(settle_udp(a, b, |_, b| b.files(ai).1.is_some()));
         let q = b.files(ai).1.unwrap();
         assert_eq!(q.state, "asking");
-        assert!(b.answer_files(ai, q.batch, Some(dir.join("to"))));
+        let to = crate::files::SaveTo {
+            folder: dir.join("to"),
+            make: true,
+        };
+        assert!(b.answer_files(ai, q.batch, Some(to)));
     }
 
     fn over(l: &UdpLink, peer: LinkId, out: bool) -> bool {

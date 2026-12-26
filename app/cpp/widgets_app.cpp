@@ -49,12 +49,13 @@ extern "C" {
 // src/core.rs: the files picked, one address on each line.
 void lantern_link_files_picked(const char* pc, const char* list);
 
-// The desktop's own window for picking files. It answers later, through
+// The desktop's own window for picking files, or one folder. It answers later, through
 // lantern_link_files_picked; closing it answers nothing.
-void lantern_link_pick_files(const char* pc_utf8, const char* title_utf8)
+void lantern_link_pick_files(const char* what_utf8, const char* title_utf8, int folder)
 {
     static QPointer<QFileDialog> open;
-    static QUrl last;
+    static QUrl last_place[2];
+    QUrl& last = last_place[folder ? 1 : 0];
     if (open) {
         open->raise();
         open->activateWindow();
@@ -63,19 +64,27 @@ void lantern_link_pick_files(const char* pc_utf8, const char* title_utf8)
     auto* d = new QFileDialog(nullptr, QString::fromUtf8(title_utf8));
     open = d;
     d->setAttribute(Qt::WA_DeleteOnClose);
-    d->setFileMode(QFileDialog::ExistingFiles);
+    d->setFileMode(folder ? QFileDialog::Directory : QFileDialog::ExistingFiles);
+    if (folder)
+        d->setOption(QFileDialog::ShowDirsOnly);
     d->setDirectoryUrl(last.isValid() ? last
                                       : QUrl::fromLocalFile(QStandardPaths::writableLocation(QStandardPaths::HomeLocation)));
-    const QByteArray pc(pc_utf8);
+    const QByteArray what(what_utf8);
     // (Its own signals for picked files differ: Qt 6.4's own window only
     // tells of paths, a desktop's only of addresses.)
-    QObject::connect(d, &QDialog::accepted, d, [pc, d] {
+    QObject::connect(d, &QDialog::accepted, d, [what, d, folder, &last] {
         last = d->directoryUrl();
         QByteArray list;
-        const QList<QUrl> urls = d->selectedUrls();
+        QList<QUrl> urls = d->selectedUrls();
+        // Qt's own window can also name the folder it is in, beside what was
+        // picked there.
+        if (urls.size() > 1)
+            urls.removeAll(d->directoryUrl());
+        if (folder)
+            urls = urls.mid(urls.size() - 1);
         for (const QUrl& u : urls)
             list += u.toEncoded() + '\n';
-        lantern_link_files_picked(pc.constData(), list.constData());
+        lantern_link_files_picked(what.constData(), list.constData());
     });
     if (QWindow* w = QGuiApplication::focusWindow()) {
         d->winId(); // makes its window, so it can belong to ours

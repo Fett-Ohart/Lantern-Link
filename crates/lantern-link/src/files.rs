@@ -521,8 +521,16 @@ struct Saver {
 }
 
 impl Saver {
-    fn new(dir: &Path, count: usize, total: u64) -> Result<Saver, Unsaved> {
-        std::fs::create_dir_all(dir).map_err(|e| cant_write(&e))?;
+    fn new(to: &SaveTo, count: usize, total: u64) -> Result<Saver, Unsaved> {
+        let dir = to.folder.as_path();
+        if to.make {
+            std::fs::create_dir_all(dir).map_err(|e| cant_write(&e))?;
+        } else if !dir.is_dir() {
+            return Err(Unsaved(
+                Say::Failed,
+                "The folder picked for files isn't there right now, so nothing was saved. Pick another one, then have them sent again.".into(),
+            ));
+        }
         if let Some(free) = free_room(dir)
             && free < total.saturating_add(SPARE_ROOM)
         {
@@ -662,7 +670,7 @@ type SaveEnd = Result<Vec<PathBuf>, Unsaved>;
 /// Save the stream. Runs on its own thread, and ends early (leaving nothing
 /// half done) when the other end of `from` goes.
 fn save_all(
-    dir: &Path,
+    dir: &SaveTo,
     (count, total, stream): (usize, u64, u64),
     from: &Receiver<Vec<u8>>,
     written: &AtomicU64,
@@ -1243,7 +1251,7 @@ impl Out {
                 "going",
                 format!("Trying to reach {them}..."),
                 format!(
-                    "{what} goes on by itself. {} of {} so far.",
+                    "It goes on by itself. {} of {} so far.",
                     size_words(self.done()),
                     size_words(self.total)
                 ),
@@ -1328,11 +1336,27 @@ struct In {
 }
 
 impl In {
-    fn view(&self, now: u64, them: &str) -> Side {
-        let what = what_words(&self.names, self.count);
+    /// `hide`: say it without a name in it.
+    fn view(&self, now: u64, them: &str, hide: bool) -> Side {
+        let what = match (hide, self.count) {
+            (true, 1) => "a file".into(),
+            _ => what_words(&self.names, self.count),
+        };
         let mut part = 0.0;
         let mut folder = None;
         let (state, title, detail) = match &self.step {
+            InStep::Asking if hide => {
+                let its = if self.count == 1 {
+                    "Its name is"
+                } else {
+                    "Their names are"
+                };
+                (
+                    "asking",
+                    format!("Someone wants to send you {what}"),
+                    format!("{its} hidden while you're showing something. Press Show to see more."),
+                )
+            }
             InStep::Asking => {
                 let mut d = size_words(self.total);
                 if self.count > 1 {
@@ -1356,7 +1380,7 @@ impl In {
                         "going",
                         format!("Trying to reach {them}..."),
                         format!(
-                            "{what} goes on by itself. {} of {} so far.",
+                            "It goes on by itself. {} of {} so far.",
                             size_words(done),
                             size_words(self.total)
                         ),
@@ -1377,7 +1401,11 @@ impl In {
                     .map(Path::to_path_buf);
                 (
                     if *done { "done" } else { "failed" },
-                    note.clone(),
+                    if *done && hide {
+                        format!("Saved {what}.")
+                    } else {
+                        note.clone()
+                    },
                     String::new(),
                 )
             }
@@ -1481,6 +1509,15 @@ impl Taking {
 }
 
 // ---- Both, per PC ------------------------------------------------------------------
+
+/// Where to save files.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SaveTo {
+    pub folder: PathBuf,
+    /// Make the folder when it isn't there. Not for one the person picked: a
+    /// missing one is on a disk that was unplugged, most likely.
+    pub make: bool,
+}
 
 /// One direction, as the window shows it.
 #[derive(Debug, Clone, PartialEq)]
@@ -1605,7 +1642,7 @@ impl Files {
 
     /// The person's answer to the question about `batch`: a folder to save
     /// the files in, or no. False when that question isn't there any more.
-    pub fn answer(&mut self, from: LinkId, now: u64, batch: u64, folder: Option<PathBuf>) -> bool {
+    pub fn answer(&mut self, from: LinkId, now: u64, batch: u64, to: Option<SaveTo>) -> bool {
         let Some(pc) = self.pcs.get_mut(&from) else {
             return false;
         };
@@ -1615,7 +1652,7 @@ impl Files {
         if !matches!(i.step, InStep::Asking) {
             return false;
         }
-        let Some(folder) = folder else {
+        let Some(save_to) = to else {
             pc.end_in(Say::No, false, String::new());
             pc.into = None;
             return true;
@@ -1625,7 +1662,7 @@ impl Files {
         let written = Arc::new(AtomicU64::new(0));
         let (w, dir, size) = (
             written.clone(),
-            folder.clone(),
+            save_to.clone(),
             (i.count, i.total, i.stream),
         );
         let saver = self.savers.clone();
@@ -1658,7 +1695,7 @@ impl Files {
             passed_at: now,
             news: true,
             told: 0,
-            folder,
+            folder: save_to.folder,
             speed: Speed::default(),
         }));
         true
@@ -1747,7 +1784,13 @@ impl Files {
 
     /// Sending to and receiving from this PC, for the window. `them` is its
     /// name.
-    pub fn view(&self, pc: LinkId, now: u64, them: &str) -> (Option<Side>, Option<Side>) {
+    pub fn view(
+        &self,
+        pc: LinkId,
+        now: u64,
+        them: &str,
+        hide: bool,
+    ) -> (Option<Side>, Option<Side>) {
         self.pcs.get(&pc).map_or((None, None), |p| {
             (
                 p.out
@@ -1755,7 +1798,7 @@ impl Files {
                     .map(|o| o.view(now, them))
                     // Put away, and only still told to the other PC.
                     .filter(|v| !v.title.is_empty()),
-                p.into.as_ref().map(|i| i.view(now, them)),
+                p.into.as_ref().map(|i| i.view(now, them, hide)),
             )
         })
     }

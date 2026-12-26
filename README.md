@@ -57,7 +57,7 @@ can use it to:
   PCs.
 - **Files too:** press Send files on a PC's card, or drop files on it. Someone
   at the other PC presses Save each time, and they go into the folder "Lantern
-  Link" in its Downloads. Files are always locked, never replace one that's
+  Link" in its Downloads, or one you pick. Files are always locked, never replace one that's
   there, and give way to sound and video (see [docs/FILES.md](docs/FILES.md)).
   New, and not yet tried between two real PCs.
 - **Locked by default:** the sound is encrypted between your PCs, and

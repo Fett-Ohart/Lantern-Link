@@ -456,6 +456,8 @@ enum Act {
     PickFiles(String),
     /// A button about files, and what it was shown for.
     Files(String, files_part::Do, String),
+    PickFolder,
+    UseDownloads,
     /// "Make a new key" for a damaged one: ask, go ahead, or leave it.
     NewKey,
     NewKeyYes,
@@ -1193,7 +1195,7 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
             c.line(&lock, x + 38.0 + sw, cy, (w - 38.0 - sw).max(0.0), 20.0, 13.0, Weight::Regular, DIM, Align::Left);
         }
         cy += 20.0 + 14.0;
-        cy += files_part::from_it(c, p, x, cy, w);
+        cy += files_part::from_it(c, v, p, x, cy, w);
         let lx = x + LABEL_W + 8.0;
         let twin = s_of(p, "twin");
         if !online && !twin.is_empty() {
@@ -2141,6 +2143,37 @@ fn settings_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
         cy += c.note(note, "", Tone::Plain, x, cy, w, 13.0);
         cy - y
     }) + 18.0;
+    y += c.card(x, y, w, &mut |c, x, y, w| {
+        let mut cy = y;
+        let own = sv(s, "filesFolder");
+        let place = if own.is_empty() {
+            "\"Lantern Link\" in your Downloads"
+        } else {
+            own
+        };
+        c.line(
+            "Files from your PCs",
+            x,
+            cy,
+            w,
+            22.0,
+            15.0,
+            Weight::Bold,
+            TEXT,
+            Align::Left,
+        );
+        cy += 22.0 + 10.0;
+        cy += c.text(place, x, cy, w, 14.0, Weight::Regular, TEXT) + 10.0;
+        let bw = c.pill("Pick a folder...", "", false, x, cy, 36.0, Act::PickFolder);
+        if !own.is_empty() {
+            let bx = x + bw + 8.0;
+            c.pill("Use Downloads", "", false, bx, cy, 36.0, Act::UseDownloads);
+        }
+        cy += 36.0 + 10.0;
+        let t = "Files you say yes to go there. Lantern Link still asks every time.";
+        cy += c.note(t, "", Tone::Plain, x, cy, w, 13.0);
+        cy - y
+    }) + 18.0;
     if b(s, "videoCardThere") {
         y += c.card(x, y, w, &mut |c, x, y, w| {
             let mut cy = y;
@@ -2917,6 +2950,10 @@ impl App {
                 self.call("videoWatch", json!([id, on]));
             }
             Act::PickFiles(id) => self.pick_files(id),
+            Act::PickFolder => self.pick_folder(),
+            Act::UseDownloads => {
+                self.call("filesFolder", json!([""]));
+            }
             Act::Files(id, what, shown) => self.files_act(id, what, shown),
         }
         self.refresh();

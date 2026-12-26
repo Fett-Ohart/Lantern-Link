@@ -21,7 +21,7 @@ fn video() {
         );
     };
     let _ = std::fs::remove_file(&lib);
-    for name in ["video", "av1", "pretend_encoder"] {
+    for name in ["video", "av1", "pretend_encoder", "folder"] {
         let (from, obj) = (format!("cpp/{name}.cpp"), dir.join(format!("{name}.o")));
         println!("cargo:rerun-if-changed={from}");
         run(

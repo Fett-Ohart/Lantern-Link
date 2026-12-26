@@ -33,6 +33,8 @@ Column {
         problem = link.filesSend(pid, list)
     }
 
+    function saveIn(batch, folder) { problem = link.filesAnswer(pid, batch, true, folder) ? "" : "That question isn't there any more." }
+
     // One direction: what it's about, how far it is, and its two buttons.
     component Way: Column {
         id: way
@@ -45,7 +47,7 @@ Column {
         readonly property bool runs: s.state === "looking" || s.state === "asking" || s.state === "going"
         // A press meant for what was here a moment ago does nothing.
         property bool fresh: false
-        readonly property string key: (s.batch || "") + ":" + (s.state || "")
+        readonly property string key: (s.batch || "") + ":" + (s.state || "") + (s.hidden === true ? ":hidden" : "")
         onKeyChanged: { fresh = true; freshTimer.restart() }
         Timer { id: freshTimer; interval: 400; onTriggered: way.fresh = false }
         visible: side !== null && side !== undefined
@@ -84,12 +86,21 @@ Column {
                     objectName: "files:" + f.pid + ":" + way.name + ":where"
                     visible: way.asks
                     width: parent.width; wrapMode: Text.WordWrap; font.pixelSize: 12; color: f.t.dim
-                    text: "Only save files you expect. They go into the folder \"Lantern Link\" in your Downloads."
+                    text: "Only save files you expect. They go into " + (f.link.filesWhere || "your Downloads") + "."
                 }
             }
         }
-        Row {
-            x: f.inX; spacing: 8
+        // Just picked: it can be the place for all that come later too.
+        Toggle {
+            x: f.inX
+            objectName: "files:" + f.pid + ":" + way.name + ":always"
+            visible: way.mine && way.s.picked === true
+            label: "Always put them there"
+            checked: way.s.always === true
+            onToggled: (on) => { f.problem = f.link.filesAlways(f.pid, on) ? "" : "That folder can't be kept. Pick another one in Settings." }
+        }
+        Flow {
+            x: f.inX; width: f.roomW - f.inX; spacing: 8
             PillButton {
                 visible: way.asks || way.s.saved === true
                 objectName: "files:" + f.pid + ":" + way.name + ":yes"; about: f.pcName
@@ -97,10 +108,16 @@ Column {
                 text: way.asks ? "Save" : "Show in folder"
                 onClicked: {
                     if (way.fresh) return
-                    if (!way.asks) { f.problem = f.link.filesShow(f.pid) ? "" : "The folder couldn't be opened. Look for \"Lantern Link\" in your Downloads."; return }
+                    if (!way.asks) { f.problem = f.link.filesShow(f.pid) ? "" : "The folder couldn't be opened. Look in " + (way.s.where || "your Downloads") + "."; return }
                     if (activeFocus) no.forceActiveFocus()
                     if (!f.link.filesAnswer(f.pid, way.s.batch, true)) f.problem = "That question isn't there any more."
                 }
+            }
+            PillButton {
+                visible: way.asks
+                objectName: "files:" + f.pid + ":" + way.name + ":elsewhere"; about: f.pcName
+                text: "Save somewhere else..."
+                onClicked: if (!way.fresh) { f.problem = ""; f.link.filesPickFolder(f.pid, way.s.batch) }
             }
             PillButton {
                 id: no
@@ -114,6 +131,13 @@ Column {
                     else f.link.filesStop(f.pid, way.name)
                     if (leaves && sendBtn.visible) sendBtn.forceActiveFocus()
                 }
+            }
+            // Last, so nothing moves when it goes.
+            PillButton {
+                visible: way.s.hidden === true
+                objectName: "files:" + f.pid + ":" + way.name + ":reveal"; about: f.pcName
+                text: way.asks ? "Show" : "Show name"
+                onClicked: { if (way.fresh) return; if (activeFocus) no.forceActiveFocus(); f.link.filesReveal(f.pid, way.s.batch) }
             }
         }
     }

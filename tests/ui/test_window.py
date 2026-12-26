@@ -154,6 +154,66 @@ class Window_(unittest.TestCase):
         w.click("files:p1:in:no")
         self.assertIsNone(self.f()["into"], "No thanks puts the question away")
 
+    def test_files_can_go_somewhere_else_and_stay_there(self):
+        w = self.w
+        w.call(w.link, "simFile", "p1", "in", {})
+        wait(450)
+        self.assertIn('"Lantern Link" in your Downloads', w.find("files:p1:in:where").property("text"))
+        self.assertFalse(w.find("files:p1:in:always").isVisible())
+        w.click("files:p1:in:elsewhere")
+        wait(450)
+        self.assertEqual(self.f()["into"]["state"], "going")
+        self.assertFalse(w.find("files:p1:in:elsewhere").isVisible())
+        always = w.find("files:p1:in:always")
+        self.assertTrue(always.isVisible())
+        self.assertFalse(always.property("checked"), "only kept when asked to")
+        self.assertEqual(w.link.property("filesFolder"), "")
+        always.toggled.emit(True)
+        wait(40)
+        self.assertTrue(always.property("checked"))
+        self.assertEqual(w.link.property("filesFolder"), "/home/me/Trip")
+        w.call(w.link, "simFile", "p1", "in", {"state": "asking", "batch": "9", "picked": False})
+        wait(40)
+        self.assertIn('the folder "Trip"', w.find("files:p1:in:where").property("text"))
+        # Settings tells where, and puts it back.
+        w.page(3)
+        self.assertEqual(w.find("settings:filesfolder").property("text"), "/home/me/Trip")
+        w.click("settings:filesreset")
+        wait(40)
+        self.assertEqual(w.link.property("filesFolder"), "")
+        self.assertFalse(w.find("settings:filesreset").isVisible())
+        w.click("settings:filespick")
+        wait(40)
+        self.assertEqual(w.link.property("filesFolder"), "/home/me/Trip")
+
+    def test_a_folder_picked_for_a_question_that_went_away(self):
+        w = self.w
+        w.link.setProperty("simFolder", "")
+        w.call(w.link, "simFile", "p1", "in", {})
+        wait(450)
+        w.click("files:p1:in:elsewhere")
+        self.assertEqual(self.f()["into"]["state"], "asking", "closed without picking")
+        w.link.folderPicked.emit("p1", "5", "/home/me/Trip")
+        wait(40)
+        self.assertEqual(self.f()["into"]["state"], "asking")
+        self.assertIn("isn't there any more", w.find("files:p1:in:problem").property("text"))
+
+    def test_a_hidden_name_is_shown_when_asked(self):
+        w = self.w
+        w.call(w.link, "simFile", "p1", "in", {"title": "Someone wants to send you a file", "hidden": True})
+        show = w.find("files:p1:in:reveal")
+        self.assertEqual(show.property("text"), "Show")
+        w.click("files:p1:in:reveal")
+        self.assertTrue(self.f()["into"]["hidden"], "too soon to be meant")
+        wait(450)
+        x = w.find("files:p1:in:no").property("x")
+        w.click("files:p1:in:reveal")
+        wait(40)
+        self.assertFalse(show.isVisible())
+        self.assertIn("holiday.zip", w.find("files:p1:in:title").property("text"))
+        self.assertEqual(self.f()["into"]["state"], "asking", "it only shows")
+        self.assertEqual(w.find("files:p1:in:no").property("x"), x, "nothing moves under the pointer")
+
     def test_files_stay_to_be_seen_while_their_pc_is_away(self):
         w = self.w
         w.call(w.link, "simFile", "p1", "in", {"state": "going", "title": "Trying to reach Stream PC..."})

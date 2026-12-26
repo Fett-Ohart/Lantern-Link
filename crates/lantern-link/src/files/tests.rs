@@ -144,10 +144,10 @@ impl Net {
     }
 
     fn sending(&self) -> Option<Side> {
-        self.a.view(B, self.now, "Laptop").0
+        self.a.view(B, self.now, "Laptop", false).0
     }
     fn getting(&self) -> Option<Side> {
-        self.b.view(A, self.now, "Desk PC").1
+        self.b.view(A, self.now, "Desk PC", false).1
     }
 
     /// Step until it holds; the disks get real time when they need it.
@@ -182,7 +182,7 @@ impl Net {
 
     fn send_all(&mut self, p: &Place, files: Vec<PathBuf>, secs: u64) {
         let id = self.ask(files);
-        assert!(self.b.answer(A, self.now, id, Some(p.to())));
+        assert!(self.b.answer(A, self.now, id, Some(made(p.to()))));
         self.until(secs, "the end", |n| {
             Net::state(n.sending()) == "done" && Net::state(n.getting()) == "done"
         });
@@ -239,7 +239,7 @@ fn nothing_is_saved_without_a_yes() {
     assert!(!p.to().exists());
     assert_eq!(n.sent, 0, "pieces went before the yes");
     // A click on an older question does nothing.
-    assert!(!n.b.answer(A, n.now, id ^ 1, Some(p.to())));
+    assert!(!n.b.answer(A, n.now, id ^ 1, Some(made(p.to()))));
     assert!(n.b.answer(A, n.now, id, None));
     n.until(5, "the no", |n| Net::state(n.sending()) == "no");
     assert_eq!(n.getting(), None);
@@ -308,6 +308,51 @@ fn lost_packets_are_sent_again() {
     );
 }
 
+fn made(folder: PathBuf) -> SaveTo {
+    SaveTo { folder, make: true }
+}
+
+#[test]
+fn a_picked_folder_that_went_away_isnt_made_again() {
+    let p = Place::new();
+    let mut n = Net::new(10.0);
+    let id = n.ask(vec![p.file("a.bin", b"abc")]);
+    let to = SaveTo {
+        folder: p.to(),
+        make: false,
+    };
+    assert!(n.b.answer(A, n.now, id, Some(to)));
+    n.until(10, "the end", |n| {
+        n.getting().is_some_and(|g| g.state == "failed")
+            && n.sending().is_some_and(|s| s.state == "failed")
+    });
+    assert!(n.getting().unwrap().title.contains("isn't there right now"));
+    assert!(!p.to().exists());
+}
+
+#[test]
+fn a_hidden_name_is_nowhere() {
+    let p = Place::new();
+    for files in [vec!["secret one.txt"], vec!["secret one.txt", "secret.b"]] {
+        let mut n = Net::new(10.0);
+        let hidden = |n: &Net| {
+            let s = n.b.view(A, n.now, "Desk PC", true).1.unwrap();
+            let t = format!("{} {}", s.title, s.detail);
+            assert!(!t.contains("secret") && !t.contains("bytes"), "{t}");
+            s
+        };
+        let id = n.ask(files.iter().map(|f| p.file(f, b"abc")).collect());
+        let q = hidden(&n).title;
+        assert!(q.starts_with("Someone wants to send you "), "{q}");
+        assert!(n.b.answer(A, n.now, id, Some(made(p.to()))));
+        hidden(&n);
+        n.until(10, "the end", |n| {
+            n.getting().is_some_and(|g| g.state == "done")
+        });
+        assert!(hidden(&n).title.starts_with("Saved "));
+    }
+}
+
 #[test]
 fn it_uses_the_line_without_filling_it() {
     for (live, most) in [(false, 60_000), (true, 25_000)] {
@@ -357,7 +402,7 @@ fn it_goes_on_after_a_break() {
     let data = noise(20_000_000, 3);
     let mut n = Net::new(5.0);
     let id = n.ask(vec![p.file("a.bin", &data)]);
-    n.b.answer(A, n.now, id, Some(p.to()));
+    n.b.answer(A, n.now, id, Some(made(p.to())));
     n.until(10, "half of it", |n| n.getting().unwrap().part > 0.5);
     n.up = false;
     for _ in 0..90_000 {
@@ -385,7 +430,7 @@ fn a_break_that_never_ends_leaves_nothing_behind() {
     let p = Place::new();
     let mut n = Net::new(5.0);
     let id = n.ask(vec![p.file("a.bin", &noise(9_000_000, 3))]);
-    n.b.answer(A, n.now, id, Some(p.to()));
+    n.b.answer(A, n.now, id, Some(made(p.to())));
     n.until(10, "half of it", |n| n.getting().unwrap().part > 0.5);
     n.up = false;
     n.now += BREAK_US;
@@ -404,7 +449,7 @@ fn either_side_can_stop_it() {
         let p = Place::new();
         let mut n = Net::new(5.0);
         let id = n.ask(vec![p.file("a.bin", &noise(9_000_000, 3))]);
-        n.b.answer(A, n.now, id, Some(p.to()));
+        n.b.answer(A, n.now, id, Some(made(p.to())));
         n.until(10, "some of it", |n| n.getting().unwrap().part > 0.2);
         if sender {
             n.a.stop_out(B);
@@ -453,7 +498,7 @@ fn a_receiver_started_again_says_so() {
     let p = Place::new();
     let mut n = Net::new(5.0);
     let id = n.ask(vec![p.file("a.bin", &noise(9_000_000, 3))]);
-    n.b.answer(A, n.now, id, Some(p.to()));
+    n.b.answer(A, n.now, id, Some(made(p.to())));
     n.until(10, "some of it", |n| n.getting().unwrap().part > 0.2);
     n.b.finish();
     n.until(5, "the end", |n| Net::state(n.sending()) == "failed");
@@ -482,7 +527,7 @@ fn what_cant_be_sent_or_saved_is_said() {
         n.a.send(B, n.now, vec![p.file("b", b"b")])
             .is_err_and(|e| e.contains("already on their way"))
     );
-    n.b.answer(A, n.now, id, Some(p.to()));
+    n.b.answer(A, n.now, id, Some(made(p.to())));
     n.until(5, "the failure", |n| {
         Net::state(n.sending()) == "failed" && Net::state(n.getting()) == "failed"
     });
@@ -496,7 +541,7 @@ fn a_file_that_changes_meanwhile_isnt_sent_half() {
     let mut n = Net::new(5.0);
     let id = n.ask(vec![f.clone()]);
     std::fs::write(&f, b"short now").unwrap();
-    n.b.answer(A, n.now, id, Some(p.to()));
+    n.b.answer(A, n.now, id, Some(made(p.to())));
     n.until(20, "the stop", |n| {
         Net::state(n.sending()) == "failed" && Net::state(n.getting()) == "failed"
     });
@@ -511,7 +556,7 @@ fn a_full_disk_is_found_out_before_anything_comes() {
         return;
     };
     assert!(free > 1 << 20 && free < 1 << 60, "{free}");
-    let e = Saver::new(&std::env::temp_dir(), 1, free + 1)
+    let e = Saver::new(&made(std::env::temp_dir()), 1, free + 1)
         .err()
         .unwrap();
     assert!(e.0 == Say::Full && e.1.contains("is free"));
@@ -554,7 +599,7 @@ fn hostile_messages_do_no_harm() {
     }
     // More bytes than promised, and pieces far ahead.
     assert!(f.message(A, 1, &msg(OFFER, 7, &offer(1, 5000, 5027)), false, "x"));
-    assert!(f.answer(A, 1, 7, Some(p.to())));
+    assert!(f.answer(A, 1, 7, Some(made(p.to()))));
     let piece = |no: u32, i: u32, d: &[u8]| {
         let mut r = no.to_le_bytes().to_vec();
         r.extend_from_slice(&i.to_le_bytes());
@@ -576,7 +621,7 @@ fn hostile_messages_do_no_harm() {
         f.pass_time(1, |_| "x".into());
         std::thread::sleep(Duration::from_millis(2));
     }
-    assert_eq!(f.view(A, 1, "x").1.unwrap().state, "failed");
+    assert_eq!(f.view(A, 1, "x", false).1.unwrap().state, "failed");
     f.finish();
     assert!(p.saved().is_empty(), "{:?}", p.saved());
 }

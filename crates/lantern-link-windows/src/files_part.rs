@@ -17,8 +17,21 @@ const FRESH: Duration = Duration::from_millis(400);
 /// Room for the names of several thousand files.
 const NAMES_ROOM: usize = 1 << 20;
 
-/// What the picker answered: for which PC, and the files or why not.
-type Picked = (String, Result<Vec<PathBuf>, String>);
+/// What a folder is picked for.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum For {
+    /// Just these files (their batch) from this PC.
+    These(String, String),
+    /// All files from now on (Settings).
+    All,
+}
+
+/// What a picker answered.
+enum Picked {
+    /// For which PC, and the files or why not.
+    Files(String, Result<Vec<PathBuf>, String>),
+    Folder(For, Result<PathBuf, String>),
+}
 static PICKED: std::sync::Mutex<Option<Picked>> = std::sync::Mutex::new(None);
 
 #[repr(C)]
@@ -60,6 +73,11 @@ const COINIT_APARTMENTTHREADED: u32 = 0x2;
 unsafe extern "system" {
     fn GetOpenFileNameW(o: *mut OPENFILENAMEW) -> i32;
     fn CommDlgExtendedError() -> u32;
+}
+
+// cpp/folder.cpp
+unsafe extern "C" {
+    fn lantern_pick_folder(owner: HWND, title: *const u16, out: *mut u16, room: u32) -> i32;
 }
 
 #[link(name = "ole32")]
@@ -135,16 +153,61 @@ fn ask(hwnd: HWND, id: String, title: String) {
                     _ => Err("Windows couldn't open its box for picking files. Drop them on the PC here instead."),
                 }
             };
-            *PICKED.lock().unwrap_or_else(|e| e.into_inner()) =
-                Some((id, got.map_err(String::from)));
-            // SAFETY: a plain message to our own window.
-            unsafe { PostMessageW(hwnd, WM_APP_PICKED, 0, 0) };
+            tell(hwnd, Picked::Files(id, got.map_err(String::from)));
+        });
+}
+
+fn tell(hwnd: HWND, what: Picked) {
+    *PICKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(what);
+    // SAFETY: a plain message to our own window.
+    unsafe { PostMessageW(hwnd, WM_APP_PICKED, 0, 0) };
+}
+
+/// The same for a folder.
+fn ask_folder(hwnd: HWND, what: For, title: &str) {
+    let window = hwnd as usize;
+    let title = wide(title);
+    let _ = std::thread::Builder::new()
+        .name("lantern-link-pick".into())
+        .spawn(move || {
+            let hwnd = window as HWND;
+            let mut buf = vec![0u16; 32_768];
+            // SAFETY: the title and the buffer outlive the call; the box is
+            // this thread's, with COM set up for it.
+            let r = unsafe {
+                let com = CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED);
+                let r =
+                    lantern_pick_folder(hwnd, title.as_ptr(), buf.as_mut_ptr(), buf.len() as u32);
+                if com >= 0 {
+                    CoUninitialize();
+                }
+                r
+            };
+            let n = buf.iter().position(|c| *c == 0).unwrap_or(0);
+            let got = match r {
+                // Closed without picking.
+                0 => return,
+                1 if path(&buf[..n]).is_dir() => Ok(path(&buf[..n])),
+                1 => Err("That folder isn't there. Pick another one.".into()),
+                _ => Err("That folder can't be used. Pick another one.".into()),
+            };
+            tell(hwnd, Picked::Folder(what, got));
         });
 }
 
 /// One direction of files with a PC. Returns its height, 0 with nothing to
 /// say.
-fn way(c: &mut Ctx, id: &str, side: &Value, incoming: bool, x: f32, y: f32, w: f32) -> f32 {
+fn way(
+    c: &mut Ctx,
+    id: &str,
+    side: &Value,
+    // For files from there: where they'll go.
+    into: Option<&str>,
+    x: f32,
+    y: f32,
+    w: f32,
+) -> f32 {
+    let incoming = into.is_some();
     if !side.is_object() {
         return 0.0;
     }
@@ -175,8 +238,11 @@ fn way(c: &mut Ctx, id: &str, side: &Value, incoming: bool, x: f32, y: f32, w: f
         cy += c.text(detail, lx, cy, lw, 12.0, Weight::Regular, DIM) + 4.0;
     }
     if asks {
-        let t = "Only save files you expect. They go into the folder \"Lantern Link\" in your Downloads.";
-        cy += c.text(t, lx, cy, lw, 12.0, Weight::Regular, DIM) + 4.0;
+        let t = format!(
+            "Only save files you expect. They go into {}.",
+            into.unwrap_or_default()
+        );
+        cy += c.text(&t, lx, cy, lw, 12.0, Weight::Regular, DIM) + 4.0;
     }
     if state == "going" {
         if c.draw {
@@ -188,11 +254,20 @@ fn way(c: &mut Ctx, id: &str, side: &Value, incoming: bool, x: f32, y: f32, w: f
         cy += 14.0;
     }
     cy += 4.0;
-    let shown = format!("{}:{state}", sv(side, "batch"));
+    let shown = now(side);
     let mut bx = lx;
+    // Just picked: it can be the place for all that come later too.
+    if b(side, "picked") {
+        let on = b(side, "always");
+        let a = Act::Files(id.into(), Do::Always(!on), shown.clone());
+        c.toggle("Always put them there", on, lx, cy, a, None);
+        cy += 24.0 + 10.0;
+    }
     if asks {
         let a = Act::Files(id.into(), Do::Save, shown.clone());
         bx += c.pill("Save", "", true, bx, cy, 36.0, a) + 8.0;
+        let a = Act::Files(id.into(), Do::Elsewhere, shown.clone());
+        bx += c.pill("Save somewhere else...", "", false, bx, cy, 36.0, a) + 8.0;
     } else if b(side, "saved") {
         let a = Act::Files(id.into(), Do::Show, shown.clone());
         bx += c.pill("Show in folder", "", false, bx, cy, 36.0, a) + 8.0;
@@ -204,7 +279,17 @@ fn way(c: &mut Ctx, id: &str, side: &Value, incoming: bool, x: f32, y: f32, w: f
         (_, _, true) => ("OK", Do::StopIn),
         _ => ("OK", Do::StopOut),
     };
-    c.pill(t, "", false, bx, cy, 36.0, Act::Files(id.into(), a, shown));
+    let act = Act::Files(id.into(), a, shown.clone());
+    bx += c.pill(t, "", false, bx, cy, 36.0, act) + 8.0;
+    if b(side, "hidden") {
+        // Last, so nothing moves when it goes.
+        let t = if asks { "Show" } else { "Show name" };
+        if bx + c.width(t, 14.0, Weight::Regular) + 40.0 > x + w {
+            (bx, cy) = (lx, cy + 44.0);
+        }
+        let a = Act::Files(id.into(), Do::Reveal, shown);
+        c.pill(t, "", false, bx, cy, 36.0, a);
+    }
     cy + 36.0 + 14.0 - y
 }
 
@@ -212,10 +297,20 @@ fn way(c: &mut Ctx, id: &str, side: &Value, incoming: bool, x: f32, y: f32, w: f
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Do {
     Save,
+    Elsewhere,
+    Always(bool),
+    /// Say the names, though this PC is showing something.
+    Reveal,
     No,
     Show,
     StopIn,
     StopOut,
+}
+
+/// Which files these are and how far, so a press is never taken for others.
+fn now(side: &Value) -> String {
+    let hidden = if b(side, "hidden") { ":hidden" } else { "" };
+    format!("{}:{}{hidden}", sv(side, "batch"), sv(side, "state"))
 }
 
 /// Files can be sent to this PC now.
@@ -226,15 +321,16 @@ pub(super) fn ready(p: &Value) -> bool {
 
 /// Files coming from a PC, at the top of its card: a question has to be
 /// seen.
-pub(super) fn from_it(c: &mut Ctx, p: &Value, x: f32, y: f32, w: f32) -> f32 {
-    way(c, sv(p, "id"), &p["files"]["into"], true, x, y, w)
+pub(super) fn from_it(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
+    let into = Some(sv(v.s, "filesWhere"));
+    way(c, sv(p, "id"), &p["files"]["into"], into, x, y, w)
 }
 
 /// Files going to a PC.
 pub(super) fn to_it(c: &mut Ctx, v: &View, p: &Value, name: &str, x: f32, y: f32, w: f32) -> f32 {
     let (id, f) = (sv(p, "id"), &p["files"]);
     let (lx, lw) = (x + LABEL_W + 8.0, w - LABEL_W - 8.0);
-    let mut cy = y + way(c, id, &f["out"], false, x, y, w);
+    let mut cy = y + way(c, id, &f["out"], None, x, y, w);
     if ready(p) {
         if !f["out"].is_object() {
             c.line(
@@ -294,12 +390,33 @@ impl App {
 
     pub(super) fn picked(&mut self) {
         let answer = PICKED.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let Some((id, got)) = answer else { return };
-        match got {
-            Ok(files) => self.send_files(id, &files),
-            Err(why) => self.files_problem = (id, why),
+        let gone = "That question isn't there any more.";
+        match answer {
+            None => return,
+            Some(Picked::Files(id, Ok(files))) => self.send_files(id, &files),
+            Some(Picked::Files(id, Err(why)))
+            | Some(Picked::Folder(For::These(id, _), Err(why))) => {
+                self.files_problem = (id, why);
+            }
+            Some(Picked::Folder(For::These(id, batch), Ok(folder))) => {
+                let to = folder.to_string_lossy();
+                if self.call("filesAnswer", json!([id, batch, true, to])) != json!(true) {
+                    self.files_problem = (id, gone.into());
+                }
+            }
+            Some(Picked::Folder(For::All, Ok(folder))) => {
+                self.call("filesFolder", json!([folder.to_string_lossy()]));
+            }
+            Some(Picked::Folder(For::All, Err(why))) => {
+                self.tell("Lantern Link", &why, true);
+            }
         }
         self.after_files();
+    }
+
+    /// A folder for all files from now on (Settings).
+    pub(super) fn pick_folder(&mut self) {
+        ask_folder(self.hwnd, For::All, "Pick a folder for files from your PCs");
     }
 
     fn send_files(&mut self, id: String, files: &[PathBuf]) {
@@ -359,9 +476,8 @@ impl App {
     pub(super) fn files_act(&mut self, id: String, what: Do, shown: String) {
         let incoming = what != Do::StopOut;
         let side = &self.peer(&id)["files"][if incoming { "into" } else { "out" }];
-        let now = format!("{}:{}", sv(side, "batch"), sv(side, "state"));
         let since = self.files_said.get(&(id.clone(), incoming));
-        if now != shown || since.is_some_and(|(_, at)| at.elapsed() < FRESH) {
+        if now(side) != shown || since.is_some_and(|(_, at)| at.elapsed() < FRESH) {
             return;
         }
         let batch = sv(side, "batch").to_string();
@@ -370,9 +486,23 @@ impl App {
             Do::Save | Do::No => {
                 self.call("filesAnswer", json!([id, batch, what == Do::Save]));
             }
+            Do::Elsewhere => {
+                let what = For::These(id, batch);
+                ask_folder(self.hwnd, what, "Pick a folder for these files");
+            }
+            Do::Always(on) => {
+                if self.call("filesAlways", json!([id, on])) != json!(true) {
+                    let t = "That folder can't be kept. Pick another one in Settings.";
+                    self.files_problem = (id, t.into());
+                }
+            }
+            Do::Reveal => {
+                self.call("filesReveal", json!([id, batch]));
+            }
             Do::Show => {
+                let place = sv(side, "where").to_string();
                 if self.call("filesShow", json!([id])) != json!(true) {
-                    let t = "The folder couldn't be opened. Look for \"Lantern Link\" in your Downloads.";
+                    let t = format!("The folder couldn't be opened. Look in {place}.");
                     self.files_problem = (id, t.into());
                 }
             }
@@ -411,8 +541,8 @@ impl App {
                         self.tell_once(format!("{id}:files"), title, t, always);
                     }
                     "done" if incoming => {
-                        let t = "In the folder \"Lantern Link\" in your Downloads.";
-                        self.tell(title, t, false);
+                        let t = format!("In {}.", sv(side, "where"));
+                        self.tell(title, &t, false);
                     }
                     "done" | "no" => {
                         self.tell("Lantern Link", title, false);

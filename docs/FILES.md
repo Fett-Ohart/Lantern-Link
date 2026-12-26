@@ -10,8 +10,11 @@ Link core.
 - **Nothing is saved without a yes.** Someone at the receiving PC presses
   Save, each time. The question says which PC asks, how many files and how
   big. It goes away by itself 15 seconds after the other PC stops asking.
-- **Always one place.** Files go into the folder "Lantern Link" in that PC's
-  Downloads. The names come from the other PC, so they're cleaned first: a
+- **A place that person knows.** Files go into the folder "Lantern Link" in
+  that PC's Downloads. "Save somewhere else..." picks another folder for just
+  these files, and the switch "Always put them there" (or Settings) keeps it.
+  The question is still asked every time. A picked folder that isn't there,
+  on an unplugged disk say, is never made anew. The names come from the other PC, so they're cleaned first: a
   name can't lead to another folder, and names Windows can't use are changed.
 - **Nothing is replaced.** When a file of that name is there, the new one
   gets a number, like "photo (2).jpg".
@@ -23,6 +26,11 @@ Link core.
   "Lock the sound" is off. They go straight from one PC to the other, never
   through a server.
 - **Sound and video come first.** Files take what the network has left.
+- **No names on a shown screen.** While the PC that gets files shows its
+  screen, a window or a camera to anyone, the card and the desktop's messages
+  say "Someone wants to send you a file". Show tells the name and size, for
+  those files only, until something is shown anew. It can't know when another
+  program shares the screen.
 - **What's sent stays private.** Names and folders are never in the problem
   report. It holds states and counts.
 

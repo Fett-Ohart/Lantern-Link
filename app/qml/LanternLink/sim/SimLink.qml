@@ -118,6 +118,10 @@ QtObject {
     // out, into: null, or {state, title, detail, part, batch, saved} as the
     // core says it (docs/FILES.md). The words here are only examples.
     signal filesPicked(string id, var urls)
+    signal folderPicked(string id, string batch, string folder)
+    property string filesFolder: ""
+    readonly property string filesWhere: filesFolder === "" ? "the folder \"Lantern Link\" in your Downloads" : "the folder \"" + filesFolder.split("/").pop() + "\""
+    property string simFolder: "/home/me/Trip"               // what the folder picker answers
     property var simPicks: ["file:///home/me/holiday.zip"]   // what the file picker answers
     property var simShown: []                                // Show in folder was pressed for these
     function _noFiles(can) { return { can: can, old: false, out: null, into: null } }
@@ -130,10 +134,15 @@ QtObject {
         _files(id, { can: true, out: { state: "asking", title: "Waiting for someone at " + p.name + " to accept \"holiday.zip\"", detail: "1.4 GB", part: 0, batch: "1", saved: false } })
         return ""
     }
-    function filesAnswer(id, batch, yes) {
+    function filesPickFolder(id, batch) { if (simFolder !== "") folderPicked(id, batch, simFolder); return true }
+    function filesPickAlways() { if (simFolder !== "") setFilesFolder(simFolder); return true }
+    function setFilesFolder(folder) { filesFolder = folder; return true }
+    function filesAlways(id, on) { filesFolder = on ? simFolder : ""; return _files(id, { into: Object.assign({}, peer(id).files.into, { always: !!on }) }) }
+    function filesReveal(id, batch) { return simFile(id, "in", { hidden: false, title: peer(id).name + " wants to send you \"holiday.zip\"", detail: "1.4 GB" }) }
+    function filesAnswer(id, batch, yes, folder) {
         var p = peer(id)
         if (!p || !p.files.into || p.files.into.batch !== batch || p.files.into.state !== "asking") return false
-        return _files(id, { into: yes ? { state: "going", title: "Getting \"holiday.zip\" from " + p.name, detail: "0 MB of 1.4 GB", part: 0, batch: batch, saved: false } : null })
+        return _files(id, { into: yes ? { state: "going", title: "Getting \"holiday.zip\" from " + p.name, detail: "0 MB of 1.4 GB", part: 0, batch: batch, saved: false, picked: folder !== undefined, always: false } : null })
     }
     function filesStop(id, way) {
         var p = peer(id), s = p && p.files ? (way === "out" ? p.files.out : p.files.into) : null

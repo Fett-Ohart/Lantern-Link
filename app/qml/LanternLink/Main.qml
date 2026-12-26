@@ -225,7 +225,7 @@ ApplicationWindow {
                 said[key] = s.batch + ":" + s.state
                 if (said[key] === filesOf[key]) continue
                 if (ways[k] === "into" && s.state === "asking") tellOnce(key + ":ask", s.title, "Open Lantern Link to say yes or no.", page !== 0)
-                else if (s.state === "done" || s.state === "no" || (s.state === "failed" && filesOf[key] !== undefined)) tell(s.title, s.state === "done" && ways[k] === "into" ? "In the folder \"Lantern Link\" in your Downloads." : "")
+                else if (s.state === "done" || s.state === "no" || (s.state === "failed" && filesOf[key] !== undefined)) tell(s.title, s.state === "done" && ways[k] === "into" ? (s.where ? "In " + s.where + "." : "") : "")
             }
         }
         filesOf = said

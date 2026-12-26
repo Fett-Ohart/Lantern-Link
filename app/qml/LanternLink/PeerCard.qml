@@ -38,6 +38,7 @@ Card {
     Connections {
         target: pc.link; ignoreUnknownSignals: true
         function onFilesPicked(id, urls) { if (id === pc.pid) filesPart.send(urls) }
+        function onFolderPicked(id, batch, folder) { if (id === pc.pid) filesIn.saveIn(batch, folder) }
     }
     // Files dropped anywhere on the card go to this PC.
     overlay: [
@@ -118,6 +119,7 @@ Card {
 
         // Files from it: a question has to be seen, so it's up here.
         FilesPart {
+            id: filesIn
             incoming: true
             visible: some
             width: parent.width; roomW: pc.width - 40; labelW: pc.labelW

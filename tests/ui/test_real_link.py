@@ -71,6 +71,10 @@ class FakeCore(QObject):
     def pick_files(self, pc, title):
         self.calls.append(("pick_files", [pc, title]))
 
+    @Slot(str, str)
+    def pick_folder(self, what, title):
+        self.calls.append(("pick_folder", [what, title]))
+
     @Slot(result=str)
     def picture_path(self):
         return ""

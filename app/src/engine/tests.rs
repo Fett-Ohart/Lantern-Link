@@ -2461,7 +2461,7 @@ fn a_typed_internet_address_doesnt_pair_with_another_pc_in_that_home() {
 
 /// Two paired PCs, both on, with what can be shown already listed on `a`.
 /// Gives what each calls the other.
-fn two_with_video(tag: &str) -> (Pc, Pc, String, String) {
+pub(super) fn two_with_video(tag: &str) -> (Pc, Pc, String, String) {
     let (a, b) = two(tag);
     pair(&a, &b);
     wait_for("both to be online and able to show video", 10, || {
@@ -2483,7 +2483,7 @@ fn video(p: &Pc) -> Value {
     snap(p)["peers"][0]["video"].clone()
 }
 
-fn start(p: &Pc, id: &str, what: &str, thing: &str) -> Value {
+pub(super) fn start(p: &Pc, id: &str, what: &str, thing: &str) -> Value {
     p.e.call("videoStart", &[json!(id), json!(what), json!(thing)])
 }
 

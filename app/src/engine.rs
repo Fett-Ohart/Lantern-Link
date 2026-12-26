@@ -32,9 +32,9 @@ use lantern_link::link_udp::UdpLink;
 use lantern_link::lock::Lock;
 use lantern_link::loud::Loud;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
@@ -201,8 +201,14 @@ struct State {
     video: video::Video,
     /// Files on their way, while Link itself starts again.
     files_kept: Option<lantern_link::files::Files>,
-    /// Where files from other PCs are saved.
+    /// Where files from other PCs are saved, unless the person picked a
+    /// folder.
     files_to: Option<PathBuf>,
+    /// The folder picked for just these files: from which PC, which files,
+    /// where, and what the setting was before.
+    files_other: HashMap<LinkId, (u64, PathBuf, String)>,
+    /// Files whose names the person pressed Show for while showing something.
+    files_seen: HashSet<(LinkId, u64)>,
     router_look: RouterLook,
     router_port: u16,
     plat: &'static str,
@@ -2035,6 +2041,8 @@ impl State {
             "closeToTray": self.settings.close_to_tray,
             "minimizeToTray": self.settings.minimize_to_tray,
             "ownTitleBar": self.settings.own_title_bar,
+            "filesFolder": self.settings.files_folder,
+            "filesWhere": self.files_where(),
             "videoCard": self.settings.video_card,
             "videoCardThere": self.video.card.as_ref().is_some_and(|c| c.there()),
             "videoCardNote": self.video.card_note,
@@ -2669,6 +2677,8 @@ impl Engine {
             video,
             files_kept: None,
             files_to: lantern_link::files::save_folder(),
+            files_other: HashMap::new(),
+            files_seen: HashSet::new(),
             router_look: opts.router,
             router_port: opts.router_port,
             plat: opts.plat,
@@ -2925,8 +2935,17 @@ impl Engine {
                 }
                 "filesAnswer" => {
                     let Some(id) = id_of(s, 0) else { return json!(false) };
-                    json!(s.files_answer(id, &arg_str(args, 1), arg_bool(args, 2)))
+                    json!(s.files_answer(id, &arg_str(args, 1), arg_bool(args, 2), args.get(3)))
                 }
+                "filesAlways" => {
+                    let Some(id) = id_of(s, 0) else { return json!(false) };
+                    json!(s.files_always(id, arg_bool(args, 1)))
+                }
+                "filesReveal" => {
+                    let Some(id) = id_of(s, 0) else { return json!(false) };
+                    json!(s.files_reveal(id, &arg_str(args, 1)))
+                }
+                "filesFolder" => json!(s.files_folder(&arg_str(args, 0))),
                 "filesStop" => {
                     let (Some(id), Some(l)) = (id_of(s, 0), s.link.as_mut()) else { return json!(false) };
                     l.stop_files(id, arg_str(args, 1) == "out");
@@ -2968,6 +2987,7 @@ impl Engine {
                     if let Some(f) = s.files_kept.as_mut() {
                         f.forget(id);
                     }
+                    s.files_other.remove(&id);
                     s.saved.retain(|p| p.id() != id);
                     s.outs.remove(&id);
                     s.meters.remove(&id);
