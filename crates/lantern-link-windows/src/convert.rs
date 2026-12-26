@@ -178,10 +178,16 @@ pub fn gap_fill(
 /// some. A sound device's own clock runs a little slower or faster than the
 /// PC's, which adds up over hours and would look like a gap, or hide one.
 /// `got` counts what came, silence filled in included; a little ahead (sound
-/// that came late, after its gap was filled) stays counted.
+/// that came late, after its gap was filled) stays counted. It moves only a
+/// little with each packet: when several are read at once, after a hold-up,
+/// the later ones bring what the first seems to lack.
 pub fn line_up(since_start: std::time::Duration, rate: u64, got: u64) -> u64 {
     let expected = since_start.as_micros() as u64 * rate / 1_000_000;
-    got.clamp(expected, expected + rate / 5)
+    if got < expected {
+        (got + rate / 10_000 + 1).min(expected)
+    } else {
+        got.min(expected + rate / 5)
+    }
 }
 
 /// The six digits of a pairing code pasted from a chat ("123 456"). None if
@@ -504,6 +510,12 @@ mod tests {
         // A packet that came late, after its gap was filled, isn't filled
         // for twice.
         assert_eq!(line_up(D::from_millis(1000), 48_000, 48_960), 48_960);
+        // Held up for 150 ms, then all its packets read at once: hardly ahead.
+        let mut got = 48_000;
+        for _ in 0..15 {
+            got = line_up(D::from_millis(1150), 48_000, got + 480);
+        }
+        assert!(got < 48 * 1152, "{got}");
     }
 
     #[test]
