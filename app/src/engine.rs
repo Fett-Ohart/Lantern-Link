@@ -905,7 +905,7 @@ impl State {
                 self.pair.error.clear();
                 true
             }
-            Err(LinkError::WrongCode) => {
+            Err(LinkError::WrongCode | LinkError::NotSixDigits) => {
                 self.pair.error = "The code has six digits.".into();
                 false
             }

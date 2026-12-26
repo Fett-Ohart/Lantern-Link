@@ -1192,11 +1192,12 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
         c.line(state, x + 38.0, cy, (w - 38.0).min(sw + 4.0), 20.0, 13.0, Weight::Regular, if online && !paused && !quiet { OK } else { DIM }, Align::Left);
         if online && !paused && !quiet {
             let locked = p["locked"].as_bool().unwrap_or(b(s, "lockOn") || away);
+            // The delay only means something while sound comes in.
+            let delay = if b(p, "flowing") { format!(" · delay {} ms", p["delayMs"].as_i64().unwrap_or(0)) } else { String::new() };
             let lock = format!(
-                "  {}{} · delay {} ms",
+                "  {}{}{delay}",
                 if locked { "Locked" } else { "Not locked" },
                 if away { " · over the internet" } else { "" },
-                p["delayMs"].as_i64().unwrap_or(0)
             );
             c.line(&lock, x + 38.0 + sw, cy, (w - 38.0 - sw).max(0.0), 20.0, 13.0, Weight::Regular, DIM, Align::Left);
         }
@@ -1216,6 +1217,11 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
             let help = format!("Pick whether this PC sends its sound to {name}, plays the sound it sends, or both at once. Off ends the connection to that PC. It stays paired and doesn't come back by itself.");
             c.info(&format!("direction:{id}"), &help, ex + 8.0, cy + h - 27.0);
             cy += h + 14.0;
+            // This PC sends, but the other one isn't set to play it.
+            if online && sending && !paused && p["theyPlay"] == false {
+                let note = format!("{name} isn't playing this PC's sound right now. To hear it there, open Lantern Link on {name} and set This PC to Receives from it or Both. Check it isn't paused there too.");
+                cy += c.note(&note, "", Tone::Plain, lx, cy, (w - LABEL_W - 8.0).min(600.0), 13.0) + 14.0;
+            }
             if online && sending {
                 c.line("Send", x, cy, LABEL_W, 36.0, 13.0, Weight::Regular, DIM, Align::Left);
                 let sources = [("all", "Everything you hear"), ("apps", "One app"), ("mic", "A microphone")];

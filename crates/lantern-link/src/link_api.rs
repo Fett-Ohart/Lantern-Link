@@ -193,6 +193,8 @@ pub enum LinkError {
     NotPaired,
     /// The code typed doesn't match the one the other PC shows.
     WrongCode,
+    /// What was typed can't be a code: nothing went to the other PC.
+    NotSixDigits,
     /// This code was typed here before: each is good for one try.
     CodeUsed,
     /// Typing a code needs the other PC to have asked to pair first.
@@ -209,6 +211,7 @@ impl fmt::Display for LinkError {
             LinkError::UnknownPeer => write!(f, "That PC isn't around any more."),
             LinkError::NotPaired => write!(f, "That PC isn't paired yet."),
             LinkError::WrongCode => write!(f, "That code doesn't match the one on the other PC."),
+            LinkError::NotSixDigits => write!(f, "The code has six digits."),
             LinkError::CodeUsed => write!(
                 f,
                 "That code was tried already. Start pairing again on the other PC to get a new one."
@@ -773,6 +776,7 @@ mod plain_tests {
             LinkError::UnknownPeer,
             LinkError::NotPaired,
             LinkError::WrongCode,
+            LinkError::NotSixDigits,
             LinkError::CodeUsed,
             LinkError::NoPairingStarted,
             LinkError::BadBlock,

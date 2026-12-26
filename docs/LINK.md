@@ -101,6 +101,10 @@ On Linux, everything but video is marked as urgent (the network's "expedited
 forwarding" mark), so on Wi-Fi sound doesn't wait behind a big picture.
 Windows doesn't take such a mark from a program.
 
+Files and video leave a quarter of the network socket free, and sound that
+finds it full waits in order and goes out before anything else, so a big file
+doesn't cost a block of sound.
+
 Later: very gently speeding up or slowing down playback so the two sound
 cards' small clock differences never build up over hours (the long test run
 measures how big that drift is).

@@ -108,6 +108,8 @@ const POLL_FOR: std::time::Duration = std::time::Duration::from_millis(3);
 const SHOW_US: u64 = 12_000;
 /// Most video packets kept when the system's own queue is full.
 const MAX_UNSENT: usize = 512;
+/// Most sound packets kept then. Older ones would come too late to play.
+const MAX_UNSENT_SOUND: usize = 32;
 /// Most PCs kept in the list at once, so a flood of made-up PCs can't use up
 /// memory. A PC that hasn't paired and has been quiet for STALE_US makes room.
 const MAX_PEERS: usize = 32;
@@ -1075,6 +1077,11 @@ pub struct UdpLink {
     files: Files,
     /// A packet of files the system had no room for.
     unsent_file: Option<(LinkId, Vec<u8>)>,
+    /// Sound the system had no room for, sent before anything else.
+    unsent_sound: VecDeque<(SocketAddr, Vec<u8>)>,
+    /// Tests: how many more packets the system takes before it's full.
+    #[cfg(test)]
+    room: Option<usize>,
     /// When sound or video last went to or came from any PC.
     live_at: u64,
     /// Video packets the system had no room for, sent first next time.
@@ -1148,6 +1155,9 @@ impl UdpLink {
             takes_files: false,
             files: Files::default(),
             unsent_file: None,
+            unsent_sound: VecDeque::new(),
+            #[cfg(test)]
+            room: None,
             live_at: 0,
             unsent: VecDeque::new(),
             held_starts: HashMap::new(),
@@ -1445,7 +1455,7 @@ impl UdpLink {
             }
             self.files.fill(*id, now);
         }
-        if !self.unsent.is_empty() || !self.files_busy() {
+        if !self.unsent.is_empty() || !self.files_busy() || self.leave_room() {
             return;
         }
         crate::net::in_a_hurry(&self.sock, false);
@@ -1460,6 +1470,9 @@ impl UdpLink {
         for n in 0.. {
             let mut any = false;
             for id in ready {
+                if self.leave_room() {
+                    return;
+                }
                 let kept = self.unsent_file.take_if(|(to, _)| to == id).map(|k| k.1);
                 let now = self.clock();
                 let Some(p) = self.peers.get_mut(id) else {
@@ -1477,7 +1490,7 @@ impl UdpLink {
                     continue;
                 };
                 any = true;
-                if let Err(e) = self.sock.send_to(&pkt, addr)
+                if let Err(e) = self.hand_over(&pkt, addr)
                     && e.kind() == std::io::ErrorKind::WouldBlock
                 {
                     self.unsent_file = Some((*id, pkt));
@@ -1698,8 +1711,10 @@ impl UdpLink {
             if !self.accepts(addr.ip()) || video_to.is_some_and(|id| !self.peer_shows_video(id)) {
                 continue;
             }
-            if let Err(e) = self.sock.send_to(&pkt, addr)
-                && e.kind() == std::io::ErrorKind::WouldBlock
+            if self.leave_room()
+                || self
+                    .hand_over(&pkt, addr)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
             {
                 self.unsent.push_front((addr, pkt, video_to));
                 return;
@@ -1733,9 +1748,9 @@ impl UdpLink {
             }
             // Once the system is full, keep the order.
             let full = !self.unsent.is_empty()
+                || self.leave_room()
                 || self
-                    .sock
-                    .send_to(&pkt, addr)
+                    .hand_over(&pkt, addr)
                     .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock);
             if full && self.unsent.len() < MAX_UNSENT {
                 self.unsent.push_back((addr, pkt, video_to));
@@ -2105,6 +2120,55 @@ impl UdpLink {
             ));
         }
         self.sock.send_to(data, addr).map(|_| ()).map_err(os_error)
+    }
+
+    /// Hand a packet to the system, which may be full (`WouldBlock`).
+    fn hand_over(&mut self, pkt: &[u8], addr: SocketAddr) -> std::io::Result<usize> {
+        #[cfg(test)]
+        if let Some(n) = &mut self.room {
+            if *n == 0 {
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+            *n -= 1;
+        }
+        self.sock.send_to(pkt, addr)
+    }
+
+    /// Send sound. While the system is full (of a big file, say) it waits in
+    /// order and goes out before anything else.
+    fn send_sound(&mut self, addr: SocketAddr, pkt: &[u8]) -> Result<(), LinkError> {
+        if !self.accepts(addr.ip()) {
+            return self.send_to(addr, pkt);
+        }
+        self.pass_sound_on();
+        if self.unsent_sound.is_empty() {
+            match self.hand_over(pkt, addr) {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                r => return r.map(|_| ()).map_err(os_error),
+            }
+        }
+        if self.unsent_sound.len() >= MAX_UNSENT_SOUND {
+            self.unsent_sound.pop_front();
+        }
+        self.unsent_sound.push_back((addr, pkt.to_vec()));
+        Ok(())
+    }
+
+    fn pass_sound_on(&mut self) {
+        while let Some((addr, pkt)) = self.unsent_sound.pop_front() {
+            if self.accepts(addr.ip())
+                && let Err(e) = self.hand_over(&pkt, addr)
+                && e.kind() == std::io::ErrorKind::WouldBlock
+            {
+                self.unsent_sound.push_front((addr, pkt));
+                return;
+            }
+        }
+    }
+
+    /// Whether files and video wait now, so there's room for sound.
+    fn leave_room(&self) -> bool {
+        !self.unsent_sound.is_empty() || crate::net::nearly_full(&self.sock)
     }
 
     fn hello_body(&self) -> Vec<u8> {
@@ -3025,7 +3089,7 @@ impl LinkTransport for UdpLink {
         let a = p.asked.as_ref().ok_or(LinkError::NoPairingStarted)?;
         let code: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
         if code.len() != 6 {
-            return Err(LinkError::WrongCode);
+            return Err(LinkError::NotSixDigits);
         }
         if a.typed.is_some() {
             // Sent already; its answer is on the way.
@@ -3119,15 +3183,15 @@ impl LinkTransport for UdpLink {
                 self.held = Some((addr, pkt));
                 return Ok(());
             }
-            self.send_to(addr, &pkt)?;
+            self.send_sound(addr, &pkt)?;
             if let Some((a, held)) = self.held.take() {
-                self.send_to(a, &held)?;
+                self.send_sound(a, &held)?;
             }
         } else {
-            self.send_to(addr, &pkt)?;
+            self.send_sound(addr, &pkt)?;
         }
         if w.duplicate_every > 0 && block.seq.is_multiple_of(w.duplicate_every) {
-            self.send_to(addr, &pkt)?;
+            self.send_sound(addr, &pkt)?;
         }
         Ok(())
     }
@@ -3174,6 +3238,7 @@ impl LinkTransport for UdpLink {
                 Err(_) => continue,
             }
         }
+        self.pass_sound_on();
         self.keep_in_touch();
         self.move_video();
         self.move_files();
@@ -3414,6 +3479,53 @@ mod tests {
         if code == "000000" { "111111" } else { "000000" }
     }
 
+    /// While a big file has the system full, sound waits in order and goes
+    /// first once there's room; only the oldest is given up when it's long.
+    #[test]
+    fn sound_waits_for_room_and_goes_first() {
+        let (mut a, mut b) = found_pair();
+        let (ai, bi) = (a.id(), b.id());
+        let code = asked(&mut a, &mut b);
+        a.enter_code(bi, &code).unwrap();
+        assert!(contract::settle(&mut a, &mut b, |a, b| a
+            .peer(bi)
+            .unwrap()
+            .state
+            == PeerState::Paired
+            && b.peer(ai).unwrap().state == PeerState::Paired));
+        a.room = Some(0);
+        for seq in 0..10 {
+            a.send(bi, &demo_block(seq, now_us())).unwrap();
+        }
+        assert_eq!(a.unsent_sound.len(), 10);
+        assert!(a.leave_room(), "files and video wait too");
+        a.room = Some(4);
+        a.poll();
+        assert_eq!(a.unsent_sound.len(), 6, "the first ones went");
+        a.send(bi, &demo_block(10, now_us())).unwrap();
+        assert_eq!(a.unsent_sound.len(), 7, "a new one goes behind them");
+        a.room = None;
+        a.poll();
+        assert!(a.unsent_sound.is_empty() && !a.leave_room());
+        let mut got = Vec::new();
+        for _ in 0..400 {
+            b.poll();
+            while let Some(blk) = b.play(ai, now_us()) {
+                got.push(blk.seq);
+            }
+            if got.len() == 11 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(got, (0..=10).collect::<Vec<_>>());
+        a.room = Some(0);
+        for seq in 11..90 {
+            a.send(bi, &demo_block(seq, now_us())).unwrap();
+        }
+        assert_eq!(a.unsent_sound.len(), MAX_UNSENT_SOUND);
+    }
+
     /// One wrong code ends the pairing on both PCs, and neither the code
     /// shown nor the one typed is taken again.
     #[test]
@@ -3433,6 +3545,7 @@ mod tests {
         // The next one has a new code; the one that failed isn't sent again.
         let next = asked(&mut a, &mut b);
         assert_eq!(a.enter_code(bi, not(&code)), Err(LinkError::CodeUsed));
+        assert_eq!(a.enter_code(bi, "12345"), Err(LinkError::NotSixDigits));
         assert_eq!(a.peer(bi).unwrap().state, PeerState::WaitingForCode);
         // Codes typed with spaces still count.
         a.enter_code(bi, &format!("{} {}", &next[..3], &next[3..]))

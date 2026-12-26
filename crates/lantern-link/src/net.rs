@@ -592,6 +592,36 @@ pub fn more_room(sock: &std::net::UdpSocket) {
     let _ = (sock, WANT);
 }
 
+/// Whether the system has so much waiting to go out through this socket that
+/// files and video should pause, so there's room left for sound (a quarter).
+/// Windows doesn't say: false there.
+pub fn nearly_full(sock: &std::net::UdpSocket) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        unsafe extern "C" {
+            fn getsockopt(fd: i32, level: i32, name: i32, value: *mut i32, len: *mut u32) -> i32;
+            #[cfg(target_env = "gnu")]
+            fn ioctl(fd: i32, what: std::ffi::c_ulong, ...) -> i32;
+            #[cfg(not(target_env = "gnu"))]
+            fn ioctl(fd: i32, what: i32, ...) -> i32;
+        }
+        let (mut room, mut len, mut waiting) = (0i32, 4u32, 0i32);
+        // SOL_SOCKET and SO_SNDBUF, then SIOCOUTQ.
+        // SAFETY: a live socket, and numbers that outlive the calls.
+        let ok = unsafe {
+            getsockopt(sock.as_raw_fd(), 1, 7, &mut room, &mut len) == 0
+                && ioctl(sock.as_raw_fd(), 0x5411, &mut waiting as *mut i32) == 0
+        };
+        ok && waiting > room / 4 * 3
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = sock;
+        false
+    }
+}
+
 /// Say of the packets sent from now on whether they're in a hurry (sound,
 /// pings, all that's small) or can wait (video): Wi-Fi keeps a queue for each,
 /// so sound doesn't stand behind a big picture. Only Linux: Windows takes no
