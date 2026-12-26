@@ -1,7 +1,7 @@
 # Lantern Link
 
-Lantern Link is its own product: a private, locked way to send sound between
-the user's PCs. Here it sends sound from the PC with the Beacn gear (running
+Lantern Link is its own product: a private, locked way to send sound,
+video and files between the user's PCs. Here it sends sound from the PC with the Beacn gear (running
 Lantern Audio on Linux) to another PC on the same home network, for example a
 streaming PC, and can bring sound back the other way too. It is made for
 Lantern Audio and built into it, with no separate program to install on
@@ -267,8 +267,9 @@ to Windows.)
 2. **Test 2:** two Linux PCs on one home network, with the Linux test app.
    Done Dec 16 2026 (see above).
 
-Still open after both: Windows and Linux on the same home network, real
-Beacn sound through Link, sound into OBS as its own source, and a run of
+Windows and Linux on the same home network: done Dec 25 2026, both ways.
+
+Still open after both: real Beacn sound through Link, sound into OBS as its own source, and a run of
 several hours for clock drift.
 
 What the test app checks that only a real Windows PC can show: Windows
@@ -288,7 +289,7 @@ timing, and OBS hearing the sound.
 
 ### Checks that need two real PCs (any OS, kept for later)
 
-- Finding each other on the home network, and two-way sound between two
-  copies of Lantern Audio.
+- Two-way sound between two copies of Lantern Audio (finding each other and
+  two-way sound with the separate Link app: done Dec 25 2026).
 - Real network delay and jitter, wired (Wi-Fi done Dec 16 2026).
 - Clock drift over a long session.

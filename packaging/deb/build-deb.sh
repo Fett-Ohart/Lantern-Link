@@ -76,8 +76,8 @@ Section: sound
 Priority: optional
 Homepage: https://github.com/Fett-Ohart/Lantern-Link
 Description: Send sound, video and files between your own PCs
- Lantern Link sends sound between your own PCs, at home or in another
- home. Pair two PCs once with a short code, then pick for each one whether
+ Lantern Link sends sound, video and files between your own PCs, at home
+ or in another home. Pair two PCs once with a short code, then pick for each one whether
  it sends, receives or both. It can also show a screen, a window or a
  camera on the other PC, and send files. Made for Lantern Audio, and works on its own
  too. It is not made by or affiliated with Beacn.
@@ -91,6 +91,7 @@ if [ -f "$here/packaging/apt/lantern.asc" ]; then
         chmod 755 "$root/DEBIAN/${when#*:}"
     done
 fi
+install -m755 "$here/packaging/deb/on-remove.sh" "$root/DEBIAN/prerm"
 # So dpkg can tell whether an installed file was damaged.
 (cd "$root" && find . -type f -not -path './DEBIAN/*' -printf '%P\0' | sort -z | xargs -0 md5sum > DEBIAN/md5sums)
 

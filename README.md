@@ -26,7 +26,8 @@ From the [Releases page](https://github.com/Fett-Ohart/Lantern-Link/releases):
 
 - **Windows 10 and 11:** the .exe. There's nothing to install. It isn't
   signed, so Windows warns first: click More info, then Run anyway.
-- **Linux Mint 22, Ubuntu 24.04, Debian 13 and similar:** the .deb.
+- **Linux Mint 22, Ubuntu 24.04, Debian 13 and similar:** the .deb. Removing
+  the package closes Lantern Link if it's open; your pairings and settings stay.
 - **SteamOS and most other Linux systems from 2024 or newer:** the AppImage.
 
 [Lantern Audio](https://github.com/Fett-Ohart/Lantern-Audio) has the same Link
