@@ -2634,7 +2634,11 @@ fn video_stays_off_after_a_long_break() {
     // ends it.
     b.e.call("videoWatch", &[json!(to_a), json!(true)]);
     pictures(&b, &to_a, 3);
-    drop(b);
+    // (Gone without a word, as in a break of the network.)
+    b.e.with(|s| {
+        s.stop_link();
+        s.link_retry = u64::MAX;
+    });
     wait_for("it to be gone", 30, || {
         snap(&a)["peers"][0]["online"] == false
     });
@@ -2891,6 +2895,47 @@ fn off_ends_the_video_too() {
     });
     assert_eq!(video(&a)["out"], "");
     assert_eq!(video(&b)["watching"], false);
+}
+
+/// The PC that watches is switched off or closed: the showing ends too, and
+/// the camera isn't offered again when it's back.
+#[test]
+fn off_where_its_watched_ends_the_showing() {
+    let (a, b, to_b, to_a) = two_with_video("videooffthere");
+    start(&a, &to_b, "camera", "c1");
+    wait_for("the offer", 10, || video(&b)["offered"] == "camera");
+    b.e.call("videoWatch", &[json!(to_a), json!(true)]);
+    pictures(&b, &to_a, 2);
+    let mode = snap(&b)["peers"][0]["mode"].clone();
+    assert_eq!(b.e.call("setMode", &[json!(to_a), json!("off")]), true);
+    wait_for("the showing to end", 3, || video(&a)["out"] == "");
+    assert_ne!(video(&a)["note"], "");
+    assert_eq!(b.e.call("setMode", &[json!(to_a), mode]), true);
+    wait_for("both to be back", 20, || {
+        video(&a)["can"] == true && video(&b)["can"] == true
+    });
+    assert_eq!(video(&b)["offered"], "");
+}
+
+/// A new name starts Link again, which isn't a goodbye: the video goes on,
+/// whichever PC was renamed.
+#[test]
+fn a_new_name_doesnt_end_the_video() {
+    let (a, b, to_b, to_a) = two_with_video("videorename");
+    start(&a, &to_b, "camera", "c1");
+    wait_for("the offer", 10, || video(&b)["offered"] == "camera");
+    b.e.call("videoWatch", &[json!(to_a), json!(true)]);
+    pictures(&b, &to_a, 2);
+    for (pc, other, name) in [(&a, &b, "Attic PC"), (&b, &a, "Cellar PC")] {
+        assert_eq!(pc.e.call("rename", &[json!(name)]), name);
+        wait_for("the new name to arrive", 20, || {
+            snap(other)["peers"][0]["name"] == name
+        });
+        wait_for("both to be back", 20, || {
+            video(&a)["out"] == "on" && video(&b)["watching"] == true
+        });
+        pictures(&b, &to_a, 2);
+    }
 }
 
 /// Not a test: two paired settings folders, for trying two whole copies of

@@ -692,6 +692,16 @@ impl State {
                 self.video_stop(id);
                 continue;
             };
+            // Closed or switched off there: that isn't a break in the network.
+            if self.link.as_ref().is_some_and(|l| l.off_there(id)) {
+                self.video_stop(id);
+                let why = format!(
+                    "Lantern Link was closed or switched off on {}, so the video stopped.",
+                    pc.name
+                );
+                self.video.notes.insert(id, why);
+                continue;
+            }
             let online = self.online(&pc);
             let o = self.video.out.get_mut(&id).unwrap();
             if online {

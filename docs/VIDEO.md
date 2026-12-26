@@ -18,7 +18,8 @@ another, beside the sound. This is how it works and what it promises.
   isn't in front.
 - **It never starts by itself.** Not after a restart, not after Resume, not
   after linking is turned back on, and not because the other PC asks. A break
-  in the network of up to two minutes is the only thing it carries on after.
+  in the network of up to two minutes (or Link starting afresh for a new name) is the only thing it carries on
+  after; a PC that was closed or switched off ends it at once, both ways.
   When a PC was away for longer, or slept at all, someone presses again. So
   does the watching PC when something of another kind is shown.
 - **Never the wrong thing.** When a window or camera that was picked goes

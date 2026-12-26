@@ -580,8 +580,11 @@ impl State {
 
     /// Tell the paired PCs that this one goes (they stay paired), so they
     /// don't show it as connected until they notice.
-    fn say_goodbye(&mut self) {
-        let ids: Vec<LinkId> = self.saved.iter().map(|p| p.id()).collect();
+    /// Not `all`: only those whose kind of linking is off, as Link starts
+    /// again for the others in a moment (after a new name, say).
+    fn say_goodbye(&mut self, all: bool) {
+        let gone = |p: &&SavedPc| all || !self.kind_on(p.away);
+        let ids: Vec<LinkId> = self.saved.iter().filter(gone).map(|p| p.id()).collect();
         if let Some(l) = self.link.as_mut() {
             for id in ids {
                 l.set_off(id, true);
@@ -598,7 +601,7 @@ impl State {
         if self.pair.busy() {
             self.fail_pairing("Pairing stopped because Lantern Link's connection was turned off.");
         }
-        self.say_goodbye();
+        self.say_goodbye(false);
         if let Some(l) = self.link.take() {
             self.used_codes = l.used_codes();
         }
@@ -2945,7 +2948,7 @@ impl Engine {
         let (router, closing) = self.with(|s| {
             s.video_goodbye(true);
             s.video.finish();
-            s.say_goodbye();
+            s.say_goodbye(true);
             s.link = None;
             (s.router.take(), std::mem::take(&mut s.closing))
         });
