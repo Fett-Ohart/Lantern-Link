@@ -76,7 +76,8 @@ uneven connection doesn't cause gaps.
   down to what the connection needs. Each time the sound has run dry, it waits
   four times longer before holding back less, up to 10 seconds.
 - When more sound piles up than needed (for example after a hiccup), it
-  skips the extra so the delay comes back down.
+  skips the extra so the delay comes back down. The sound is blended over
+  the skipped 5 ms, so there's no tick.
 - Clock matching: every 250 ms a ping measures the time difference between
   the two PCs, so the delay shown is the real delay from sending to playing.
 
