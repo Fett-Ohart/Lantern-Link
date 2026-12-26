@@ -628,6 +628,23 @@ fn a_break_that_never_ends_leaves_nothing_behind() {
 }
 
 #[test]
+#[cfg(unix)]
+fn a_folder_renamed_halfway_keeps_nothing_big() {
+    let p = Place::new();
+    let mut n = Net::new(5.0);
+    let id = n.ask(vec![p.file("a.bin", &noise(9_000_000, 3))]);
+    n.b.answer(A, n.now, id, Some(made(p.to())));
+    n.until(10, "half of it", |n| n.getting().unwrap().part > 0.5);
+    let moved = p.to().with_extension("moved");
+    std::fs::rename(p.to(), &moved).unwrap();
+    n.b.stop_in(A);
+    n.b.finish();
+    let left = std::fs::read_dir(&moved).unwrap();
+    assert!(left.flatten().all(|f| f.metadata().unwrap().len() == 0));
+    std::fs::rename(&moved, p.to()).unwrap();
+}
+
+#[test]
 fn either_side_can_stop_it() {
     for sender in [true, false] {
         let p = Place::new();
