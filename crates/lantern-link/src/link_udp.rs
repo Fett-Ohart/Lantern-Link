@@ -61,6 +61,8 @@ const DELAY_BLOCKS: u64 = 400;
 const MAX_GAP: u32 = 200;
 /// How often paired copies measure the round trip, and report what they hear.
 const PING_US: u64 = 250_000;
+/// A delay is shown this long after the last sound it was measured on.
+const DELAY_OLD_US: u64 = 2_000_000;
 const REPORT_US: u64 = 1_000_000;
 /// Round-trip measurements kept; the quickest is used for the clock difference.
 const PING_KEEP: usize = 24;
@@ -197,6 +199,8 @@ pub(crate) struct Buffer {
     pub(crate) stats: LinkStats,
     /// Blocks the shown delay is averaged over so far (see DELAY_BLOCKS).
     delay_count: u64,
+    /// When a block was last played.
+    played_at: u64,
     /// Blocks to hold back before playing; adapts to the connection.
     target: usize,
     /// Blocks played since the last time the sound ran dry.
@@ -285,6 +289,7 @@ impl Default for Buffer {
             playing: false,
             stats: LinkStats::default(),
             delay_count: 0,
+            played_at: 0,
             target: TARGET_DEPTH,
             calm: 0,
             calm_needed: CALM_BLOCKS,
@@ -531,6 +536,7 @@ impl Buffer {
             // The delay lately, not since the PCs connected: that average
             // would still show a bad moment an hour later.
             self.delay_count = (self.delay_count + 1).min(DELAY_BLOCKS);
+            self.played_at = now;
             self.stats.delay_ms_avg +=
                 (d - self.stats.delay_ms_avg) / self.delay_count as f64;
             self.stats.delay_ms_max = self.stats.delay_ms_max.max(d);
@@ -2040,6 +2046,12 @@ impl UdpLink {
                 if !p.pings.is_empty() && offset.abs_diff(p.offset()) > CLOCK_JUMP_US + rtt {
                     p.pings.clear();
                     p.buffer.forget_delay();
+                }
+                // No sound comes from there any more: its last delay would
+                // stand there as if it were today's.
+                if now.saturating_sub(p.buffer.played_at) > DELAY_OLD_US {
+                    p.buffer.delay_count = 0;
+                    p.buffer.stats.delay_ms_avg = 0.0;
                 }
                 p.pings.push((rtt, offset));
                 if p.pings.len() > PING_KEEP {
@@ -4355,6 +4367,21 @@ mod tests {
         assert!(settle_udp(&mut a, &mut b, |a, _| a.clock_offset_us(bi).unwrap() > 3_600_000_000));
         let s = &a.peers[&bi].buffer.stats;
         assert!(s.delay_ms_avg < 1000.0 && s.delay_ms_max < 1000.0);
+    }
+
+    /// Sound stopped coming from there: its last delay isn't shown for ever.
+    #[test]
+    fn the_delay_of_sound_that_stopped_is_forgotten() {
+        let (mut a, mut b) = ready_pair();
+        let bi = b.id();
+        let now = a.clock();
+        let p = a.peers.get_mut(&bi).unwrap();
+        p.buffer.stats.delay_ms_avg = 180.0;
+        // (It's kept for one more second.)
+        p.buffer.played_at = now + 1_000_000 - DELAY_OLD_US;
+        let start = std::time::Instant::now();
+        assert!(settle_udp(&mut a, &mut b, |a, _| a.peers[&bi].buffer.stats.delay_ms_avg == 0.0));
+        assert!(start.elapsed().as_millis() >= 900, "not at once: a short quiet keeps it");
     }
 
     /// Paired stays paired while the two lose touch: a program that saves

@@ -159,6 +159,7 @@ unsafe extern "system" {
     fn OpenClipboard(h: HWND) -> i32;
     fn EmptyClipboard() -> i32;
     fn SetClipboardData(fmt: u32, mem: H) -> H;
+    fn GetClipboardData(fmt: u32) -> H;
     fn CloseClipboard() -> i32;
     fn FlashWindow(h: HWND, invert: i32) -> i32;
     fn SetForegroundWindow(h: HWND) -> i32;
@@ -222,6 +223,7 @@ unsafe extern "system" {
     fn GlobalAlloc(f: u32, n: usize) -> H;
     fn GlobalLock(h: H) -> *mut c_void;
     fn GlobalUnlock(h: H) -> i32;
+    fn GlobalSize(h: H) -> usize;
     fn GlobalFree(h: H) -> H;
     fn LoadLibraryW(n: *const u16) -> H;
     fn GetProcAddress(m: H, n: *const u8) -> *const c_void;
@@ -267,6 +269,7 @@ const WM_GETMINMAXINFO: u32 = 0x24;
 const WM_SETFONT: u32 = 0x30;
 const WM_KEYDOWN: u32 = 0x100;
 const WM_CHAR: u32 = 0x102;
+const WM_PASTE: u32 = 0x302;
 const WM_COMMAND: u32 = 0x111;
 const WM_TIMER: u32 = 0x113;
 const WM_CTLCOLOREDIT: u32 = 0x133;
@@ -297,6 +300,7 @@ const NIIF_INFO: u32 = 1;
 const MF_SEPARATOR: u32 = 0x800;
 const TPM_RIGHTBUTTON: u32 = 2;
 const EM_SETSEL: u32 = 0xB1;
+const EM_REPLACESEL: u32 = 0xC2;
 const EM_SETLIMITTEXT: u32 = 0xC5;
 const EM_SETCUEBANNER: u32 = 0x1501;
 const EN_SETFOCUS: u16 = 0x100;
@@ -401,6 +405,9 @@ enum Field {
     Theirs = 3,
     Code = 4,
 }
+
+/// The text boxes' numbers in the window: this and their place in FIELDS.
+const EDIT_IDS: usize = 100;
 
 const FIELDS: [Field; 5] = [
     Field::WelcomeName,
@@ -2716,6 +2723,30 @@ impl App {
 }
 
 /// Text boxes pass Enter to the window (Connect, Pair), and don't beep.
+/// The text on the clipboard.
+fn pasted(owner: HWND) -> Option<String> {
+    // SAFETY: the clipboard's documented use: its block is only read, within
+    // its size, while the clipboard is open.
+    unsafe {
+        if OpenClipboard(owner) == 0 {
+            return None;
+        }
+        let mem = GetClipboardData(13);
+        let mut text = None;
+        if !mem.is_null() {
+            let p = GlobalLock(mem) as *const u16;
+            if !p.is_null() {
+                let all = std::slice::from_raw_parts(p, GlobalSize(mem) / 2);
+                let end = all.iter().position(|c| *c == 0).unwrap_or(all.len());
+                text = Some(String::from_utf16_lossy(&all[..end]));
+                GlobalUnlock(mem);
+            }
+        }
+        CloseClipboard();
+        text
+    }
+}
+
 unsafe extern "system" fn edit_proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
     // SAFETY: the old procedure was kept in the box's user data.
     unsafe {
@@ -2725,6 +2756,16 @@ unsafe extern "system" fn edit_proc(h: HWND, m: u32, w: usize, l: isize) -> isiz
             return 0;
         }
         if m == WM_CHAR && (w == 13 || w == 10) {
+            return 0;
+        }
+        // The other window shows the code as "123 456", and it's sent that
+        // way in a chat: a box for six digits wouldn't take it.
+        if m == WM_PASTE
+            && GetDlgCtrlID(h) as usize == EDIT_IDS + Field::Code as usize
+            && let Some(code) = pasted(h).and_then(|t| crate::convert::pasted_code(&t))
+        {
+            SendMessageW(h, EM_SETSEL, 0, -1);
+            SendMessageW(h, EM_REPLACESEL, 1, wide(&code).as_ptr() as isize);
             return 0;
         }
         CallWindowProcW(old, h, m, w, l)
@@ -2886,7 +2927,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> is
                 let id = lo(w) as usize;
                 let code = hi(w);
                 if (100..105).contains(&id) {
-                    let f = FIELDS[id - 100];
+                    let f = FIELDS[id - EDIT_IDS];
                     match code {
                         EN_CHANGE if !app.quiet => {
                             match f {
@@ -3184,7 +3225,7 @@ pub fn run() -> i32 {
                 10,
                 10,
                 hwnd,
-                (100 + i) as H,
+                (EDIT_IDS + i) as H,
                 inst,
                 null_mut(),
             );

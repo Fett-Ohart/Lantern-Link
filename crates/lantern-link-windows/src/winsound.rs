@@ -123,7 +123,7 @@ fn record(what: What, shared: Arc<Shared>) {
                 } else {
                     conv.push(bytes, frames);
                 }
-                got += frames as u64;
+                got = convert::line_up(start.elapsed(), rate, got + frames as u64);
                 last_packet = Instant::now();
             });
             if let Err(e) = r {

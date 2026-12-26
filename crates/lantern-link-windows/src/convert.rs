@@ -174,6 +174,23 @@ pub fn gap_fill(
     }
 }
 
+/// The frames had so far, lined up with the PC's clock whenever Windows sends
+/// some. A sound device's own clock runs a little slower or faster than the
+/// PC's, which adds up over hours and would look like a gap, or hide one.
+/// `got` counts what came, silence filled in included; a little ahead (sound
+/// that came late, after its gap was filled) stays counted.
+pub fn line_up(since_start: std::time::Duration, rate: u64, got: u64) -> u64 {
+    let expected = since_start.as_micros() as u64 * rate / 1_000_000;
+    got.clamp(expected, expected + rate / 5)
+}
+
+/// The six digits of a pairing code pasted from a chat ("123 456"). None if
+/// the text isn't one.
+pub fn pasted_code(text: &str) -> Option<String> {
+    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+    (digits.len() == 6).then_some(digits)
+}
+
 /// A gap longer than this isn't quiet music: the PC slept, or was stuck.
 /// The recording is opened afresh then, rather than sending hours of
 /// silence at once.
@@ -467,6 +484,35 @@ mod tests {
             assert!(got <= ms * 44_100 / 1000);
         }
         assert!(got >= 59_900 * 44_100 / 1000, "{got}");
+    }
+
+    /// A microphone that runs for a day on a slightly slow or fast clock,
+    /// then sends nothing for 40 ms: only that is filled.
+    #[test]
+    fn a_days_drift_is_no_gap() {
+        use std::time::Duration as D;
+        for rate in [47_995u64, 48_005] {
+            let mut got = 0u64;
+            for ms in (10..86_400_000u64).step_by(10) {
+                got = line_up(D::from_millis(ms), 48_000, got + rate / 100 + u64::from(ms / 10 % 100 < rate % 100));
+            }
+            let fill = gap_fill(D::from_millis(86_400_030), D::from_millis(40), 48_000, got);
+            assert!(fill <= 48 * 40, "{fill}");
+            // And a real pause is still filled, soon after it began.
+            assert!(gap_fill(D::from_millis(86_400_500), D::from_millis(510), 48_000, got) > 48 * 250);
+        }
+        // A packet that came late, after its gap was filled, isn't filled
+        // for twice.
+        assert_eq!(line_up(D::from_millis(1000), 48_000, 48_960), 48_960);
+    }
+
+    #[test]
+    fn a_code_pasted_from_a_chat() {
+        assert_eq!(pasted_code("123 456").as_deref(), Some("123456"));
+        assert_eq!(pasted_code(" 123-456\r\n").as_deref(), Some("123456"));
+        assert_eq!(pasted_code("the code: 123456").as_deref(), Some("123456"));
+        assert_eq!(pasted_code("12345"), None);
+        assert_eq!(pasted_code("1234567"), None);
     }
 
     #[test]
