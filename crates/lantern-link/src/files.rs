@@ -25,7 +25,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, TryRecvError, channel, sync_channel};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -58,9 +58,11 @@ const ASK_GONE_US: u64 = 15_000_000;
 const BREAK_US: u64 = 600_000_000;
 /// No answer for this long: the window says it's trying to reach the PC.
 const QUIET_US: u64 = 2_500_000;
+/// While nothing comes, what came is said again this often.
+const ASK_AGAIN_US: u64 = 1_000_000;
 /// Least time between two messages about what came.
 const ACK_US: u64 = 4_000;
-/// A piece counts as lost once this many sent after it were passed.
+/// A piece counts as lost once this many sent after it were passed, at most.
 const REORDER: u32 = 8;
 /// Longest wait before something is sent again when nothing is heard.
 const PROBE_MOST_US: u64 = 1_000_000;
@@ -69,8 +71,6 @@ const PROBE_LEAST_US: u64 = 200_000;
 /// while sound or video moves, a little more otherwise.
 const QUEUE_LIVE_US: f64 = 12_000.0;
 const QUEUE_ALONE_US: f64 = 35_000.0;
-/// Fewest packets on their way at once.
-const LEAST_WINDOW: f64 = 16.0;
 /// Room that must stay free on the disk.
 const SPARE_ROOM: u64 = 32 << 20;
 
@@ -509,6 +509,37 @@ enum Part {
     Sum(Saving),
 }
 
+/// Windows then warns before it opens the file, as for any download.
+fn mark_as_from_elsewhere(_file: &Path) {
+    #[cfg(windows)]
+    {
+        let mut to = _file.as_os_str().to_owned();
+        to.push(":Zone.Identifier");
+        // Disks that can't hold it (a USB stick's, often) do without.
+        let _ = std::fs::write(to, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+}
+
+/// Delete half files that a power cut left here more than a day ago. Only
+/// ones with exactly the name [`Saver`] gives them.
+fn clear_old_parts(dir: &Path) {
+    for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = f.file_name();
+        let ours = name
+            .to_str()
+            .and_then(|n| n.strip_prefix("lantern-link-")?.strip_suffix(".part"))
+            .is_some_and(|id| id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+        let old = || {
+            let m = f.metadata().ok()?;
+            let age = SystemTime::now().duration_since(m.modified().ok()?).ok()?;
+            Some(m.is_file() && age > Duration::from_secs(24 * 3600))
+        };
+        if ours && old() == Some(true) {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
+}
+
 /// Turns the stream back into files.
 struct Saver {
     dir: PathBuf,
@@ -517,6 +548,10 @@ struct Saver {
     left_files: usize,
     /// Bytes of files still to come, as promised with the question.
     left_bytes: u64,
+    /// Names and sizes told with the question: the files must be those.
+    asked: VecDeque<(String, u64)>,
+    /// The person pressed Stop, or it ended some other way.
+    stopped: Arc<AtomicBool>,
     saved: Vec<PathBuf>,
 }
 
@@ -543,12 +578,15 @@ impl Saver {
                 ),
             ));
         }
+        clear_old_parts(dir);
         Ok(Saver {
             dir: dir.into(),
             part: Part::Head,
             head: Vec::new(),
             left_files: count,
             left_bytes: total,
+            asked: VecDeque::new(),
+            stopped: Arc::default(),
             saved: Vec::new(),
         })
     }
@@ -591,6 +629,15 @@ impl Saver {
                     self.head.clear();
                     if size > self.left_bytes {
                         return Err(Self::broken());
+                    }
+                    if let Some(asked) = self.asked.pop_front()
+                        && asked != (name.clone(), size)
+                    {
+                        return Err(Unsaved(
+                            Say::Failed,
+                            "Other files came than the ones you said yes to, so they weren't kept."
+                                .into(),
+                        ));
                     }
                     self.left_bytes -= size;
                     self.left_files -= 1;
@@ -640,10 +687,14 @@ impl Saver {
                     if sum != s.sum.0 {
                         return Err(Self::broken());
                     }
+                    mark_as_from_elsewhere(&s.temp);
                     if let Some(f) = s.file.as_ref() {
                         let _ = f.set_modified(
                             UNIX_EPOCH + Duration::from_secs(s.modified.min(1 << 40)),
                         );
+                    }
+                    if self.stopped.load(Ordering::Acquire) {
+                        return Err(Self::broken());
                     }
                     let to = take_name(&self.dir, &s.name).map_err(|e| cant_write(&e))?;
                     // Closed first: Windows doesn't rename an open file.
@@ -667,21 +718,38 @@ impl Saver {
 
 type SaveEnd = Result<Vec<PathBuf>, Unsaved>;
 
+/// What was said yes to.
+struct Asked {
+    /// The first files' names and sizes, as many as the question could hold.
+    names: Vec<(String, u64)>,
+    count: usize,
+    total: u64,
+    stream: u64,
+}
+
 /// Save the stream. Runs on its own thread, and ends early (leaving nothing
-/// half done) when the other end of `from` goes.
+/// half done) when `stopped` is set or the other end of `from` goes.
 fn save_all(
     dir: &SaveTo,
-    (count, total, stream): (usize, u64, u64),
+    asked: Asked,
     from: &Receiver<Vec<u8>>,
     written: &AtomicU64,
+    stopped: Arc<AtomicBool>,
 ) -> Option<SaveEnd> {
-    let mut s = match Saver::new(dir, count, total) {
+    let mut s = match Saver::new(dir, asked.count, asked.total) {
         Ok(s) => s,
         Err(e) => return Some(Err(e)),
     };
+    s.asked = asked.names.into();
+    s.stopped = stopped.clone();
+    let stream = asked.stream;
     let mut got = 0u64;
     while got < stream {
         let data = from.recv().ok()?;
+        // What still waits here isn't wanted any more.
+        if stopped.load(Ordering::Acquire) {
+            return None;
+        }
         if let Err(Unsaved(say, mut why)) = s.add(&data) {
             match s.saved.len() {
                 0 => {}
@@ -711,9 +779,13 @@ struct Pace {
     window: f64,
     /// Doubling until packets queue for the first time.
     quick: bool,
-    /// The quickest round trip of this stretch of time and the one before.
-    base: [u64; 2],
+    /// The quickest round trip, with nothing queueing. It's measured anew
+    /// now and then ([`Drain`]).
+    base: u64,
     base_since: u64,
+    drain: Option<Drain>,
+    /// Sound or video moves too.
+    live: bool,
     rtt: f64,
     /// A look is taken once for every windowful: until this packet.
     until: u32,
@@ -726,22 +798,39 @@ struct Pace {
     filled: u64,
 }
 
-const BASE_FOR_US: u64 = 10_000_000;
+/// How often the quickest round trip is measured anew.
+const BASE_FOR_US: u64 = 8_000_000;
+
+/// For about two round trips fewer packets go out than the way holds, so its
+/// queue runs empty and the quickest round trip shows. Without this the queue
+/// that files make themselves would count as part of the way after a while,
+/// and grow and grow.
+struct Drain {
+    /// The window before.
+    window: f64,
+    /// Packets from this one on were sent into an emptying queue.
+    from: u32,
+    /// Those are coming back: look until this packet.
+    until: Option<u32>,
+    least: u64,
+}
 
 impl Pace {
     fn new() -> Pace {
         Pace {
-            window: 32.0,
+            window: 10.0,
             quick: true,
-            base: [u64::MAX; 2],
+            base: u64::MAX,
             base_since: 0,
+            drain: None,
+            live: false,
             rtt: 20_000.0,
             until: 0,
             least: u64::MAX,
             came: 0,
             lost: 0,
             used_up: false,
-            tokens: 10.0,
+            tokens: 2.0,
             filled: 0,
         }
     }
@@ -759,17 +848,20 @@ impl Pace {
         self.came += came;
         self.lost += lost;
         if let Some(rtt) = rtt {
-            if now.saturating_sub(self.base_since) > BASE_FOR_US {
-                self.base = [u64::MAX, self.base[0]];
+            if self.base == u64::MAX {
                 self.base_since = now;
             }
-            self.base[0] = self.base[0].min(rtt);
+            self.base = self.base.min(rtt);
             self.least = self.least.min(rtt);
+        }
+        self.live = live;
+        if self.draining(now, rtt, passed, next) {
+            return;
         }
         if passed < self.until || self.least == u64::MAX {
             return;
         }
-        let base = self.base[0].min(self.base[1]) as f64;
+        let base = self.base as f64;
         let least = self.least as f64;
         let queue = (least - base).max(0.0);
         let may = if live { QUEUE_LIVE_US } else { QUEUE_ALONE_US };
@@ -787,17 +879,64 @@ impl Pace {
             ((base + may) / (base + queue)).clamp(0.5, if self.quick { 2.0 } else { 1.25 })
         };
         if by < 1.0 || self.used_up {
-            self.window = (self.window * by).clamp(LEAST_WINDOW, WINDOW as f64);
+            self.window = (self.window * by).clamp(self.least_window(), WINDOW as f64);
         }
         (self.least, self.came, self.lost) = (u64::MAX, 0, 0);
         (self.until, self.used_up) = (next, false);
+    }
+
+    fn least_window(&self) -> f64 {
+        if self.live { 2.0 } else { 4.0 }
+    }
+
+    /// Empty the queue when it's time and measure the way. True meanwhile.
+    fn draining(&mut self, now: u64, rtt: Option<u64>, passed: u32, next: u32) -> bool {
+        let Some(d) = &mut self.drain else {
+            if self.base == u64::MAX || now.saturating_sub(self.base_since) < BASE_FOR_US {
+                return false;
+            }
+            // Half of what the way holds by itself.
+            let holds = self.window * (self.base as f64 / self.rtt.max(self.base as f64));
+            self.drain = Some(Drain {
+                window: self.window,
+                from: next,
+                until: None,
+                least: u64::MAX,
+            });
+            self.window = (holds / 2.0).max(self.least_window()).min(self.window);
+            return true;
+        };
+        if passed <= d.from {
+            return true;
+        }
+        // The first ones may still have waited behind the old queue.
+        let until = *d.until.get_or_insert(next);
+        d.least = d.least.min(rtt.unwrap_or(u64::MAX));
+        if passed < until {
+            return true;
+        }
+        if d.least < u64::MAX {
+            self.base = d.least;
+        }
+        self.window = d.window;
+        self.drain = None;
+        self.base_since = now;
+        (self.least, self.came, self.lost) = (u64::MAX, 0, 0);
+        (self.until, self.used_up) = (next, false);
+        true
+    }
+
+    /// Lost once this many packets sent after it have come. With few on
+    /// their way, fewer have to do.
+    fn reorder(&self) -> u32 {
+        ((self.window / 2.0) as u32).clamp(2, REORDER)
     }
 
     /// Spread the window over a round trip, a little ahead of it.
     fn fill(&mut self, now: u64) {
         let dt = now.saturating_sub(std::mem::replace(&mut self.filled, now)) as f64;
         let rate = 1.25 * self.window / self.rtt.max(1_000.0);
-        self.tokens = (self.tokens + dt.min(1e6) * rate).min((rate * 6_000.0).max(10.0));
+        self.tokens = (self.tokens + dt.min(1e6) * rate).min((rate * 6_000.0).max(2.0));
     }
 }
 
@@ -886,11 +1025,21 @@ impl Speed {
     }
 }
 
+fn so_far(done: u64, total: u64, hide: bool) -> String {
+    if hide {
+        return format!("{:.0}%", (share(done, total) * 100.0).floor());
+    }
+    format!("{} of {}", size_words(done), size_words(total))
+}
+
 /// "310 MB of 1.2 GB · 24 MB a second · about 40 seconds left"
-fn progress(done: u64, total: u64, speed: &Speed) -> String {
-    let mut s = format!("{} of {}", size_words(done), size_words(total));
+/// With `hide` nothing tells how big the files are.
+fn progress(done: u64, total: u64, speed: &Speed, hide: bool) -> String {
+    let mut s = so_far(done, total, hide);
     if let Some(v) = speed.bytes_a_second().filter(|v| *v >= 1000.0) {
-        s += &format!(" · {} a second", size_words(v as u64));
+        if !hide {
+            s += &format!(" · {} a second", size_words(v as u64));
+        }
         if done < total {
             s += &format!(" · {}", time_words((total - done) as f64 / v));
         }
@@ -912,6 +1061,13 @@ impl Out {
 
     fn is_over(&self) -> bool {
         matches!(self.step, OutStep::Over { .. })
+    }
+
+    /// The other PC still waits for files that won't come.
+    fn say_stop_again(&mut self) {
+        if !matches!(self.step, OutStep::Over { done: true, .. }) {
+            self.stop_left = self.stop_left.max(1);
+        }
     }
 
     fn message(&self, kind: u8) -> Vec<u8> {
@@ -1119,11 +1275,15 @@ impl Out {
         let (base, allowed, passed, held) =
             (u32_at(b, 0), u32_at(b, 4), u32_at(b, 8), u32_at(b, 12));
         self.heard = now;
+        if self.is_over() {
+            self.say_stop_again();
+            return true;
+        }
         self.go(now);
         let next = self.base + self.sent.len() as u32;
         // `passed` is one more than the newest packet that came.
         if !matches!(self.step, OutStep::Going) || base > next || passed > self.no {
-            return self.is_over() || (base <= next && passed <= self.no);
+            return base <= next && passed <= self.no;
         }
         self.allowed = self.allowed.max(allowed.min(self.pieces));
         let mut rtt = None;
@@ -1161,11 +1321,12 @@ impl Out {
             }
         }
         let (mut lost, mut flying) = (0, 0);
+        let reorder = self.pace.reorder();
         for (n, s) in self.sent.iter_mut().enumerate() {
             if s.came || s.again {
                 continue;
             }
-            if s.no + REORDER < passed {
+            if s.no + reorder < passed {
                 s.again = true;
                 lost += 1;
                 self.again.push_back(self.base + n as u32);
@@ -1190,7 +1351,11 @@ impl Out {
     fn answer(&mut self, now: u64, say: Say, them: &str) {
         self.heard = now;
         if self.is_over() {
-            self.stop_left = 0;
+            if say == Say::Asking {
+                self.say_stop_again();
+            } else {
+                self.stop_left = 0;
+            }
             return;
         }
         let what = what_words(&self.names, self.count);
@@ -1262,7 +1427,7 @@ impl Out {
             OutStep::Going => (
                 "going",
                 format!("Sending {what} to {them}"),
-                progress(self.done(), self.total, &self.speed),
+                progress(self.done(), self.total, &self.speed, false),
             ),
             OutStep::Over { done, no, note } => (
                 if *done {
@@ -1298,7 +1463,17 @@ fn share(done: u64, all: u64) -> f64 {
 
 // ---- Receiving ------------------------------------------------------------------
 
+/// Ends the saving when it goes, whatever is still waiting to be saved.
+struct Stopper(Arc<AtomicBool>);
+
+impl Drop for Stopper {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 struct Taking {
+    _stopper: Stopper,
     to: Sender<Vec<u8>>,
     end: Receiver<SaveEnd>,
     written: Arc<AtomicU64>,
@@ -1380,16 +1555,15 @@ impl In {
                         "going",
                         format!("Trying to reach {them}..."),
                         format!(
-                            "It goes on by itself. {} of {} so far.",
-                            size_words(done),
-                            size_words(self.total)
+                            "It goes on by itself. {} so far.",
+                            so_far(done, self.total, hide)
                         ),
                     )
                 } else {
                     (
                         "going",
                         format!("Getting {what} from {them}"),
-                        progress(done, self.total, &t.speed),
+                        progress(done, self.total, &t.speed, hide),
                     )
                 }
             }
@@ -1472,7 +1646,10 @@ impl In {
             .max(t.allowed);
         t.news |= allowed - t.allowed.min(allowed) > WINDOW / 4
             || (allowed > t.allowed && t.allowed <= t.next);
-        if !t.news || now.saturating_sub(t.told) < ACK_US {
+        // Nothing comes: say it again now and then, in case the other PC has
+        // stopped and that got lost.
+        let quiet = now.saturating_sub(self.heard.max(t.told)) >= ASK_AGAIN_US;
+        if !(t.news || quiet) || now.saturating_sub(t.told) < ACK_US {
             return None;
         }
         t.allowed = allowed;
@@ -1551,6 +1728,15 @@ impl WithPc {
             let mut b = vec![ANSWER];
             b.extend_from_slice(&id.to_le_bytes());
             b.push(say as u8);
+            self.answers.push_back(b);
+        }
+    }
+
+    /// The other PC waits for files this one knows nothing about.
+    fn stop_unknown(&mut self, id: u64) {
+        if self.answers.is_empty() {
+            let mut b = vec![STOP];
+            b.extend_from_slice(&id.to_le_bytes());
             self.answers.push_back(b);
         }
     }
@@ -1660,16 +1846,20 @@ impl Files {
         let (to, data) = channel::<Vec<u8>>();
         let (tell, end) = channel();
         let written = Arc::new(AtomicU64::new(0));
-        let (w, dir, size) = (
-            written.clone(),
-            save_to.clone(),
-            (i.count, i.total, i.stream),
-        );
+        let stopper = Stopper(Arc::default());
+        let stopped = stopper.0.clone();
+        let (w, dir) = (written.clone(), save_to.clone());
+        let asked = Asked {
+            names: i.names.clone(),
+            count: i.count,
+            total: i.total,
+            stream: i.stream,
+        };
         let saver = self.savers.clone();
         let begun = std::thread::Builder::new()
             .name("lantern-link-save".into())
             .spawn(move || {
-                if let Some(r) = save_all(&dir, size, &data, &w) {
+                if let Some(r) = save_all(&dir, asked, &data, &w, stopped) {
                     let _ = tell.send(r);
                 }
                 drop(saver);
@@ -1684,6 +1874,7 @@ impl Files {
         }
         i.heard = now;
         i.step = InStep::Taking(Box::new(Taking {
+            _stopper: stopper,
             to,
             end,
             written,
@@ -1829,7 +2020,14 @@ impl Files {
                 }
                 true
             }
-            CAME => ours.is_none_or(|o| o.came(now, b, live)),
+            CAME => match ours {
+                Some(o) => o.came(now, b, live),
+                // Files from before this Link was started again.
+                None => {
+                    pc.stop_unknown(id);
+                    true
+                }
+            },
             OFFER => pc.offered(now, id, b),
             STOP => {
                 if pc.into.as_ref().is_some_and(|i| i.id == id) && pc.in_runs() {

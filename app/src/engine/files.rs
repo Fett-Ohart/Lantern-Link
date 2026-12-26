@@ -204,9 +204,10 @@ impl State {
         }
     }
 
-    pub(super) fn files_show(&self, id: LinkId) -> bool {
-        let into = self.link.as_ref().and_then(|l| l.files(id).1);
-        into.is_some_and(|s| files::show_saved(&s))
+    /// What to open in the file manager. Not opened here: a disk may sleep,
+    /// and sound waits for this lock.
+    pub(super) fn files_to_show(&self, id: LinkId) -> Option<Side> {
+        self.link.as_ref().and_then(|l| l.files(id).1)
     }
 
     pub(super) fn files_busy(&self) -> bool {

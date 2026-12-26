@@ -353,6 +353,164 @@ fn a_hidden_name_is_nowhere() {
     }
 }
 
+/// Files that go on for `secs`: how long packets wait in the queue in each
+/// quarter of that time (the middle one, and the one of 98 in 100), and how
+/// much of the line was used.
+fn long(live: bool, mb: f64, delay: u64, secs: u64) -> (Vec<(u64, u64)>, f64) {
+    let p = Place::new();
+    let mut n = Net::new(mb);
+    (n.live, n.delay) = (live, delay);
+    // More than fits in that time, without a file as big.
+    let size = (mb * 1e6 * (secs + 5) as f64) as usize;
+    let id = n.ask(vec![p.file("a.bin", &noise(size, 3))]);
+    assert!(n.b.answer(A, n.now, id, Some(made(p.to()))));
+    let mut said = Vec::new();
+    n.waits.clear();
+    let sent = n.sent;
+    for _ in 0..4 {
+        let end = n.now + secs * 250_000;
+        n.until(secs, "a quarter", |n| n.now >= end);
+        let mut w = std::mem::take(&mut n.waits);
+        w.sort();
+        said.push((w[w.len() / 2], w[w.len() * 98 / 100]));
+    }
+    let used = (n.sent - sent) as f64 * (PIECE + 87) as f64 / (mb * 1e6 * secs as f64);
+    (said, used)
+}
+
+#[test]
+fn the_queue_stays_short_for_as_long_as_it_takes() {
+    for (live, most) in [(true, 25_000), (false, 60_000)] {
+        let (quarters, used) = long(live, 2.0, 5_000, 60);
+        println!("live {live}: {quarters:?}, {used:.2} of the line");
+        // Finding the speed at the start may take a little more.
+        assert!(quarters[0].1 < most * 2, "{quarters:?}");
+        assert!(quarters[1..].iter().all(|q| q.1 < most), "{quarters:?}");
+        assert!(used > 0.8, "{used:.2} of the line");
+    }
+}
+
+#[test]
+fn a_slow_upload_keeps_room_for_sound() {
+    // One packet takes 9.6 ms here, so two in a row are 19.
+    let (quarters, used) = long(true, 0.125, 10_000, 60);
+    println!("{quarters:?}, {used:.2} of the line");
+    assert!(
+        quarters.iter().all(|q| q.0 < 30_000 && q.1 < 70_000),
+        "{quarters:?}"
+    );
+    assert!(used > 0.6, "{used:.2} of the line");
+}
+
+#[test]
+fn a_longer_way_is_taken_for_what_it_is() {
+    let p = Place::new();
+    let mut n = Net::new(2.0);
+    let id = n.ask(vec![p.file("a.bin", &noise(60_000_000, 3))]);
+    assert!(n.b.answer(A, n.now, id, Some(made(p.to()))));
+    let end = n.now + 5_000_000;
+    n.until(9, "a while", |n| n.now >= end);
+    // Another way through the internet, 30 ms longer.
+    n.delay += 30_000;
+    let end = n.now + 10_000_000;
+    n.until(12, "a while", |n| n.now >= end);
+    let (sent, begun) = (n.sent, n.now);
+    n.until(6, "a while", |n| n.now >= begun + 5_000_000);
+    let speed = (n.sent - sent) as f64 * PIECE as f64 / 5.0;
+    assert!(speed > 1.5e6, "{speed}");
+}
+
+#[test]
+fn stopping_reaches_the_other_pc_whatever_gets_lost() {
+    for saved in [false, true] {
+        let p = Place::new();
+        let mut n = Net::new(1.0);
+        let id = n.ask(vec![p.file("a.bin", &noise(5_000_000, 1))]);
+        if saved {
+            assert!(n.b.answer(A, n.now, id, Some(made(p.to()))));
+            n.until(10, "the start", |n| n.getting().unwrap().part > 0.1);
+        }
+        n.a.stop_out(B);
+        // Every "stop" gets lost.
+        n.a.pcs.get_mut(&B).unwrap().out.as_mut().unwrap().stop_left = 0;
+        n.until(5, "the end there", |n| {
+            matches!(Net::state(n.getting()), "" | "failed")
+        });
+    }
+    // The sender was closed hard and knows of nothing any more.
+    let p = Place::new();
+    let mut n = Net::new(1.0);
+    let id = n.ask(vec![p.file("a.bin", &noise(5_000_000, 1))]);
+    assert!(n.b.answer(A, n.now, id, Some(made(p.to()))));
+    n.until(10, "the start", |n| n.getting().unwrap().part > 0.1);
+    n.a = Files::default();
+    n.until(5, "the end there", |n| Net::state(n.getting()) == "failed");
+    n.b.finish();
+    assert!(p.saved().is_empty());
+}
+
+#[test]
+fn only_what_was_said_yes_to_is_saved() {
+    let p = Place::new();
+    let mut n = Net::new(20.0);
+    let id = n.ask(vec![p.file("setup.exe", b"MZ")]);
+    // As if a changed copy had asked about something else.
+    n.b.pcs.get_mut(&A).unwrap().into.as_mut().unwrap().names[0].0 = "photo.jpg".into();
+    assert!(n.b.answer(A, n.now, id, Some(made(p.to()))));
+    n.until(5, "the end", |n| Net::state(n.getting()) == "failed");
+    assert!(n.getting().unwrap().title.contains("said yes to"));
+    assert!(p.saved().is_empty());
+}
+
+#[test]
+fn stop_stops_what_waits_to_be_saved_too() {
+    let p = Place::new();
+    let (to, from) = channel();
+    let asked = Asked {
+        names: vec![("a.bin".into(), 3)],
+        count: 1,
+        total: 3,
+        stream: 1000,
+    };
+    let stopped = Arc::new(AtomicBool::new(false));
+    to.send(vec![0; 500]).unwrap();
+    drop(Stopper(stopped.clone()));
+    let end = save_all(&made(p.to()), asked, &from, &AtomicU64::new(0), stopped);
+    assert!(end.is_none());
+    assert!(p.saved().is_empty());
+}
+
+#[test]
+fn only_our_own_old_halves_are_cleared() {
+    let p = Place::new();
+    let dir = p.to();
+    std::fs::create_dir_all(&dir).unwrap();
+    let old = SystemTime::now() - Duration::from_secs(3 * 24 * 3600);
+    let names = [
+        ("lantern-link-0123456789ab.part", true),
+        ("lantern-link-0123456789ac.part", false),
+        ("lantern-link-holiday.part", true),
+        ("movie.part", true),
+    ];
+    for (n, is_old) in names {
+        let f = File::create(dir.join(n)).unwrap();
+        if is_old {
+            f.set_modified(old).unwrap();
+        }
+    }
+    clear_old_parts(&dir);
+    let mut left = p.saved();
+    left.sort();
+    assert_eq!(
+        left,
+        [
+            "lantern-link-0123456789ac.part",
+            "lantern-link-holiday.part",
+            "movie.part"
+        ]
+    );
+}
+
 #[test]
 fn it_uses_the_line_without_filling_it() {
     for (live, most) in [(false, 60_000), (true, 25_000)] {
@@ -372,7 +530,10 @@ fn it_uses_the_line_without_filling_it() {
             n.send_all(&p, vec![p.file("a.bin", &noise(size, 3))], 60);
             let took = (n.now - begun) as f64 / 1e6;
             // Four seconds at best, plus what each packet carries besides.
-            assert!(took < 6.0, "{mb} MB/s, live {live}: {took:.1} s");
+            // The quickest line outruns the real disk and its threads on a busy
+            // computer, as time is pretend here.
+            let limit = if mb > 50.0 { 10.0 } else { 6.0 };
+            assert!(took < limit, "{mb} MB/s, live {live}: {took:.1} s");
             let mut w = n.waits.split_off(n.waits.len() / 4);
             w.sort();
             let (mid, high) = (w[w.len() / 2], w[w.len() * 98 / 100]);

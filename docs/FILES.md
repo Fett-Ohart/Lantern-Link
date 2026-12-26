@@ -19,9 +19,13 @@ Link core.
 - **Nothing is replaced.** When a file of that name is there, the new one
   gets a number, like "photo (2).jpg".
 - **No half files.** A file has a ".part" name until all of it is there and
-  its check sum fits. Stopped or broken files are deleted.
+  its check sum fits. Stopped or broken files are deleted, and one that a
+  power cut left is deleted with a later transfer, after a day.
+- **Only what was asked about.** The files that come must have the names and
+  sizes the question had (as many as it could tell), or nothing is saved.
 - **Nothing is opened.** Lantern Link never starts what came. Only save files
-  you expect, as with any download.
+  you expect, as with any download. On Windows they're marked as coming from
+  elsewhere, so Windows warns before it opens a program.
 - **Always locked.** Files are sealed like the keys, at home too, also when
   "Lock the sound" is off. They go straight from one PC to the other, never
   through a server.
@@ -61,10 +65,12 @@ only taken sealed. The first byte says what one is:
 - **Lost packets** are sent again: Came tells what's missing.
 - **Speed.** The sender watches how long packets take. As soon as they start
   to wait in a queue somewhere (12 ms while sound or video moves, 35 ms
-  otherwise) it slows down, before anything gets lost.
+  otherwise) it slows down, before anything gets lost. Every 8 seconds it
+  sends less for a moment, so its own queue runs empty and it learns again
+  how long the way really takes.
 - **Disks** are read and written on threads of their own, so a slow disk never
   holds up the sound. When the receiving disk can't keep up, the sender waits.
-  32 MB always stay free.
+  It asks for the room first, and for 32 MB more.
 - **Older copies.** A copy that takes files says so in its pings (bit 4, see
   [LINK.md](LINK.md)). To others nothing is offered, and the card says that
   Lantern Link there needs an update.

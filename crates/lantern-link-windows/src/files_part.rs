@@ -32,6 +32,25 @@ enum Picked {
     Files(String, Result<Vec<PathBuf>, String>),
     Folder(For, Result<PathBuf, String>),
 }
+/// One of Windows' boxes is open: a second one waits for that.
+static OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Held while a box is open.
+struct Open;
+
+impl Open {
+    fn one() -> Option<Open> {
+        let was = OPEN.swap(true, std::sync::atomic::Ordering::AcqRel);
+        (!was).then_some(Open)
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        OPEN.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
 static PICKED: std::sync::Mutex<Option<Picked>> = std::sync::Mutex::new(None);
 
 #[repr(C)]
@@ -113,10 +132,12 @@ fn names(buf: &[u16]) -> Vec<PathBuf> {
 /// Windows' own box for picking files. It has a thread of its own, so the
 /// window goes on drawing, and answers with `WM_APP_PICKED`.
 fn ask(hwnd: HWND, id: String, title: String) {
+    let Some(open) = Open::one() else { return };
     let window = hwnd as usize;
     let _ = std::thread::Builder::new()
         .name("lantern-link-pick".into())
         .spawn(move || {
+            let _open = open;
             let hwnd = window as HWND;
             let title = wide(&title);
             let filter: Vec<u16> = "All files\0*.*\0\0".encode_utf16().collect();
@@ -165,11 +186,13 @@ fn tell(hwnd: HWND, what: Picked) {
 
 /// The same for a folder.
 fn ask_folder(hwnd: HWND, what: For, title: &str) {
+    let Some(open) = Open::one() else { return };
     let window = hwnd as usize;
     let title = wide(title);
     let _ = std::thread::Builder::new()
         .name("lantern-link-pick".into())
         .spawn(move || {
+            let _open = open;
             let hwnd = window as HWND;
             let mut buf = vec![0u16; 32_768];
             // SAFETY: the title and the buffer outlive the call; the box is
@@ -453,13 +476,13 @@ impl App {
         }
         let (x, y) = (at.x as f32 / self.k, at.y as f32 / self.k);
         let all: Vec<String> = (self.snap["peers"].as_array().into_iter().flatten())
-            .filter(|p| ready(p))
             .map(|p| sv(p, "id").to_string())
             .collect();
         let on = (self.drops.iter())
-            .find(|(r, _)| r.contains(x, y))
+            .find(|(r, _)| self.page == Page::Pcs && r.contains(x, y))
             .map(|(_, id)| id.clone())
             .filter(|id| all.contains(id));
+        // Beside the cards it's only clear with one PC.
         let to = on.or_else(|| match &all[..] {
             [one] => Some(one.clone()),
             _ => None,
@@ -468,7 +491,20 @@ impl App {
             if self.page != Page::Pcs {
                 self.go(Page::Pcs);
             }
-            self.send_files(id, &files);
+            let p = self.peer(&id);
+            if ready(&p) {
+                self.send_files(id, &files);
+            } else {
+                let name = pc_name(&p["name"]);
+                let why = if !b(&p, "online") {
+                    format!("{name} isn't on right now, so nothing was sent.")
+                } else if b(&p["files"], "old") {
+                    format!("To send files to {name}, update Lantern Link there.")
+                } else {
+                    "Files are already on their way there. Wait until they've arrived, or stop them first.".into()
+                };
+                self.files_problem = (id, why);
+            }
             self.after_files();
         }
     }

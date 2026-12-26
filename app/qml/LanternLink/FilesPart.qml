@@ -21,8 +21,11 @@ Column {
     readonly property bool sendingNow: !!files.out && ["looking", "asking", "going"].indexOf(files.out.state) >= 0
     // Files can go to it now.
     readonly property bool ready: files.can === true && !sendingNow
-    readonly property bool some: incoming ? !!files.into : peer.files !== undefined && (peer.online === true || !!files.out)
+    readonly property bool there: incoming ? !!files.into : peer.files !== undefined && (peer.online === true || !!files.out)
     property string problem: ""
+    // What went wrong stays to be read a while when the rest has gone.
+    readonly property bool some: there || problem !== ""
+    Timer { interval: 15000; running: f.problem !== "" && !f.there; onTriggered: f.problem = "" }
     spacing: 12
     onVisibleChanged: if (!visible) problem = ""
 

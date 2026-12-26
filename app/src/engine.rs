@@ -2814,6 +2814,11 @@ impl Engine {
     /// Run one of the window's commands (see docs/APP-WINDOW.md). Unknown
     /// commands and bad arguments give `false`.
     pub fn call(&self, cmd: &str, args: &[Value]) -> Value {
+        if cmd == "filesShow" {
+            let id = unhex::<16>(&arg_str(args, 0)).map(LinkId);
+            let side = id.and_then(|id| self.with(|s| s.files_to_show(id)));
+            return json!(side.is_some_and(|s| lantern_link::files::show_saved(&s)));
+        }
         self.with(|s| {
             let id_of = |s: &State, i: usize| -> Option<LinkId> {
                 let id = LinkId(unhex::<16>(&arg_str(args, i))?);
@@ -2974,7 +2979,6 @@ impl Engine {
                     l.stop_files(id, arg_str(args, 1) == "out");
                     json!(true)
                 }
-                "filesShow" => json!(id_of(s, 0).is_some_and(|id| s.files_show(id))),
                 "videoStart" => {
                     let Some(id) = id_of(s, 0) else { return json!("That PC isn't paired any more.") };
                     json!(s.video_start(id, &arg_str(args, 1), &arg_str(args, 2)))

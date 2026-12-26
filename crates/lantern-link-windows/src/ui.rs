@@ -1302,7 +1302,7 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
         }
         cy - y
     });
-    if c.draw && files_part::ready(p) {
+    if c.draw {
         c.drops.push((RectF::new(x, y, w, h), id.to_string()));
     }
     h
