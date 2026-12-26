@@ -221,7 +221,13 @@ ApplicationWindow {
     readonly property var asking: link ? (link.revision, link.peers.filter(function (p) { return p.files && p.files.into && p.files.into.state === "asking" })) : []
     readonly property string waitingText: asking.length === 0 ? "" : asking.length > 1 ? "Files from " + asking.length + " PCs are waiting for your answer" : String(asking[0].files.into.title || "A file is waiting for your answer")
     readonly property bool waitingSeen: waitingText === "" || (inFront && page === 0)
-    onWaitingSeenChanged: if (waitingSeen && link && link.tellWaiting) link.tellWaiting("", "")
+    onWaitingSeenChanged: if (waitingSeen && link && link.tellWaiting) { waitingUp = ""; link.tellWaiting("", "") }
+    // What the message that stays says now: when one of two questions goes,
+    // it names the other. (A little later, so it isn't said again and again.)
+    property string waitingUp: ""
+    onWaitingTextChanged: if (waitingUp !== "") reword.start()
+    Timer { id: reword; interval: 1500; onTriggered: if (!window.waitingSeen && window.waitingUp !== "" && window.waitingUp !== window.waitingText) window.putWaiting(window.waitingText) }
+    function putWaiting(title) { waitingUp = title; link.tellWaiting(title, "Open Lantern Link to say yes or no."); reword.start() }
     // Pressed in the bar or the desktop's message (cpp/waiting_notice.cpp).
     function openWaiting() {
         // A name half typed in Settings stays there, unsaved, to finish later.
@@ -235,7 +241,7 @@ ApplicationWindow {
         if (toldAt[key] !== undefined && now - toldAt[key] < 20000) return false
         if (waitingSeen) return true
         toldAt[key] = now
-        link.tellWaiting(title, "Open Lantern Link to say yes or no.")
+        putWaiting(title)
         if (visible) window.alert(0)
         return true
     }

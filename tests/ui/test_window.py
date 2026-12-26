@@ -204,6 +204,20 @@ class Window_(unittest.TestCase):
             self.assertEqual(w.link.property("toldWaiting"), "", "the message goes too")
             w.win.setProperty("toldAt", {})
 
+    def test_the_waiting_message_never_names_a_question_that_went(self):
+        w = self.w
+        w.page(1)
+        w.call(w.link, "simFile", "p1", "in", {"batch": "31"})
+        w.call(w.link, "simFile", "p2", "in", {"batch": "32", "title": "Other PC wants to send you \"b.jpg\""})
+        wait(1700)
+        self.assertIn("2 PCs", w.link.property("toldWaiting"))
+        w.call(w.link, "simFile", "p2", "in", {"state": "gone"})
+        wait(1700)
+        self.assertIn("holiday.zip", w.link.property("toldWaiting"))
+        w.call(w.link, "simFile", "p1", "in", {"state": "gone"})
+        wait(60)
+        self.assertEqual(w.link.property("toldWaiting"), "")
+
     def test_files_can_go_somewhere_else_and_stay_there(self):
         w = self.w
         w.call(w.link, "simFile", "p1", "in", {})
