@@ -1083,12 +1083,14 @@ impl UdpLink {
         self.used_codes.extend(codes.into_iter().map(|c| (c, now)));
     }
 
-    /// The PCs paired with this copy: id, key and name, for saving.
+    /// The PCs paired with this copy: id, key and name, for saving. One is
+    /// paired from the moment `LinkEvent::Paired` says so, whether or not the
+    /// two are in touch right now.
     pub fn pairings(&self) -> Vec<(LinkId, [u8; KEY_LEN], String)> {
         let mut v: Vec<_> = self
             .peers
             .values()
-            .filter(|p| p.ready())
+            .filter(|p| p.ready() || p.info.state == PeerState::Paired)
             .filter_map(|p| Some((p.info.id, p.key?, p.info.name.clone())))
             .collect();
         v.sort_by_key(|(id, _, _)| *id);
@@ -4317,10 +4319,20 @@ mod tests {
     fn ready_pair() -> (UdpLink, UdpLink) {
         let (mut a, mut b) = pair();
         let (ai, bi) = (a.id(), b.id());
-        assert!(settle_udp(&mut a, &mut b, |a, b| a.pairings().len() == 1
-            && b.pairings().len() == 1));
-        assert!(a.peers[&bi].ready() && b.peers[&ai].ready());
+        assert!(settle_udp(&mut a, &mut b, |a, b| a.peers[&bi].ready()
+            && b.peers[&ai].ready()));
+        assert_eq!((a.pairings().len(), b.pairings().len()), (1, 1));
         (a, b)
+    }
+
+    /// Paired stays paired while the two lose touch: a program that saves
+    /// the pairing a moment later still finds it.
+    #[test]
+    fn a_pairing_can_be_saved_while_the_two_are_out_of_touch() {
+        let (mut a, b) = ready_pair();
+        a.peers.get_mut(&b.id()).unwrap().session = None;
+        let saved = a.pairings();
+        assert_eq!((saved.len(), saved[0].0), (1, b.id()));
     }
 
     /// A session start from `from`'s lock for `to`, newer than any seen.
@@ -5021,7 +5033,7 @@ mod tests {
         b.set_allow_home(false);
         assert!(!b.accepts("127.0.0.1".parse().unwrap()));
         assert!(!b.accepts("192.168.1.20".parse().unwrap()));
-        assert_eq!(b.pairings().len(), 0, "no live session while off");
+        assert!(!b.peers[&ai].ready(), "no live session while off");
         assert!(b.peers.contains_key(&ai), "the saved PC is kept");
         let outside = b.totals().outside;
         contract::pump(&mut a, &mut b, 700);

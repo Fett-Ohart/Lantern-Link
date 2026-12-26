@@ -2008,7 +2008,7 @@ fn system_name() -> String {
             value: *const u16,
             flags: u32,
             kind: *mut u32,
-            data: *mut u16,
+            data: *mut std::ffi::c_void,
             size: *mut u32,
         ) -> i32;
     }
@@ -2029,7 +2029,7 @@ fn system_name() -> String {
             val.as_ptr(),
             RRF_RT_REG_SZ,
             std::ptr::null_mut(),
-            buf.as_mut_ptr(),
+            buf.as_mut_ptr().cast(),
             &mut size,
         )
     } == 0;

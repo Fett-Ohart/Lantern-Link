@@ -249,13 +249,15 @@ unsafe extern "system" {
         name: *const u16,
         flags: u32,
         kind: *mut u32,
-        data: *mut u8,
+        data: *mut c_void,
         size: *mut u32,
     ) -> i32;
 }
 
 const WM_DESTROY: u32 = 0x2;
 const WM_SIZE: u32 = 0x5;
+const WM_ACTIVATE: u32 = 0x6;
+const WM_SETFOCUS: u32 = 0x7;
 const WM_PAINT: u32 = 0xF;
 const WM_CLOSE: u32 = 0x10;
 const WM_ERASEBKGND: u32 = 0x14;
@@ -1766,6 +1768,11 @@ struct App {
     quiet: bool,
     /// The login entry waits for the saved settings to be readable.
     login_waits: bool,
+    /// Switched off under Startup apps in Task Manager when last looked.
+    login_off: bool,
+    /// The text box that had the keyboard when the window went behind
+    /// another one.
+    typed_in: HWND,
     name_edited: [bool; 2],
     ticks: u64,
 }
@@ -1897,6 +1904,7 @@ impl App {
         let want = b(&self.snap, "startAtLogin") && !b(&self.snap, "firstRun");
         let key = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
         let name = wide("Lantern Link");
+        self.login_off = want && off_in_task_manager();
         if want {
             let Ok(exe) = std::env::current_exe() else {
                 return;
@@ -1921,7 +1929,7 @@ impl App {
             if r != 0 {
                 self.call("set", json!(["startAtLogin", false]));
                 self.engine.set_login_trouble("Windows didn't let Lantern Link add itself to the programs that start with Windows, so it won't start by itself.");
-            } else if off_in_task_manager() {
+            } else if self.login_off {
                 self.engine.set_login_trouble("Lantern Link is turned off under Startup apps in Task Manager, so it won't start by itself. Turn it on there.");
             } else {
                 self.engine.set_login_trouble("");
@@ -2629,6 +2637,16 @@ impl App {
             if self.login_waits && !b(&self.snap, "settingsBlocked") {
                 self.sync_login();
             }
+            // Task Manager doesn't say when its switch changes, so the
+            // warning about it is looked at again every few seconds.
+            if self.ticks.is_multiple_of(60)
+                && !self.login_waits
+                && b(&self.snap, "startAtLogin")
+                && !b(&self.snap, "firstRun")
+                && off_in_task_manager() != self.login_off
+            {
+                self.sync_login();
+            }
             let st = sv(&self.snap, "pairState").to_string();
             // Another PC asked to pair: show where to type its code, and
             // ask for attention.
@@ -2639,7 +2657,8 @@ impl App {
                 self.set_text(Field::Code, "");
                 // SAFETY: our own window.
                 unsafe {
-                    if IsIconic(self.hwnd) != 0 {
+                    // (Put away in the tray while minimized, it stays there.)
+                    if IsIconic(self.hwnd) != 0 && IsWindowVisible(self.hwnd) != 0 {
                         ShowWindow(self.hwnd, SW_RESTORE);
                     }
                     FlashWindow(self.hwnd, 1);
@@ -2741,6 +2760,22 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> is
             }
             WM_TIMER => {
                 app.tick();
+                0
+            }
+            // Back from another program, typing goes on in the same box:
+            // Windows itself hands the keyboard to the window only.
+            WM_ACTIVATE => {
+                if w & 0xffff == 0 {
+                    let f = GetFocus();
+                    app.typed_in = if !f.is_null() && GetParent(f) == hwnd { f } else { null_mut() };
+                }
+                DefWindowProcW(hwnd, m, w, l)
+            }
+            WM_SETFOCUS => {
+                let f = std::mem::replace(&mut app.typed_in, null_mut());
+                if !f.is_null() && IsWindowVisible(f) != 0 {
+                    SetFocus(f);
+                }
                 0
             }
             WM_GETMINMAXINFO => {
@@ -2990,7 +3025,7 @@ fn off_in_task_manager() -> bool {
             name.as_ptr(),
             RRF_RT_REG_BINARY,
             null_mut(),
-            data.as_mut_ptr(),
+            data.as_mut_ptr().cast(),
             &mut size,
         )
     };
@@ -3199,6 +3234,8 @@ pub fn run() -> i32 {
             edit_brush: CreateSolidBrush(colorref(FIELD)),
             quiet: false,
             login_waits: false,
+            login_off: false,
+            typed_in: null_mut(),
             name_edited: [false; 2],
             ticks: 0,
         });
