@@ -148,6 +148,9 @@ fake. The flag bits:
   The sender lets go of the session after it, and the receiver shows "Not
   connected" at once instead of waiting for the silence. An older copy
   ignores the bit and notices the silence.
+- bit 3, "I'm watching": it wants the video this PC shows (docs/VIDEO.md).
+- bit 4, "takes files": it can be sent files (docs/FILES.md). Without it none
+  are offered, so an older copy is never asked.
 - bit 1, "send me your sound": it plays this PC's sound (its way for this PC
   is Receives from it or Both, or it's the test app receiving). Without it
   nothing is sent, locked or not.
@@ -161,6 +164,12 @@ switches a copy to "nothing unless asked" before any PC pairs, and
 `peer_wants_sound(peer)` says whether the other PC asked. A copy that never
 calls either (the demo's pretend PCs) asks every paired PC for its sound,
 as copies did before.
+
+A PC paired at home can be paired again over the internet without removing it
+first: type its home's internet address, and the code. Its saved key stays
+until the new code is proven. The check for this needs two internet addresses,
+so it runs in a network of its own: `pcs_paired_at_home_link_from_afar` in
+`app/src/engine/tests.rs` says how.
 
 Copies that want to find each other at home all use UDP port 47801
 (`net::HOME_PORT`); port 47800 (`net::LINK_PORT`) is the test app's. A copy

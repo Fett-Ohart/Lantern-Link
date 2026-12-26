@@ -1,6 +1,6 @@
 [package]
 name = "lantern-link-windows"
-version = "0.2.0-test7"
+version = "0.2.0-test8"
 edition = "2024"
 build = "build.rs"
 description = "Lantern Link for Windows: send live sound between your PCs, with no driver"

@@ -570,7 +570,7 @@ fn it_uses_the_port_other_copies_do() {
     assert_eq!(HOME_PORT, 47801);
     assert!(o.bind.ends_with(":47801") && o.router_port == 47801);
     assert!(o.find_at.iter().all(|a| a.port() == 47801));
-    assert!(REFUSED.contains("port 47801 (UDP)"));
+    assert!(REFUSED.contains("port 47801 (UDP)") && SILENT.contains("port 47801 (UDP)"));
 }
 
 #[cfg(test)]
@@ -1072,7 +1072,7 @@ fn welcome(c: &mut Ctx, v: &View, logo: Option<&Picture>, x0: f32, y0: f32, avai
         Align::Center,
     );
     y += 40.0 + 18.0;
-    let sub = "Send sound and video between your PCs, privately and with very little delay. It works with any sound: a game, music, a microphone or a whole PC. You can also show a screen, a window or a camera. No special gear needed.";
+    let sub = "Send sound, video and files between your PCs, privately and with very little delay. It works with any sound: a game, music, a microphone or a whole PC. You can also show a screen, a window or a camera. No special gear needed.";
     let sh = c.c.measure_wrapped(sub, w, 15.0, Weight::Regular);
     if c.draw {
         c.c.text(
@@ -1609,17 +1609,18 @@ fn video_part(c: &mut Ctx, v: &View, p: &Value, name: &str, x: f32, y: f32, w: f
     );
     let sx = lx + 72.0;
     let sw = lw - 72.0 - 32.0;
-    let mut row = |c: &mut Ctx,
-                   label: &str,
-                   opts: &[(&str, &str)],
-                   value: &str,
-                   mk: &dyn Fn(&str) -> Act,
-                   key: &str,
-                   help: &str| {
+    let row = |c: &mut Ctx,
+               cy: &mut f32,
+               label: &str,
+               opts: &[(&str, &str)],
+               value: &str,
+               mk: &dyn Fn(&str) -> Act,
+               key: &str,
+               help: &str| {
         c.line(
             label,
             lx,
-            cy,
+            *cy,
             64.0,
             36.0,
             13.0,
@@ -1627,12 +1628,13 @@ fn video_part(c: &mut Ctx, v: &View, p: &Value, name: &str, x: f32, y: f32, w: f
             DIM,
             Align::Left,
         );
-        let (h, ex) = c.choice(opts, value, sx, cy, sw, mk);
-        c.info(&format!("{key}:{id}"), help, ex + 8.0, cy + h - 27.0);
-        cy += h + 8.0;
+        let (h, ex) = c.choice(opts, value, sx, *cy, sw, mk);
+        c.info(&format!("{key}:{id}"), help, ex + 8.0, *cy + h - 27.0);
+        *cy += h + 8.0;
     };
     row(
         c,
+        &mut cy,
         "Best for",
         &[("motion", "Games and video"), ("sharp", "Text and desktop")],
         if sharp { "sharp" } else { "motion" },
@@ -1642,6 +1644,7 @@ fn video_part(c: &mut Ctx, v: &View, p: &Value, name: &str, x: f32, y: f32, w: f
     );
     row(
         c,
+        &mut cy,
         "Size",
         &[
             ("720", "720p"),
@@ -1654,8 +1657,20 @@ fn video_part(c: &mut Ctx, v: &View, p: &Value, name: &str, x: f32, y: f32, w: f
         "videosize",
         "The largest picture to send. 1080p suits most PCs. Larger ones look sharper but work both PCs and the network harder. Lantern Link makes it smaller by itself when it has to.",
     );
+    if s_of(vid, "out") == "on" && b(vid, "enough") {
+        let what = match s_of(vid, "what") {
+            "" => "screen",
+            w => w,
+        };
+        let t = format!(
+            "Your {what} is {} x {}, so the picture doesn't get larger than that.",
+            vid["wholeW"], vid["wholeH"]
+        );
+        cy += c.note(&t, "", Tone::Plain, sx, cy, sw.min(520.0), 12.0) + 8.0;
+    }
     row(
         c,
+        &mut cy,
         "Speed",
         &[("30", "30 a second"), ("60", "60 a second")],
         &rate.to_string(),
@@ -2035,13 +2050,15 @@ fn away_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
                 cy - y
             }) + 18.0;
         }
-        "refused" | "taken" => {
+        "refused" | "silent" | "taken" => {
             let taken = router == "taken";
             y += c.card(x, y, w, &mut |c, x, y, w| {
                 let mut cy = y;
                 let (what, how) = if taken {
                     ("Your router's way in for Lantern Link is already open to another PC in your home, so PCs in other homes can't reach this one yet.",
                      "Only one PC in a home can be reached this way at a time. To use this one, turn off \"Link with a PC in another home\" on the other PC, and this PC takes over the way in by itself in about a minute. Or, if the other home's router opens the way in, connect to them below.")
+                } else if router == "silent" {
+                    ("Your router didn't answer, so PCs in other homes can't reach this one yet.", SILENT)
                 } else {
                     ("Your router didn't open the way in, so PCs in other homes can't reach this one yet.", REFUSED)
                 };
@@ -3796,6 +3813,7 @@ fn fail(text: &str) -> i32 {
 }
 
 /// What to do when the router says no.
+const SILENT: &str = "Lantern Link asked for a way in, but no router answered. A VPN on this PC often causes that, since this PC can't reach your own router through it. Without a VPN: turn on UPnP in your router's settings, or let port 47801 (UDP) through to this PC by hand. Only one of the two PCs needs to be reachable, so if the other home's router opens the way in, you can connect to them below.";
 const REFUSED: &str = "To fix it, turn on UPnP in your router's settings, or let port 47801 (UDP) through to this PC by hand. Only one of the two PCs needs to be reachable, so if the other home's router opens the way in, you can connect to them below.";
 
 /// Where a window of size `want` at (`x`, `y`) goes so it fits in `area`.

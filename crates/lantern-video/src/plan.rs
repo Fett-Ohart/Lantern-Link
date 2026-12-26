@@ -92,7 +92,7 @@ const LASTED_US: u64 = 8_000_000;
 /// wrong too, twice as long, up to this: a PC that was busy for a while must
 /// not leave the picture small long after.
 const BUSY_US: u64 = 10_000_000;
-const BUSY_MOST_US: u64 = 60_000_000;
+const BUSY_MOST_US: u64 = 120_000_000;
 const AGAIN_US: u64 = 60_000_000;
 
 /// Picks the plan, and only changes it when it's clearly worth it: every
@@ -373,7 +373,7 @@ mod tests {
             p.look(now, 20_000_000, if i % 600 < 400 { 60_000 } else { 9_000 });
         }
         assert!(p.reduced());
-        for _ in 0..90 * 60 {
+        for _ in 0..150 * 60 {
             now += 16_667;
             p.look(now, 20_000_000, 9_000);
         }
@@ -390,7 +390,7 @@ mod tests {
             p.watcher_slow(now);
         }
         assert_eq!(p.at, 1, "one step, then time to catch up");
-        // Tried again after a while, waiting longer each time, up to a minute.
+        // Tried again after a while, waiting longer each time, up to two minutes.
         let mut tries = Vec::new();
         for _ in 0..40_000 {
             now += 16_000;
@@ -400,7 +400,7 @@ mod tests {
             }
             p.look(now, 40_000_000, 5000);
         }
-        assert!((8..=13).contains(&tries.len()), "{tries:?}");
+        assert!((6..=10).contains(&tries.len()), "{tries:?}");
         assert!(tries[1] - tries[0] > 20_000_000, "{tries:?}");
         assert!(tries[4] - tries[3] > 60_000_000, "{tries:?}");
     }

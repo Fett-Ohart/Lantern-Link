@@ -39,6 +39,8 @@ pub enum Held {
     Wrong,
     /// What it's for isn't there.
     Nothing,
+    /// Lantern Link's own playing goes into it, which would be an echo.
+    Ours,
 }
 
 /// Sound read in Link's 5 ms blocks.
@@ -262,6 +264,7 @@ impl Pw {
         match unsafe { ll_held(self.0) } {
             0 => None,
             1 => Some(Held::Wrong),
+            3 => Some(Held::Ours),
             _ => Some(Held::Nothing),
         }
     }
@@ -1023,6 +1026,90 @@ mod live {
         assert!(
             n > 450 && over + kept > 340 && moved > 270,
             "gaps: {n} {over} {kept} {moved}"
+        );
+    }
+
+    /// The same with a program in between that takes in all that plays, as
+    /// EasyEffects does: what an app plays into it is still sent, theirs isn't.
+    #[test]
+    #[ignore]
+    fn sound_played_here_isnt_sent_back_through_effects() {
+        sink("test.speakers");
+        let mut fx = Command::new("pw-loopback")
+            .args([
+                "--capture-props",
+                "{ media.class=Audio/Sink node.name=test.effects audio.position=[FL FR] }",
+            ])
+            .args([
+                "--playback-props",
+                "{ node.name=test.effects.out audio.position=[FL FR] target.object=test.speakers }",
+            ])
+            .spawn()
+            .expect("pw-loopback");
+        number("test.effects");
+        let mut theirs =
+            (SoundSystem::pipewire().open_speakers)("lantern_link.play.test", "Lantern Link: test")
+                .expect("speakers");
+        let stop = Arc::new(AtomicBool::new(false));
+        let s = stop.clone();
+        let feed = std::thread::spawn(move || {
+            while !s.load(Ordering::Relaxed) {
+                theirs.push(&[WRONG; BLOCK_SAMPLES]);
+                std::thread::sleep(ms(5));
+            }
+        });
+        let own = number("lantern_link.play.test");
+        run("wpctl", &["set-default", &number("test.speakers")]);
+        run("pw-metadata", &[&own, "target.object", "test.effects"]);
+        std::thread::sleep(ms(1_000));
+        let mut ear = Ear::new(InKind::Others);
+        let (_, alone) = ear.hear(2_000);
+        let heard = record_monitor("test.speakers", 1_000);
+        let music = play(Some("test.effects"), RIGHT);
+        let _ = ear.hear(1_500);
+        let (n, with) = ear.hear(1_500);
+        let links = run("pw-link", &["-l"]);
+        drop(music);
+        stop.store(true, Ordering::Relaxed);
+        let _ = (feed.join(), fx.kill(), fx.wait());
+        println!("LIVE effects: alone {alone}, on the speakers {heard}, music {n} blocks {with}");
+        assert!(heard > LIMIT, "not through the effects: {heard}\n{links}");
+        assert!(alone < 50, "sent back: {alone}\n{links}");
+        let right = i32::from(RIGHT);
+        assert!(
+            n > 270 && (right * 9 / 10..right * 12 / 10).contains(&with),
+            "{n} {with}\n{links}"
+        );
+    }
+
+    /// Link's own device for another PC as the PC's main output: theirs would
+    /// play into it. Nothing passes then, and the engine is told.
+    #[test]
+    #[ignore]
+    fn sound_played_here_never_goes_into_links_own_device() {
+        sink("test.speakers");
+        sink("test.others");
+        let mut ear = Ear::new(InKind::Apps("lantern_link.to.test".into(), "to".into()));
+        let _ = ear.hear(500);
+        run("wpctl", &["set-default", &number("lantern_link.to.test")]);
+        let mut theirs =
+            (SoundSystem::pipewire().open_speakers)("lantern_link.play.test", "Lantern Link: test")
+                .expect("speakers");
+        let (mut held, mut most) = (None, 0);
+        for _ in 0..400 {
+            theirs.push(&[WRONG; BLOCK_SAMPLES]);
+            most = most.max(ear.hear(5).1);
+            held = held.or(ear
+                .s
+                .as_ref()
+                .and_then(|s| s.held())
+                .filter(|h| *h == Held::Ours));
+        }
+        println!("LIVE own device: {most}, {held:?}");
+        assert!(
+            most < 50 && held == Some(Held::Ours),
+            "{}",
+            run("pw-link", &["-l"])
         );
     }
 

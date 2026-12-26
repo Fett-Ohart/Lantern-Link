@@ -53,7 +53,7 @@ another, beside the sound. This is how it works and what it promises.
    itself when either PC or the network can't keep up: "Games and video" keeps
    the movement, "Text and desktop" keeps the size.
    After a PC was too busy it tries the larger size again within seconds,
-   at the latest after a minute.
+   at the latest after two minutes.
    A graphics card can pack AV1 in its place (see below).
 3. **Sending it.** `crates/lantern-link/src/video.rs` cuts it into pieces
    that fit one packet, spreads them out in time so the sound isn't held up,

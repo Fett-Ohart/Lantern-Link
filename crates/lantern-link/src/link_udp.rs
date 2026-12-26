@@ -121,6 +121,10 @@ const PAIR_TIMEOUT_US: u64 = 300_000_000;
 /// How often a pairing step is sent again until the other PC answers, in
 /// case a packet went missing on the way.
 const RESEND_US: u64 = 1_000_000;
+/// How long a paired PC that said hello from a new address has to prove it's
+/// the same one, or to ask to pair again. Over the internet, and through a
+/// VPN on the other side of the world, the answer alone can take a second.
+const PROVE_US: u64 = 3 * RESEND_US;
 /// A PC waiting to pair stops counting toward MAX_PENDING once it has been
 /// quiet this long.
 const PENDING_QUIET_US: u64 = 10_000_000;
@@ -730,6 +734,9 @@ struct Peer {
     /// address. Only a hello: anyone can send one, so nothing moves there
     /// until the lock proves it's the same PC.
     maybe: Option<Maybe>,
+    /// Where an answer to a hello of ours last came from in this paired PC's
+    /// name, if not its known address, and when. Unproven, like `maybe`.
+    answered_at: Option<(SocketAddr, u64)>,
     my_stamp: u64,
     /// The newest session start accepted from the other PC, and the reply
     /// sent, in case it went missing.
@@ -801,6 +808,7 @@ impl Peer {
             handshake: None,
             hs_sent: 0,
             maybe: None,
+            answered_at: None,
             my_stamp: 0,
             their_stamp: 0,
             reply_cache: None,
@@ -1821,6 +1829,27 @@ impl UdpLink {
         self.peers.get(&peer).map(|p| now.saturating_sub(p.heard))
     }
 
+    /// Where a paired PC (or one that says it is) just answered a hello from,
+    /// when that isn't the address known for it.
+    pub fn answered_from(&self, peer: LinkId) -> Option<SocketAddr> {
+        let (at, when) = self.peers.get(&peer)?.answered_at?;
+        (self.clock().saturating_sub(when) < PROVE_US).then_some(at)
+    }
+
+    /// The person typed this address for a paired PC, and an answer came
+    /// from there: look for it there from now on. Its saved key stays, so
+    /// nobody else there can pass for it, and its hello from anywhere else
+    /// brings it back.
+    pub fn look_at(&mut self, peer: LinkId, at: SocketAddr) {
+        if let Some(p) = self.peers.get_mut(&peer).filter(|p| p.addr != at) {
+            p.hang_up();
+            p.hs_sent = 0;
+            p.answered_at = None;
+            p.addr = at;
+            p.info.address = at.to_string();
+        }
+    }
+
     /// This copy's clock, in microseconds.
     pub fn clock(&self) -> u64 {
         (now_us() as i64 + self.clock_skew_us) as u64
@@ -1911,7 +1940,7 @@ impl UdpLink {
                 }
             }
             if let Some(m) = &mut p.maybe {
-                if p.session.is_some() || (m.sent != 0 && now.saturating_sub(m.sent) >= RESEND_US) {
+                if p.session.is_some() || (m.sent != 0 && now.saturating_sub(m.sent) >= PROVE_US) {
                     // In touch, or no answer from there: the next hello
                     // from anywhere gets its turn.
                     p.maybe = None;
@@ -2121,6 +2150,9 @@ impl UdpLink {
         let me = self.id;
         match kind {
             Kind::Hello | Kind::HelloBack => {
+                if crate::net::public_v4(from.ip()) {
+                    self.totals.far_hellos += 1;
+                }
                 let Some(name) = parse_name(body) else {
                     self.totals.malformed += 1;
                     return;
@@ -2142,10 +2174,20 @@ impl UdpLink {
                     )
                 });
                 if p.key.is_some() && p.addr != from {
+                    if kind == Kind::HelloBack {
+                        p.answered_at = Some((from, now));
+                    }
                     // It may have moved (with both PCs at new addresses, a
                     // hello is all that gets through): asked to prove it.
                     if p.session.is_some() || p.pending() {
                         self.totals.refused += 1;
+                        // Said hello over the internet while linked at
+                        // home: nothing changes, but a word back lets it
+                        // tell the person so.
+                        if kind == Kind::Hello && crate::net::public_v4(from.ip()) {
+                            let reply = self.packet(Kind::HelloBack, &self.hello_body());
+                            let _ = self.send_to(from, &reply);
+                        }
                         return;
                     }
                     if p.maybe.is_none() {
@@ -3628,6 +3670,11 @@ mod tests {
             b.totals().malformed + b.totals().refused > 0
         });
         assert!(junk > 0);
+        // One poll stops after a moment (POLL_FOR), so on a slow PC some junk
+        // is still waiting in front: read all of it first.
+        for _ in 0..50 {
+            b.poll();
+        }
         // Still works afterwards.
         let got = send_and_play(&mut a, &mut b, 30);
         assert_eq!(got.len(), 30);
@@ -4696,6 +4743,11 @@ mod tests {
             assert_eq!(l.accepts(ip), crate::net::allowed(ip), "{never}");
         }
         assert!(l.introduce("224.0.0.1").is_err());
+        // A hello from there is counted, for the report; one from home isn't.
+        let hello = packet(LinkId([5; 16]), Kind::Hello, &l.hello_body());
+        l.handle(SocketAddr::new(far, 47801), &hello);
+        l.handle("127.0.0.1:9".parse().unwrap(), &hello);
+        assert_eq!(l.totals().far_hellos, 1);
         l.set_allow_internet(false);
         assert!(!l.accepts(far));
         assert!(l.accepts("192.168.4.4".parse().unwrap()));
@@ -5014,6 +5066,10 @@ mod tests {
         let b_now = b.sock.local_addr().unwrap();
         b.find_on_network(a.sock.local_addr().unwrap()).unwrap();
         assert!(settle_udp(&mut a, &mut b, |_, b| b.peer(ai).is_some()));
+        // Its ask takes a second and a half, by way of a far country.
+        a.poll();
+        a.clock_skew_us += 1_500_000;
+        a.poll();
         // A question changes nothing until its code is typed and proven.
         let code = b.start_pairing(ai).unwrap();
         assert!(settle_udp(&mut a, &mut b, |a, _| a.peers[&bi]

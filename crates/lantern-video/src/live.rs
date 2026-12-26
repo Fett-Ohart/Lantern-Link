@@ -148,6 +148,8 @@ struct SendShared {
     /// Size and pictures a second going out now, and whether that's less
     /// than what was asked for.
     now: Mutex<(usize, usize, u32, bool)>,
+    /// The size of what's shown itself.
+    whole: Mutex<(usize, usize)>,
 }
 
 /// Packed pictures waiting for the engine: more means it's stuck.
@@ -183,6 +185,7 @@ impl Sending {
             state: Mutex::new(SendState::Opening),
             out: Mutex::new(VecDeque::new()),
             now: Mutex::new((0, 0, 0, false)),
+            whole: Mutex::new((0, 0)),
         });
         let t = s.clone();
         let thread = std::thread::Builder::new()
@@ -270,6 +273,12 @@ impl Sending {
     /// less than asked for because of the connection or this PC.
     pub fn now(&self) -> (usize, usize, u32, bool) {
         *lock(&self.s.now)
+    }
+
+    /// Width and height of the screen, window or camera itself: the picture
+    /// never gets larger. 0 until it's known.
+    pub fn whole(&self) -> (usize, usize) {
+        *lock(&self.s.whole)
     }
 }
 
@@ -371,12 +380,13 @@ fn send_loop(s: &SendShared, mut eye: Box<dyn Eye>, card: Option<Arc<Helper>>) -
             extra -= 1;
         }
         // A screen on its side or a tall window gets as much, turned.
-        let max = if taken.h > taken.w {
-            (plan.max.1, plan.max.0)
-        } else {
-            plan.max
+        let within = |max: (usize, usize)| {
+            let turned = taken.h > taken.w;
+            fit(taken.w, taken.h, if turned { (max.1, max.0) } else { max })
         };
-        let size = fit(taken.w, taken.h, max);
+        let size = within(plan.max);
+        // (A smaller limit changes nothing for a screen that's small itself.)
+        let less = size != within(wish.max) || plan.fps < wish.fps;
         let bps = s.bps.load(Relaxed).max(100_000);
         let mut begun = now_us();
         let text = wish.sharp;
@@ -471,7 +481,8 @@ fn send_loop(s: &SendShared, mut eye: Box<dyn Eye>, card: Option<Arc<Helper>>) -
         if !(s.slow.load(Relaxed) && planner.watcher_slow(now)) {
             planner.look(now, bps, took);
         }
-        *lock(&s.now) = (size.0, size.1, plan.fps, planner.reduced());
+        *lock(&s.now) = (size.0, size.1, plan.fps, less);
+        *lock(&s.whole) = (taken.w, taken.h);
     }
     Trouble::Cancelled
 }

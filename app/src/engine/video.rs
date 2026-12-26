@@ -826,7 +826,7 @@ impl State {
         let online = self.online(pc) && !pc.paused;
         let quiet = self.quiet(pc);
         let (mut out, mut what, mut size, mut card) = ("", "", (0, 0, 0, false), false);
-        let (mut words, mut hidden) = ("", false);
+        let (mut words, mut hidden, mut whole) = ("", false, (0, 0));
         if let Some(o) = self.video.out.get(&id) {
             what = o.what.key();
             words = &o.words;
@@ -838,6 +838,7 @@ impl State {
             };
             if out == "on" {
                 size = o.sending.now();
+                whole = o.sending.whole();
                 card = o.sending.codec() == AV1;
             }
         }
@@ -847,10 +848,15 @@ impl State {
             .or_else(|| self.video.into.get(&id).filter(|_| quiet)?.what)
             .filter(|_| online)
             .map_or("", What::key);
+        // A size smaller than the one picked holds all of it already.
+        let (long, short) = (whole.0.max(whole.1), whole.0.min(whole.1));
+        let enough = short > 0
+            && ([720, 1080, 1440].iter())
+                .any(|r| *r < pc.video.rows as usize && short <= *r && long <= r * 16 / 9);
         json!({
             "old": online && l.is_some_and(|l| l.peer_is_before_video(id)),
             "can": online && l.map_or(0, |l| l.peer_video_codecs(id)) & VP9 != 0,
-            "out": out, "what": what, "words": words, "hidden": hidden, "w": size.0, "h": size.1, "fps": size.2, "less": size.3, "card": card,
+            "out": out, "what": what, "words": words, "hidden": hidden, "w": size.0, "h": size.1, "fps": size.2, "less": size.3, "wholeW": whole.0, "wholeH": whole.1, "enough": enough, "card": card,
             "note": self.video.notes.get(&id).cloned().unwrap_or_default(),
             "rows": pc.video.rows, "rate": pc.video.fps, "sharp": pc.video.sharp,
             "offered": offered, "watching": self.video.into.contains_key(&id),

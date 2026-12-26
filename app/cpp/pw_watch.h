@@ -168,6 +168,17 @@ struct Watch {
     void follow_default();
     void mirror();
     bool links_to_a_sink(std::uint32_t port) const;
+    std::set<std::uint32_t> together(std::uint32_t id, bool &sure);
+    bool has_ours(std::uint32_t id, std::set<std::uint32_t> &seen, bool &sure);
+    void apps_behind(const Link &l, std::set<std::uint32_t> &seen, std::map<std::uint32_t, std::uint32_t> &out, bool &sure);
+    // Lantern Link's own playing goes into this device: with the device as
+    // the PC's main output, say. Passed on, it would be an echo.
+    bool hears_ours() const {
+        for (auto &l : links)
+            if (kind == Sink && mine(l.second) && ours_by_name(l.second.from)) return true;
+        return false;
+    }
+    bool ours_by_name(std::uint32_t id) const { return name_of(id).rfind("lantern_link.", 0) == 0; }
 
     void read_again();
     // Called every few milliseconds.
@@ -339,7 +350,10 @@ inline void on_global(void *data, std::uint32_t id, std::uint32_t, const char *t
     } else if (std::strcmp(type, PW_TYPE_INTERFACE_Link) == 0) {
         const Watch::Link l = {number(PW_KEY_LINK_OUTPUT_NODE), number(PW_KEY_LINK_OUTPUT_PORT), number(PW_KEY_LINK_INPUT_NODE), number(PW_KEY_LINK_INPUT_PORT), number(PW_KEY_CLIENT_ID) == PW_ID_ANY};
         w->links[id] = l;
-        if (w->kind != Watch::Others && (w->me == PW_ID_ANY || w->mine(l))) w->read_soon();
+        // (Others: an app that was joined to an output, since that may be
+        // because another one is the default now.)
+        auto to = w->nodes.find(l.to);
+        if (w->kind == Watch::Others ? l.to != w->me && to != w->nodes.end() && to->second.device : w->me == PW_ID_ANY || w->mine(l)) w->read_soon();
     } else if (w->needs_settings() && w->settings_id == PW_ID_ANY && std::strcmp(type, PW_TYPE_INTERFACE_Metadata) == 0
                && std::strcmp(text(PW_KEY_METADATA_NAME), "default") == 0) {
         w->settings_id = id;
@@ -512,6 +526,7 @@ inline Watch::Fit Watch::fits(const Link &l) {
     case Number: return l.from == node ? Yes : No;
     case Sink:
     case Source: {
+        if (kind == Sink && ours_by_name(l.from)) return No;
         // The person made it the PC's own output (or microphone).
         if ((kind == Sink ? now.picked_out : now.picked_in) == target) return Yes;
         if (l.by_hand) return Yes;
@@ -580,6 +595,56 @@ inline void Watch::follow_default() {
     read_soon();
 }
 
+// The nodes that make up one program's filter with node `id`: those of the same
+// link group. Lantern Audio's name none, but belong together all the same.
+inline std::set<std::uint32_t> Watch::together(std::uint32_t id, bool &sure) {
+    std::set<std::uint32_t> parts{id};
+    const bool audio = name_of(id).rfind("lantern_audio.", 0) == 0;
+    const Node *i = info(id);
+    if (!i) sure = false;
+    const std::string group = i ? i->group : "";
+    if (!audio && group.empty()) return parts;
+    for (auto &n : nodes) {
+        if (audio && n.second.name.rfind("lantern_audio.", 0) == 0) parts.insert(n.first);
+        if (group.empty()) continue;
+        const Node *other = info(n.first);
+        if (!other) sure = false;
+        else if (other->group == group) parts.insert(n.first);
+    }
+    return parts;
+}
+
+// Is Lantern Link's own sound in what node `id` plays?
+inline bool Watch::has_ours(std::uint32_t id, std::set<std::uint32_t> &seen, bool &sure) {
+    if (ours_by_name(id)) return true;
+    if (!seen.insert(id).second) return false;
+    const auto parts = together(id, sure);
+    for (auto &l : links)
+        if (parts.count(l.second.to) > 0 && l.second.from != me && has_ours(l.second.from, seen, sure)) return true;
+    return false;
+}
+
+// The ports to take what comes through the link `l` from, and the port each
+// plays into. Usually that's the app's own. When a program in between
+// (EasyEffects, or Lantern Audio) has Lantern Link's sound in it too, the apps
+// that play into that program are taken in its place, without its effects.
+inline void Watch::apps_behind(const Link &l, std::set<std::uint32_t> &seen, std::map<std::uint32_t, std::uint32_t> &out, bool &sure) {
+    auto from = nodes.find(l.from);
+    if (from == nodes.end() || ours_by_name(l.from) || l.from == me) return;
+    // (A microphone isn't something this PC plays.)
+    if (from->second.type.rfind("Audio/Source", 0) == 0) return;
+    std::set<std::uint32_t> been;
+    if (!has_ours(l.from, been, sure)) {
+        out[l.port] = l.to_port;
+        return;
+    }
+    if (!seen.insert(l.from).second) return;
+    const auto parts = together(l.from, sure);
+    for (std::uint32_t p : parts) seen.insert(p);
+    for (auto &at : links)
+        if (parts.count(at.second.to) > 0 && parts.count(at.second.from) == 0) apps_behind(at.second, seen, out, sure);
+}
+
 // Join this stream to every app that plays on the default output, and to no
 // other. What the apps play is taken before it gets there, so Lantern Link's
 // own sound, which plays there too, is never sent back as an echo.
@@ -590,24 +655,27 @@ inline void Watch::mirror() {
         if (me != PW_ID_ANY && p.second.node == me && p.second.in) mine_in[p.second.channel] = p.first;
     std::set<std::pair<std::uint32_t, std::uint32_t>> want;
     const bool known = synced && read && !now.out.empty() && !no_speakers() && mine_in.count("FL") && mine_in.count("FR");
+    bool sure = true;
     if (known) {
+        std::map<std::uint32_t, std::uint32_t> apps;
+        std::set<std::uint32_t> seen;
         for (auto &at : links) {
-            const Link &l = at.second;
-            auto to = nodes.find(l.to);
-            auto from = nodes.find(l.from);
-            if (to == nodes.end() || from == nodes.end() || to->second.name != now.out || to->second.type.rfind("Audio/Sink", 0) != 0) continue;
-            if (from->second.name.rfind("lantern_link.", 0) == 0) continue;
+            auto to = nodes.find(at.second.to);
+            if (to == nodes.end() || to->second.name != now.out || to->second.type.rfind("Audio/Sink", 0) != 0) continue;
+            apps_behind(at.second, seen, apps, sure);
+        }
+        for (auto &app : apps) {
             // By where it plays, else by what it is: the left ones, the right
             // ones, and all others (a middle, or just one) on both sides.
             auto side = [&](std::uint32_t id) {
                 auto p = ports.find(id);
                 return p == ports.end() ? std::string() : p->second.channel;
             };
-            std::string c = side(l.to_port);
-            if (c.empty() || c.rfind("AUX", 0) == 0) c = side(l.port);
+            std::string c = side(app.second);
+            if (c.empty() || c.rfind("AUX", 0) == 0) c = side(app.first);
             const bool left = c.size() > 1 && c.back() == 'L', right = c.size() > 1 && c.back() == 'R';
-            if (!right) want.insert({l.port, mine_in["FL"]});
-            if (!left) want.insert({l.port, mine_in["FR"]});
+            if (!right) want.insert({app.first, mine_in["FL"]});
+            if (!left) want.insert({app.first, mine_in["FR"]});
         }
     }
     for (auto at = made.begin(); at != made.end();) {
@@ -619,6 +687,8 @@ inline void Watch::mirror() {
         api().proxy_destroy(at->second);
         at = made.erase(at);
     }
+    // Not before it's clear what plays: the answer comes in a moment.
+    if (!sure) return;
     for (auto &w : want) {
         if (made.count(w) > 0) continue;
         const std::string from = std::to_string(w.first), to = std::to_string(w.second);

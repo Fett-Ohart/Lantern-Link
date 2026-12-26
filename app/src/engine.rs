@@ -47,6 +47,9 @@ mod files;
 mod video;
 pub use video::{Watched, picture};
 
+/// A moved slider is saved this long after its last move (1 s).
+const SAVE_SLIDER_US: u64 = 1_000_000;
+
 /// How often PCs at home are looked for.
 const FIND_EVERY_US: u64 = 3_000_000;
 /// A paired PC not heard from for this long counts as not on (paired PCs
@@ -237,6 +240,12 @@ struct State {
     /// Linux: this PC's speakers, for each PC whose sound plays there, and
     /// how loud it is right now (it comes up a little at a time).
     speakers: HashMap<LinkId, (Box<dyn SoundOut>, f32)>,
+    /// Linux: what plays there goes into Link's own device for another PC
+    /// (that device is the PC's main output), so nothing is played until the
+    /// person changes something.
+    plays_into_link: bool,
+    /// When a moved slider is saved (0: nothing to save).
+    save_at: u64,
     /// Looks after the ears: stops a PC's sound that runs away.
     loud: HashMap<LinkId, Loud>,
     /// Per paired PC: how many sound packets had come in, and when that
@@ -312,6 +321,7 @@ impl State {
     }
 
     fn save_pcs(&mut self) {
+        self.save_at = 0;
         if let Some(d) = &self.dir {
             let r = if self.blocked.pcs {
                 Err(std::io::ErrorKind::PermissionDenied.into())
@@ -339,6 +349,9 @@ impl State {
     }
 
     fn save_again(&mut self) {
+        if self.save_at != 0 && self.now() >= self.save_at {
+            self.save_pcs();
+        }
         if !(self.save_failed() || self.blocked.any())
             || self.now().saturating_sub(self.last_save_try) < SAVE_AGAIN_US
         {
@@ -995,12 +1008,42 @@ impl State {
             let heard: Vec<_> = fresh.iter().map(|(p, a)| (p.id, *a)).collect();
             answer_from(&heard, target, away, waited, &before).map(|i| fresh[i].0.clone())
         });
+        // Or a PC paired at home, which its key keeps at its home address:
+        // it answered from the address typed.
+        let known = |id: LinkId| self.saved.iter().any(|s| s.id() == id);
+        let hit = hit.or_else(|| {
+            let l = self.link.as_ref()?;
+            l.peers()
+                .into_iter()
+                .find(|p| known(p.id) && l.answered_from(p.id) == Some(target))
+        });
         if let Some(p) = hit {
-            if p.state == PeerState::Paired || self.saved.iter().any(|s| s.id() == p.id) {
-                self.fail_pairing(
-                    "That PC is already paired with this one. You'll find it under Your PCs.",
-                );
-                return;
+            let at_home = self
+                .link
+                .as_ref()
+                .and_then(|l| l.peer_addr(p.id))
+                .is_some_and(|a| lantern_link::net::allowed(a.ip()));
+            match self.saved.iter().find(|s| s.id() == p.id) {
+                Some(s) if away && !s.away => {
+                    if at_home && self.online(s) {
+                        self.fail_pairing("That PC is linked with this one at home right now, so it doesn't need the internet. Once one of them is in another home, connect here again.");
+                        return;
+                    }
+                    // That pairing only holds a home address. A new code
+                    // makes it one over the internet; until then nothing
+                    // about it changes.
+                    if let Some(l) = self.link.as_mut() {
+                        l.set_off(p.id, false);
+                        l.look_at(p.id, target);
+                    }
+                }
+                None if p.state != PeerState::Paired => {}
+                _ => {
+                    self.fail_pairing(
+                        "That PC is already paired with this one. You'll find it under Your PCs.",
+                    );
+                    return;
+                }
             }
             let away = self.pair.away;
             let name = clean_name(&p.name);
@@ -1037,7 +1080,7 @@ impl State {
                     "No PC answered at that address. {name} showed up on your home network meanwhile, so if that's the one, pair with it from \"PCs found at home\"."
                 )
             } else if self.pair.away {
-                "Lantern Link couldn't reach that PC. Check the address, and that Lantern Link is open on it. Over the internet, their router also has to let Lantern Link in (with UPnP on, or the port opened by hand).".into()
+                "Lantern Link couldn't reach that PC. Check the address, and that Lantern Link is open on it. Over the internet, their router also has to let Lantern Link in (with UPnP on, or the port opened by hand), and if it's a Windows PC, Windows Firewall has to allow Lantern Link there.".into()
             } else {
                 format!(
                     "Lantern Link couldn't reach that PC. Check the address, and that Lantern Link is open on it.{}",
@@ -1320,7 +1363,20 @@ impl State {
     /// Linux: whether this PC's sound plays on the speakers here. (Windows
     /// leaves Lantern Link out of everything you hear by itself.)
     fn heard_here(&self, pc: &SavedPc) -> bool {
-        self.plat != "windows" && pc.hear && pc.mode.receives() && !pc.paused && self.online(pc)
+        self.plat != "windows"
+            && pc.hear
+            && pc.mode.receives()
+            && !pc.paused
+            && self.online(pc)
+            && !self.plays_into_link
+            && !self.mix_goes_out()
+    }
+
+    /// Linux: a Lantern Audio mix is sent to some PC. What plays here may be
+    /// in that mix too, and can't be told apart in it.
+    fn mix_goes_out(&self) -> bool {
+        let sends = |p: &SavedPc| p.source == "lantern" && p.mode.sends() && !p.paused;
+        self.saved.iter().any(|p| sends(p) && self.online(p))
     }
 
     /// Whether the app has sound open right now (Windows).
@@ -1428,6 +1484,19 @@ impl State {
             }
             Some(_) => {
                 "Lantern Link's sound device isn't ready, so nothing plays. It keeps trying."
+            }
+            None if self.plat == "windows" || !pc.hear => "",
+            None if self.plays_into_link => {
+                "This PC's main output is Lantern Link's own device, so this sound would go back as an echo and isn't played here. Pick your speakers as the main output in this PC's sound settings, then turn this switch off and on."
+            }
+            None if self.mix_goes_out() => {
+                "Not played on this PC while a Lantern Audio mix is sent, because it could go back as an echo. Apps like OBS still get it."
+            }
+            None if self
+                .silent(&format!("speakers:{}", hex(&pc.id().0)))
+                .is_some() =>
+            {
+                "Lantern Link can't open this PC's speakers right now, so nothing plays. It keeps trying."
             }
             None => "",
         }
@@ -1609,6 +1678,10 @@ impl State {
             )
             .collect();
         for (k, why) in held {
+            if why == Held::Ours {
+                self.plays_into_link = true;
+                self.speakers.clear();
+            }
             self.silent_now(k, Some(why));
         }
         let outs = &self.outs;
@@ -2162,8 +2235,8 @@ impl State {
         );
         s += &format!("Pairing: {}\n", self.pair.key());
         s += &format!(
-            "Packets: {} sent, {} refused, {} from outside allowed networks, {} unreadable\n",
-            t.sent, t.refused, t.outside, t.malformed
+            "Packets: {} sent, {} refused, {} from outside allowed networks, {} unreadable, {} hellos from the internet\n",
+            t.sent, t.refused, t.outside, t.malformed, t.far_hellos
         );
         // Each paired PC as a number: no names, addresses or ids.
         for (i, p) in self.saved.iter().enumerate() {
@@ -2190,7 +2263,7 @@ impl State {
                     // Only known for sound that comes in here.
                     if t.stall_ms_max > 0.0 {
                         format!(
-                            ", held up on the way {} times lately, {:.0} ms at most",
+                            ", held up on the way {} times lately, once for {:.0} ms",
                             t.stalls, t.stall_ms_max
                         )
                     } else {
@@ -2622,6 +2695,8 @@ impl Engine {
             ins: HashMap::new(),
             outs: HashMap::new(),
             speakers: HashMap::new(),
+            plays_into_link: false,
+            save_at: 0,
             loud: HashMap::new(),
             heard: HashMap::new(),
             sound_live: false,
@@ -2779,10 +2854,17 @@ impl Engine {
                     if !(0.0..=1.0).contains(&level) {
                         return json!(false);
                     }
-                    change(s, &|p, _| {
-                        (p.hear, p.level) = (on, level as f32);
-                        true
-                    })
+                    let Some(id) = id_of(s, 0) else { return json!(false) };
+                    let later = s.now() + SAVE_SLIDER_US;
+                    let Some(p) = s.saved_mut(id) else { return json!(false) };
+                    let switched = p.hear != on;
+                    (p.hear, p.level) = (on, level as f32);
+                    if switched {
+                        s.plays_into_link = false;
+                    }
+                    // Saving waits for the disk, and a slider moves often.
+                    s.save_at = later;
+                    json!(true)
                 }
                 // No outputs to pick on Linux: sound settings do that.
                 "setOutput" if s.plat != "windows" => json!(false),
@@ -3080,6 +3162,9 @@ impl Engine {
         // Close the router's opening (if any), waiting for it since the app
         // is about to end, and Link's port.
         let (router, closing) = self.with(|s| {
+            if s.save_at != 0 {
+                s.save_pcs();
+            }
             s.video_goodbye(true);
             s.video.finish();
             s.say_goodbye(true);

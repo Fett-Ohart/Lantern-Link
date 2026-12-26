@@ -1600,8 +1600,10 @@ mod tests {
             i.report(5_000_000 + n as u64 * 20, 10_000_000);
             assert!(i.waiting_pieces <= MAX_WAITING_PIECES);
         }
-        // Without optimizing, 5 us each at most.
-        assert!(t.elapsed().as_millis() < 1500, "{:?}", t.elapsed());
+        // Without optimizing, 5 us each on an ordinary PC; shared build
+        // machines are much slower. Cost that grows with each piece would
+        // take minutes.
+        assert!(t.elapsed().as_secs() < 8, "{:?}", t.elapsed());
     }
 
     #[test]

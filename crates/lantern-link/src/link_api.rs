@@ -342,6 +342,9 @@ pub struct LinkTotals {
     /// Lantern Link packets from a copy that speaks another version of
     /// Link (an older or newer app), dropped unread.
     pub other_version: u64,
+    /// Hellos that came in from the open internet (another home), answered
+    /// or not: shows whether a PC there gets through to this one at all.
+    pub far_hellos: u64,
 }
 
 /// The interface every Link transport implements.
