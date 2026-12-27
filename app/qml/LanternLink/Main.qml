@@ -162,7 +162,7 @@ ApplicationWindow {
     function toggleFromTray() { if (inFront) hideToTray(); else showFromTray() }
     // Qt.exit, not Qt.quit: that may ask every window first, and one with
     // another PC's video says no to closing (it goes once watching ends).
-    function quitApp() { quitting = true; Qt.exit(0) }
+    function quitApp() { quitting = true; settingsPage.saveName(); Qt.exit(0) }
     function minimizeButton() { if (link.minimizeToTray && trayWorks) hideToTray(); else window.showMinimized() }
     function maximizeButton() { if (visibility === Window.Maximized) window.showNormal(); else window.showMaximized() }
     onClosing: (close) => {

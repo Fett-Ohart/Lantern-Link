@@ -2452,6 +2452,13 @@ impl App {
         self.set_text(f, n.as_str().unwrap_or(""));
     }
 
+    /// A name typed before switching to another program isn't lost when
+    /// Link closes.
+    fn commit_names(&mut self) {
+        self.commit_name(Field::WelcomeName);
+        self.commit_name(Field::SettingsName);
+    }
+
     fn go(&mut self, p: Page) {
         if p == self.page {
             return;
@@ -3935,8 +3942,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> is
             }
             WM_CLOSE => {
                 // (A name typed before switching to another program.)
-                app.commit_name(Field::WelcomeName);
-                app.commit_name(Field::SettingsName);
+                app.commit_names();
                 if app.tray_on && b(&app.snap, "closeToTray") {
                     app.hide_to_tray();
                 } else {
@@ -3988,6 +3994,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> is
             // router's opening is closed.
             WM_ENDSESSION => {
                 if w != 0 {
+                    app.commit_names();
                     app.engine.close();
                 }
                 0

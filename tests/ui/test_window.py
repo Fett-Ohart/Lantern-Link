@@ -505,6 +505,14 @@ class Window_(unittest.TestCase):
                 self.assertEqual(app().exec(), 0, "still running after 3 seconds")
                 late.stop()
 
+    def test_quitting_keeps_a_name_typed_before_leaving(self):
+        w = self.w
+        w.page(3)
+        box = w.find("settings:name")
+        box.setProperty("text", "Den PC"); box.setProperty("edited", True)
+        w.call(w.find("page:3"), "saveName")
+        self.assertEqual(w.link.property("name"), "Den PC")
+
     def test_a_paused_or_absent_pc_offers_no_video_buttons(self):
         w = self.w
         w.call(w.link, "videoStart", "p1", "screen", "s1")

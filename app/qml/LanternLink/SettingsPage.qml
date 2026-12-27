@@ -24,6 +24,8 @@ Page {
     // Set when another PC's request takes the window away mid-typing: the
     // name isn't saved then, and is still there to finish on coming back.
     property bool holdName: false
+    // Quitting saves a name typed before going to another app.
+    function saveName() { if (link && nameField.edited && nameField.text.trim() !== "") { link.rename(nameField.text.replace(/[\r\n\t\u0085\u2028\u2029]+/g, " ")); nameField.edited = false } }
     onVisibleChanged: { if (visible) holdName = false; else showReport = false }
     function focusName() { nameField.forceActiveFocus(); nameField.selectAll() }
 
