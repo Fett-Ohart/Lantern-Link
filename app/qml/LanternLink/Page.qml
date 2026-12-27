@@ -18,7 +18,8 @@ Flickable {
     clip: true
     boundsBehavior: Flickable.StopAtBounds
     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-    KeepFocusVisible { flick: pg }
+    KeepFocusVisible { id: keep; flick: pg }
+    Keys.onPressed: (e) => keep.scrollKey(e)
     Column {
         id: head
         x: 32; y: 28; width: pg.contentW; spacing: 4

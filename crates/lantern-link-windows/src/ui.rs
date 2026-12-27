@@ -14,13 +14,19 @@ use crate::icons::{self, Icon};
 use crate::router::RouterLook;
 use crate::settings::config_dir;
 use crate::sound::SoundSystem;
+use crate::video_window::VideoWindow;
 use lantern_link::net::HOME_PORT;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::net::SocketAddr;
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+
+#[path = "files_part.rs"]
+mod files_part;
+use files_part::{WM_APP_PICKED, WM_DROPFILES};
 
 type HWND = *mut c_void;
 type H = *mut c_void;
@@ -59,7 +65,7 @@ struct RECT {
 }
 
 #[repr(C)]
-struct MSG {
+pub(crate) struct MSG {
     hwnd: HWND,
     message: u32,
     wparam: usize,
@@ -70,7 +76,7 @@ struct MSG {
 }
 
 #[repr(C)]
-struct PAINTSTRUCT {
+pub(crate) struct PAINTSTRUCT {
     hdc: H,
     erase: i32,
     rc: RECT,
@@ -162,7 +168,9 @@ unsafe extern "system" {
     fn GetClipboardData(fmt: u32) -> H;
     fn CloseClipboard() -> i32;
     fn FlashWindow(h: HWND, invert: i32) -> i32;
+    fn FlashWindowEx(how: *const FLASHWINFO) -> i32;
     fn SetForegroundWindow(h: HWND) -> i32;
+    fn GetForegroundWindow() -> HWND;
     fn FindWindowW(class: *const u16, name: *const u16) -> HWND;
     fn DestroyWindow(h: HWND) -> i32;
     fn GetDC(h: HWND) -> H;
@@ -179,7 +187,7 @@ unsafe extern "system" {
     fn TrackMouseEvent(t: *mut TRACKMOUSEEVENT) -> i32;
     fn GetWindowRect(h: HWND, r: *mut RECT) -> i32;
     fn MonitorFromWindow(h: HWND, flags: u32) -> H;
-    fn GetMonitorInfoW(m: H, i: *mut MONITORINFO) -> i32;
+    fn GetMonitorInfoW(m: H, i: *mut crate::video_win::MonitorInfo) -> i32;
     fn MessageBoxW(h: HWND, text: *const u16, cap: *const u16, t: u32) -> i32;
 }
 
@@ -282,8 +290,11 @@ const WM_DPICHANGED: u32 = 0x2E0;
 const WM_APP_ENTER: u32 = 0x8001;
 /// The tray icon's clicks.
 const WM_APP_TRAY: u32 = 0x8002;
+const NIN_BALLOONUSERCLICK: u32 = 0x405;
 /// A second copy asks this one to show its window.
 const WM_APP_SHOW: u32 = 0x8003;
+/// The person closed a video window; the number says which.
+const WM_APP_UNWATCH: u32 = 0x8004;
 const WM_LBUTTONUP_: u32 = 0x202;
 const WM_LBUTTONDBLCLK: u32 = 0x203;
 const WM_RBUTTONUP: u32 = 0x205;
@@ -302,6 +313,8 @@ const TPM_RIGHTBUTTON: u32 = 2;
 const EM_SETSEL: u32 = 0xB1;
 const EM_REPLACESEL: u32 = 0xC2;
 const EM_SETLIMITTEXT: u32 = 0xC5;
+/// Set while a pairing question takes the page from a half-typed name.
+static HOLD_NAME: AtomicBool = AtomicBool::new(false);
 const EM_SETCUEBANNER: u32 = 0x1501;
 const EN_SETFOCUS: u16 = 0x100;
 const EN_KILLFOCUS: u16 = 0x200;
@@ -358,6 +371,7 @@ const METER_HI: u32 = 0xffff5fd2;
 const CAP: u32 = 0xffffffff;
 const OK: u32 = 0xff4dffb5;
 const WARN: u32 = 0xffffb547;
+const DANGER: u32 = 0xffff4f7b;
 /// Text boxes are Windows' own and need a solid color behind them.
 const FIELD: u32 = 0xff151a38;
 const RADIUS: f32 = 16.0;
@@ -420,11 +434,14 @@ const FIELDS: [Field; 5] = [
 #[derive(Clone, Debug)]
 enum Act {
     Nav(Page),
+    /// To the files that wait for an answer.
+    Waiting,
     Home(bool),
     Lock(bool),
     Away(bool),
     Login(bool),
     CloseTray(bool),
+    VideoCard(bool),
     MinTray(bool),
     Rename,
     AddPc,
@@ -435,9 +452,25 @@ enum Act {
     App(String),
     Pause(String, bool),
     PlayAgain(String),
+    /// Pick what to show ("" puts it away again).
+    ShowKind(String, String),
+    ShowThing(String),
+    ShowStart(String),
+    ShowStop(String),
+    ShowStopAll,
+    ShowQuality(String, u64, u64, bool),
+    Watch(String, bool),
+    PickFiles(String),
+    /// A button about files, and what it was shown for.
+    Files(String, files_part::Do, String),
+    PickFolder,
+    UseDownloads,
+    /// "Make a new key" for a damaged one: ask, go ahead, or leave it.
+    NewKey,
+    NewKeyYes,
+    NewKeyNo,
     Remove(String),
     RemoveYes(String),
-    NewKeyYes,
     Keep,
     Info(String),
     Pair(String),
@@ -451,6 +484,8 @@ enum Act {
     ConnectTheirs,
     GetStarted,
     Report,
+    /// "Check for updates", then "Open the download page".
+    News,
     Focus(Field),
 }
 
@@ -462,7 +497,6 @@ enum Tone {
 }
 
 /// What `confirm` holds while a new key is asked about (never a PC's id).
-const NEW_KEY: &str = "new key";
 
 /// A PC's name as shown; a missing one reads "the other PC".
 fn pc_name(v: &Value) -> String {
@@ -547,7 +581,7 @@ fn it_uses_the_port_other_copies_do() {
     assert_eq!(HOME_PORT, 47801);
     assert!(o.bind.ends_with(":47801") && o.router_port == 47801);
     assert!(o.find_at.iter().all(|a| a.port() == 47801));
-    assert!(REFUSED.contains("port 47801 (UDP)"));
+    assert!(REFUSED.contains("port 47801 (UDP)") && SILENT.contains("port 47801 (UDP)"));
 }
 
 #[cfg(test)]
@@ -642,7 +676,11 @@ struct Ctx<'a> {
     pinned: Option<&'a str>,
     hits: Vec<(RectF, Act)>,
     fields: Vec<(Field, RectF)>,
+    /// The cards files can be dropped on.
+    drops: Vec<(RectF, String)>,
     bubble: Option<(RectF, String)>,
+    /// Where a question about files is.
+    asks_at: Option<f32>,
 }
 
 impl Ctx<'_> {
@@ -653,7 +691,11 @@ impl Ctx<'_> {
     }
 
     fn hit(&mut self, r: RectF, a: Act) {
-        if self.draw {
+        // Only what can be seen: not what's scrolled under a bar at the top.
+        let (x, y) = (r.x.max(self.clip.x), r.y.max(self.clip.y));
+        let (right, bottom) = (r.right().min(self.clip.right()), r.bottom().min(self.clip.bottom()));
+        if self.draw && right > x && bottom > y {
+            let r = RectF::new(x, y, right - x, bottom - y);
             self.hits.push((r, a));
         }
     }
@@ -1004,7 +1046,11 @@ impl Ctx<'_> {
 struct View<'a> {
     s: &'a Value,
     levels: &'a Value,
+    setup: &'a Setup,
+    /// What was wrong with files for a PC (its id).
+    files_problem: &'a (String, String),
     confirm: Option<&'a str>,
+    ask_key: bool,
     show_address: bool,
     show_report: bool,
     report: &'a str,
@@ -1043,7 +1089,7 @@ fn welcome(c: &mut Ctx, v: &View, logo: Option<&Picture>, x0: f32, y0: f32, avai
         Align::Center,
     );
     y += 40.0 + 18.0;
-    let sub = "Send sound between your PCs, privately and with very little delay. It works with any sound: a game, music, a microphone or a whole PC. No special gear needed.";
+    let sub = "Send sound, video and files between your PCs, privately and with very little delay. It works with any sound: a game, music, a microphone or a whole PC. You can also show a screen, a window or a camera. No special gear needed.";
     let sh = c.c.measure_wrapped(sub, w, 15.0, Weight::Regular);
     if c.draw {
         c.c.text(
@@ -1102,6 +1148,8 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
     let id = s_of(p, "id");
     let name = pc_name(&p["name"]);
     let online = b(p, "online");
+    // It was there a moment ago and doesn't answer right now.
+    let quiet = b(p, "quiet");
     let paused = b(p, "paused");
     let mode = match s_of(p, "mode") {
         "" => "off".to_string(),
@@ -1122,7 +1170,7 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
         !b(s, "homeOn")
     };
     let lv = |i: usize| v.levels[&id][i].as_f64().unwrap_or(0.0) as f32;
-    c.card(x, y, w, &mut |c, x, y, w| {
+    let h = c.card(x, y, w, &mut |c, x, y, w| {
         let mut cy = y;
         let metered = online && !paused && mode != "off";
         let mw = if metered { (w / 4.0).clamp(80.0, 200.0) } else { 0.0 };
@@ -1144,23 +1192,31 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
             }
         } else if paused {
             "Paused"
+        } else if quiet {
+            "Trying to reach it..."
         } else {
             "● Connected"
         };
         let sw = c.width(state, 13.0, Weight::Regular);
-        c.line(state, x + 38.0, cy, (w - 38.0).min(sw + 4.0), 20.0, 13.0, Weight::Regular, if online && !paused { OK } else { DIM }, Align::Left);
-        if online && !paused {
+        c.line(state, x + 38.0, cy, (w - 38.0).min(sw + 4.0), 20.0, 13.0, Weight::Regular, if online && !paused && !quiet { OK } else { DIM }, Align::Left);
+        if online && !paused && !quiet {
             let locked = p["locked"].as_bool().unwrap_or(b(s, "lockOn") || away);
+            // The delay only means something while sound comes in.
+            let delay = if b(p, "flowing") { format!(" · delay {} ms", p["delayMs"].as_i64().unwrap_or(0)) } else { String::new() };
             let lock = format!(
-                "  {}{} · delay {} ms",
+                "  {}{}{delay}",
                 if locked { "Locked" } else { "Not locked" },
                 if away { " · over the internet" } else { "" },
-                p["delayMs"].as_i64().unwrap_or(0)
             );
             c.line(&lock, x + 38.0 + sw, cy, (w - 38.0 - sw).max(0.0), 20.0, 13.0, Weight::Regular, DIM, Align::Left);
         }
         cy += 20.0 + 14.0;
+        cy += files_part::from_it(c, v, p, x, cy, w);
         let lx = x + LABEL_W + 8.0;
+        let twin = s_of(p, "twin");
+        if !online && !twin.is_empty() {
+            cy += c.note(&format!("This looks like the same PC as {}, paired another time. If you don't use this one any more, remove it here.", pc_name(&p["twin"])), "", Tone::Plain, x, cy, w.min(600.0), 13.0) + 14.0;
+        }
         // (Off ends the connection, so the choice has to stay to come back.)
         if online || (mode == "off" && !kind_off) {
             c.line("This PC", x, cy, LABEL_W, 36.0, 13.0, Weight::Regular, DIM, Align::Left);
@@ -1170,6 +1226,11 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
             let help = format!("Pick whether this PC sends its sound to {name}, plays the sound it sends, or both at once. Off ends the connection to that PC. It stays paired and doesn't come back by itself.");
             c.info(&format!("direction:{id}"), &help, ex + 8.0, cy + h - 27.0);
             cy += h + 14.0;
+            // This PC sends, but the other one isn't set to play it.
+            if online && sending && !paused && p["theyPlay"] == false {
+                let note = format!("{name} isn't playing this PC's sound right now. To hear it there, open Lantern Link on {name} and set This PC to Receives from it or Both. Check it isn't paused there too.");
+                cy += c.note(&note, "", Tone::Plain, lx, cy, (w - LABEL_W - 8.0).min(600.0), 13.0) + 14.0;
+            }
             if online && sending {
                 c.line("Send", x, cy, LABEL_W, 36.0, 13.0, Weight::Regular, DIM, Align::Left);
                 let sources = [("all", "Everything you hear"), ("apps", "One app"), ("mic", "A microphone")];
@@ -1243,6 +1304,10 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
                 cy += c.note("Pick where this PC plays the sound. For OBS, pick a virtual cable.", "", Tone::Plain, lx, cy, (w - LABEL_W - 8.0).min(600.0), 13.0) + 14.0;
             }
         }
+        if online && !paused {
+            cy += video_part(c, v, p, &name, x, cy, w);
+        }
+        cy += files_part::to_it(c, v, p, &name, x, cy, w);
         let mut bx = lx;
         if online {
             bx += c.pill(if paused { "Resume" } else { "Pause" }, if paused { "play" } else { "pause" }, false, bx, cy, 36.0, Act::Pause(id.to_string(), !paused)) + 8.0;
@@ -1257,7 +1322,430 @@ fn peer_card(c: &mut Ctx, v: &View, p: &Value, x: f32, y: f32, w: f32) -> f32 {
             cy += 36.0;
         }
         cy - y
-    })
+    });
+    if c.draw {
+        c.drops.push((RectF::new(x, y, w, h), id.to_string()));
+    }
+    h
+}
+
+/// What's being picked to show to a PC.
+#[derive(Default)]
+struct Setup {
+    pc: String,
+    kind: String,
+    thing: String,
+    things: Value,
+    problem: String,
+    /// What was picked has gone. Nothing takes its place by itself: the
+    /// wrong thing would be shown.
+    lost: bool,
+}
+
+impl Setup {
+    /// A new list came: keep what's picked, or start with the first.
+    fn keep(&mut self) {
+        let l = self.list();
+        if l.iter().any(|(id, _)| *id == self.thing) {
+            return;
+        }
+        self.lost |= !self.thing.is_empty();
+        self.thing = match l.first() {
+            Some((id, _)) if !self.lost => id.clone(),
+            _ => String::new(),
+        };
+    }
+
+    /// The list for the kind being picked.
+    fn list(&self) -> Vec<(String, String)> {
+        let k = match self.kind.as_str() {
+            "screen" => "screens",
+            "window" => "windows",
+            "camera" => "cameras",
+            _ => return Vec::new(),
+        };
+        self.things[k]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|t| (sv(t, "id").to_string(), sv(t, "label").to_string()))
+            .collect()
+    }
+
+    /// The entry picked, if it's still there.
+    fn picked(&self) -> Option<(String, String)> {
+        self.list().into_iter().find(|(id, _)| *id == self.thing)
+    }
+}
+
+/// "its screen", "your camera", "a window".
+fn thing_words(what: &str, mine: bool) -> &'static str {
+    match (what, mine) {
+        ("camera", true) => "your camera",
+        ("camera", false) => "its camera",
+        ("window", _) => "a window",
+        (_, true) => "your screen",
+        (_, false) => "its screen",
+    }
+}
+
+/// The video part of a PC's card: what that PC shows, and showing it
+/// something. Returns its height.
+fn video_part(c: &mut Ctx, v: &View, p: &Value, name: &str, x: f32, y: f32, w: f32) -> f32 {
+    let vid = &p["video"];
+    let id = s_of(p, "id").to_string();
+    let lx = x + LABEL_W + 8.0;
+    let lw = w - LABEL_W - 8.0;
+    let mut cy = y;
+    let label = |c: &mut Ctx, cy: f32| {
+        c.line(
+            "Video",
+            x,
+            cy,
+            LABEL_W,
+            36.0,
+            13.0,
+            Weight::Regular,
+            DIM,
+            Align::Left,
+        );
+    };
+    let offered = s_of(vid, "offered");
+    let mut labelled = false;
+    if !offered.is_empty() {
+        label(c, cy);
+        labelled = true;
+        let t = format!("{name} is showing {}", thing_words(offered, false));
+        let watching = b(vid, "watching");
+        let btn = if watching { "Stop watching" } else { "Watch" };
+        let bw = c.width(btn, 13.0, Weight::SemiBold) + 56.0;
+        let tw = c.width(&t, 13.0, Weight::Regular) + 4.0;
+        let one = tw + 8.0 + bw <= lw;
+        c.line(
+            &t,
+            lx,
+            cy,
+            tw.min(lw),
+            36.0,
+            13.0,
+            Weight::Regular,
+            TEXT,
+            Align::Left,
+        );
+        let (bx, by) = if one {
+            (lx + tw + 8.0, cy)
+        } else {
+            (lx, cy + 40.0)
+        };
+        c.pill(
+            btn,
+            if watching { "eye-off" } else { "eye" },
+            !watching,
+            bx,
+            by,
+            36.0,
+            Act::Watch(id.clone(), !watching),
+        );
+        cy = by + 36.0 + 10.0;
+        if watching {
+            cy += c.note(
+                "For OBS, add a window capture and pick the video's window.",
+                "",
+                Tone::Plain,
+                lx,
+                cy,
+                lw.min(600.0),
+                13.0,
+            ) + 10.0;
+        }
+    }
+    let out = s_of(vid, "out");
+    let setup = (v.setup.pc == id && out.is_empty()).then_some(v.setup);
+    if !b(vid, "can") && out.is_empty() {
+        if labelled || !b(vid, "old") {
+            return cy + 4.0 - y;
+        }
+        return c.note(
+            &format!("To show video to {name}, update Lantern Link or Lantern Audio there."),
+            "",
+            Tone::Plain,
+            lx,
+            cy,
+            lw.min(600.0),
+            12.0,
+        ) + 14.0;
+    }
+    if !labelled {
+        label(c, cy);
+    }
+    if out.is_empty() {
+        let kinds = [
+            ("screen", "Show a screen"),
+            ("window", "Show a window"),
+            ("camera", "Show a camera"),
+        ];
+        let kind = setup.map_or("", |s| s.kind.as_str());
+        if offered.is_empty() && kind.is_empty() {
+            cy += c.note(&format!("{name} isn't showing anything right now. To see it here, start it on that PC. These buttons show this PC over there:"), "", Tone::Plain, lx, cy, lw.min(600.0), 12.0) + 8.0;
+        }
+        let (h, ex) = c.choice(&kinds, kind, lx, cy, lw - 32.0, &|k| {
+            Act::ShowKind(id.clone(), k.into())
+        });
+        c.info(&format!("video:{id}"), &format!("Lets someone at {name} see a screen, one window or a camera of this PC, beside the sound. Nothing is sent until you press Start showing here and Watch is pressed there. It goes straight to that PC, always locked. New, and not yet tried on many PCs."), ex + 8.0, cy + h - 27.0);
+        cy += h + 10.0;
+        let why = match setup {
+            Some(s) if !s.problem.is_empty() => s.problem.as_str(),
+            _ => s_of(vid, "note"),
+        };
+        if !why.is_empty() {
+            cy += c.note(why, "warn", Tone::Warn, lx, cy, lw.min(600.0), 13.0) + 10.0;
+        }
+        let Some(s) = setup.filter(|s| !s.kind.is_empty()) else {
+            return cy + 4.0 - y;
+        };
+        let picked = s.picked();
+        let some = !s.list().is_empty();
+        if some {
+            let l = picked.as_ref().map_or("Pick again", |(_, l)| l.as_str());
+            c.pick(l, lx, cy, lw.min(420.0), Act::ShowThing(id.clone()));
+            cy += 34.0 + 10.0;
+        }
+        if some && picked.is_none() && s.lost {
+            let t = "The one you picked isn't there any more. Pick again.";
+            cy += c.note(t, "warn", Tone::Warn, lx, cy, lw.min(600.0), 13.0) + 10.0;
+        }
+        let about = match (b(&s.things, "ready"), some, s.kind.as_str()) {
+            (false, ..) => "Looking for what can be shown...",
+            (_, false, "camera") => "No camera was found. Plug one in and it shows up here.",
+            (_, false, "window") => "No open window was found. Open one and it shows up here.",
+            (_, false, _) => "This PC's screens can't be read.",
+            (_, _, "camera") => "The picture from that camera can be seen there until you stop.",
+            (_, _, "window") => "Only that window is shown, even when another one covers it.",
+            _ => {
+                "Everything on that screen can be seen there, private messages too, until you stop."
+            }
+        };
+        cy += c.note(about, "", Tone::Plain, lx, cy, lw.min(600.0), 13.0) + 12.0;
+        if picked.is_some() {
+            let t = "Nothing is shown yet. Press Start showing to begin.";
+            cy += c.text(t, lx, cy, lw.min(600.0), 14.0, Weight::Bold, TEXT) + 12.0;
+        }
+        let mut bx = lx;
+        if picked.is_some() {
+            bx += c.pill(
+                "Start showing",
+                "play",
+                true,
+                bx,
+                cy,
+                36.0,
+                Act::ShowStart(id.clone()),
+            ) + 8.0;
+        }
+        c.pill(
+            "Never mind",
+            "",
+            false,
+            bx,
+            cy,
+            36.0,
+            Act::ShowKind(id.clone(), String::new()),
+        );
+        cy += 36.0 + 12.0;
+    } else {
+        let what = match s_of(vid, "words") {
+            "" => thing_words(s_of(vid, "what"), true),
+            w => w,
+        };
+        let n = |k: &str| vid[k].as_u64().unwrap_or(0);
+        let t = match out {
+            "opening" => format!("Starting to show {what}"),
+            _ if b(p, "quiet") => format!("Showing {what} · trying to reach {name}"),
+            "waiting" => format!("Showing {what} · nobody has pressed Watch there yet"),
+            _ if n("w") > 0 => format!(
+                "Showing {what} · {} x {}, {} a second{}",
+                n("w"),
+                n("h"),
+                n("fps"),
+                if vid["card"] == true {
+                    " · by the graphics card"
+                } else {
+                    ""
+                }
+            ),
+            _ => format!("Showing {what}"),
+        };
+        if c.draw {
+            c.c.dot(lx + 5.0, cy + 18.0, 5.0, DANGER);
+        }
+        let tw = c.width(&t, 13.0, Weight::Regular) + 4.0;
+        let bw = c.width("Stop showing", 13.0, Weight::SemiBold) + 56.0;
+        c.line(
+            &t,
+            lx + 18.0,
+            cy,
+            tw.min(lw - 18.0),
+            36.0,
+            13.0,
+            Weight::Regular,
+            TEXT,
+            Align::Left,
+        );
+        let (bx, by) = if 18.0 + tw + 8.0 + bw <= lw {
+            (lx + 18.0 + tw + 8.0, cy)
+        } else {
+            (lx, cy + 40.0)
+        };
+        c.pill(
+            "Stop showing",
+            "eye-off",
+            false,
+            bx,
+            by,
+            36.0,
+            Act::ShowStop(id.clone()),
+        );
+        cy = by + 36.0 + 10.0;
+        if b(vid, "hidden") && s_of(vid, "out") == "on" {
+            let t = format!(
+                "That window is minimized, so {name} sees nothing new. Open it again to go on."
+            );
+            cy += c.note(&t, "warn", Tone::Warn, lx, cy, lw.min(600.0), 13.0) + 10.0;
+        }
+        if b(vid, "less") {
+            cy += c.note(
+                "Made smaller or slower for now, so it keeps up with the network and this PC.",
+                "",
+                Tone::Plain,
+                lx,
+                cy,
+                lw.min(600.0),
+                12.0,
+            ) + 10.0;
+        }
+    }
+    // How it should look: before and while it's shown.
+    let (rows, rate, sharp) = (
+        vid["rows"].as_u64().unwrap_or(1080),
+        vid["rate"].as_u64().unwrap_or(60),
+        b(vid, "sharp"),
+    );
+    let sx = lx + 72.0;
+    let sw = lw - 72.0 - 32.0;
+    let row = |c: &mut Ctx,
+               cy: &mut f32,
+               label: &str,
+               opts: &[(&str, &str)],
+               value: &str,
+               mk: &dyn Fn(&str) -> Act,
+               key: &str,
+               help: &str| {
+        c.line(
+            label,
+            lx,
+            *cy,
+            64.0,
+            36.0,
+            13.0,
+            Weight::Regular,
+            DIM,
+            Align::Left,
+        );
+        let (h, ex) = c.choice(opts, value, sx, *cy, sw, mk);
+        c.info(&format!("{key}:{id}"), help, ex + 8.0, *cy + h - 27.0);
+        *cy += h + 8.0;
+    };
+    row(
+        c,
+        &mut cy,
+        "Best for",
+        &[("motion", "Games and video"), ("sharp", "Text and desktop")],
+        if sharp { "sharp" } else { "motion" },
+        &|k| Act::ShowQuality(id.clone(), rows, rate, k == "sharp"),
+        "videofor",
+        "When the network is slow, Games and video keeps the movement smooth and lets the picture get softer. Text and desktop keeps small letters sharp and lets it move less smoothly.",
+    );
+    row(
+        c,
+        &mut cy,
+        "Size",
+        &[
+            ("720", "720p"),
+            ("1080", "1080p"),
+            ("1440", "1440p"),
+            ("2160", "4K"),
+        ],
+        &rows.to_string(),
+        &|k| Act::ShowQuality(id.clone(), k.parse().unwrap_or(1080), rate, sharp),
+        "videosize",
+        "The largest picture to send. 1080p suits most PCs. Larger ones look sharper but work both PCs and the network harder. Lantern Link makes it smaller by itself when it has to.",
+    );
+    if s_of(vid, "out") == "on" && b(vid, "enough") {
+        let what = match s_of(vid, "what") {
+            "" => "screen",
+            w => w,
+        };
+        let t = format!(
+            "Your {what} is {} x {}, so the picture doesn't get larger than that.",
+            vid["wholeW"], vid["wholeH"]
+        );
+        cy += c.note(&t, "", Tone::Plain, sx, cy, sw.min(520.0), 12.0) + 8.0;
+    }
+    row(
+        c,
+        &mut cy,
+        "Speed",
+        &[("30", "30 a second"), ("60", "60 a second")],
+        &rate.to_string(),
+        &|k| Act::ShowQuality(id.clone(), rows, k.parse().unwrap_or(60), sharp),
+        "videorate",
+        "How many pictures are sent each second. 60 moves more smoothly, 30 is easier on both PCs.",
+    );
+    cy + 6.0 - y
+}
+
+/// What this PC shows right now, in one line; "" when nothing.
+/// Files from other PCs that wait for a yes or no, in words, or "".
+fn waiting_text(s: &Value) -> String {
+    let list: Vec<&str> = s["peers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| &p["files"]["into"])
+        .filter(|f| sv(f, "state") == "asking")
+        .map(|f| sv(f, "title"))
+        .collect();
+    match list.as_slice() {
+        [] => String::new(),
+        [""] => "A file is waiting for your answer".into(),
+        [one] => one.to_string(),
+        more => format!("Files from {} PCs are waiting for your answer", more.len()),
+    }
+}
+
+fn showing_text(s: &Value, named: bool) -> String {
+    let list: Vec<&Value> = s["peers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| !sv(&p["video"], "out").is_empty())
+        .collect();
+    match list.as_slice() {
+        [] => String::new(),
+        [p] => {
+            let start = if sv(&p["video"], "out") == "opening" {
+                "Starting to show"
+            } else {
+                "Showing"
+            };
+            let what = match sv(&p["video"], "words") {
+                w if named && !w.is_empty() => w,
+                _ => thing_words(sv(&p["video"], "what"), true),
+            };
+            format!("{start} {what} to {}", pc_name(&p["name"]))
+        }
+        more => format!("Showing video to {} PCs", more.len()),
+    }
 }
 
 fn s_of<'v>(v: &'v Value, k: &str) -> &'v str {
@@ -1270,7 +1758,7 @@ fn pcs_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
         + page_head(
             c,
             "Your PCs",
-            "Send sound between your PCs. You pair each PC once with a code.",
+            "Send sound, video and files between your PCs. You pair each PC once with a code.",
             x,
             y0,
             w,
@@ -1308,32 +1796,24 @@ fn pcs_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
     if !trouble.is_empty() {
         y += c.note(trouble, "warn", Tone::Warn, x, y, w, 13.0) + 18.0;
     }
+    // The key file is damaged: a new key is the way out. It always asks
+    // first, because every pairing goes with the old one.
     if b(s, "keyDamaged") {
-        y -= 6.0;
-        if v.confirm == Some(NEW_KEY) {
-            y += c.text(
-                "Make a new key? Every PC you paired has to be paired again with a new code.",
-                x,
-                y,
-                w,
-                13.0,
-                Weight::Regular,
-                TEXT,
-            ) + 10.0;
-            let bw = c.pill("Make a new key", "", true, x, y, 36.0, Act::NewKeyYes);
-            c.pill("Not now", "", false, x + bw + 10.0, y, 36.0, Act::Keep);
+        y += if v.ask_key {
+            c.card(x, y, w, &mut |c, x, y, w| {
+                let mut cy = y;
+                c.line("Make a new key?", x, cy, w, 24.0, 16.0, Weight::Bold, TEXT, Align::Left);
+                cy += 24.0 + 12.0;
+                cy += c.note("Your paired PCs won't know this PC any more. This list is cleared, and you pair each one again with a six-digit code. On those PCs, remove the old entry for this PC.", "", Tone::Plain, x, cy, w, 13.0) + 12.0;
+                let bw = c.pill("Make a new key", "", true, x, cy, 36.0, Act::NewKeyYes);
+                c.pill("Not now", "", false, x + bw + 10.0, cy, 36.0, Act::NewKeyNo);
+                cy + 36.0 - y
+            })
         } else {
-            c.pill(
-                "Make a new key",
-                "",
-                false,
-                x,
-                y,
-                36.0,
-                Act::Remove(NEW_KEY.into()),
-            );
-        }
-        y += 36.0 + 18.0;
+            let bw = c.pill("Make a new key", "", false, x, y, 36.0, Act::NewKey);
+            c.info("newkey", "Each PC has its own secret key, made the first time Lantern Link starts. Your other PCs know this PC by it, and it locks the sound between you.", x + bw + 10.0, y + 9.0);
+            36.0
+        } + 18.0;
     }
     if s["soundWorks"] == json!(false) {
         y += c.note(
@@ -1366,7 +1846,7 @@ fn pcs_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
             );
             cy += 24.0 + 12.0;
             cy += c.note(
-                "Open Lantern Link on your other PC, then pair the two with a six-digit code.",
+                "Open Lantern Link on your other PC (or turn on Link in Lantern Audio there), then pair the two with a six-digit code.",
                 "",
                 Tone::Plain,
                 x,
@@ -1391,7 +1871,7 @@ fn pcs_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
     let note = if lock {
         "Only the PCs you paired with can hear the sound. Pairing and keys are always locked."
     } else {
-        "Sound to a PC at home goes unlocked once that PC turns this off too. Pairing and keys are still locked, and sound over the internet is always locked. Turn this back on when you're done."
+        "Sound to a PC at home goes unlocked once that PC turns this off too. Pairing and keys are still locked, and sound over the internet is always locked, and so is all video. Turn this back on when you're done."
     };
     y += c.note(
         note,
@@ -1428,11 +1908,15 @@ fn add_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
                 let mut cy = y;
                 cy += c.text(&format!("Pair with {with}"), x, cy, w, 15.0, Weight::Bold, TEXT) + 14.0;
                 let line = if reaching {
-                    format!("Reaching {with}. Check that Lantern Link is open there.")
+                    format!("Reaching {with}. Check that Lantern Link is open there, or turned on in Lantern Audio.")
                 } else {
-                    format!("Type this code on {with}:")
+                    format!("Go to {with} and type this code there:")
                 };
-                cy += c.text(&line, x, cy, w, 13.0, Weight::Regular, DIM) + 14.0;
+                cy += if reaching {
+                    c.text(&line, x, cy, w, 13.0, Weight::Regular, DIM)
+                } else {
+                    c.text(&line, x, cy, w, 22.0, Weight::Bold, TEXT)
+                } + 14.0;
                 if !reaching {
                     let shown = if code.len() == 6 { format!("{} {}", &code[..3], &code[3..]) } else { code.clone() };
                     c.line(&shown, x, cy, w, 54.0, 40.0, Weight::Bold, ACCENT, Align::Left);
@@ -1451,7 +1935,7 @@ fn add_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
                 let mut cy = y;
                 let who = if with == "the other PC" { "The other PC" } else { &with };
                 cy += c.text(&format!("{who} wants to pair with this PC"), x, cy, w, 15.0, Weight::Bold, TEXT) + 14.0;
-                cy += c.text(&format!("Type the code shown on {with}:"), x, cy, w, 13.0, Weight::Regular, DIM) + 14.0;
+                cy += c.text(&format!("Look at {with} and type the code it shows here:"), x, cy, w, 22.0, Weight::Bold, TEXT) + 14.0;
                 c.field(Field::Code, x, cy, 240.0_f32.min(w), 54.0);
                 cy += 54.0 + 14.0;
                 cy += c.note(&format!("If you didn't start pairing on that PC, press Not now. Type only the code Lantern Link shows on your other PC's own screen. It's good for one try and works for {left} more."), "", Tone::Plain, x, cy, w, 13.0) + 14.0;
@@ -1508,7 +1992,7 @@ fn add_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
                 }
                 if home {
                     let lead = if found.is_empty() { "No other PCs found yet." } else { "Don't see it?" };
-                    cy += c.note(&format!("{lead} Open Lantern Link on that PC and check it's on the same home network. In Windows, that network has to be set to Private (Settings, Network & internet), on both PCs. Or type its address on your home network:"), "", Tone::Plain, x, cy, w, 13.0) + 14.0;
+                    cy += c.note(&format!("{lead} Open Lantern Link on that PC (or turn on Link in Lantern Audio there) and check it's on the same home network. In Windows, that network has to be set to Private (Settings, Network & internet), on both PCs. Or type its address on your home network:"), "", Tone::Plain, x, cy, w, 13.0) + 14.0;
                     c.field(Field::Address, x, cy, 260.0_f32.min(w - 110.0), 38.0);
                     c.pill("Connect", "", false, x + 260.0_f32.min(w - 110.0) + 8.0, cy + 1.0, 36.0, Act::Connect);
                     cy += 38.0 + 14.0;
@@ -1607,13 +2091,15 @@ fn away_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
                 cy - y
             }) + 18.0;
         }
-        "refused" | "taken" => {
+        "refused" | "silent" | "taken" => {
             let taken = router == "taken";
             y += c.card(x, y, w, &mut |c, x, y, w| {
                 let mut cy = y;
                 let (what, how) = if taken {
                     ("Your router's way in for Lantern Link is already open to another PC in your home, so PCs in other homes can't reach this one yet.",
                      "Only one PC in a home can be reached this way at a time. To use this one, turn off \"Link with a PC in another home\" on the other PC, and this PC takes over the way in by itself in about a minute. Or, if the other home's router opens the way in, connect to them below.")
+                } else if router == "silent" {
+                    ("Your router didn't answer, so PCs in other homes can't reach this one yet.", SILENT)
                 } else {
                     ("Your router didn't open the way in, so PCs in other homes can't reach this one yet.", REFUSED)
                 };
@@ -1658,6 +2144,9 @@ fn away_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
     y + 22.0 - y0
 }
 
+/// The same words as in SettingsPage.qml.
+const CARD_HELP: &str = "Newer graphics cards can make AV1 video, which looks better at the same speed and leaves the processor free for games. Lantern Link tests the card for a moment first and uses the processor when the test fails or the other PC can't show AV1. It's new and hasn't been tried on many cards, so turn it off if the video looks wrong.";
+
 fn settings_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
     let s = v.s;
     let mut y = y0 + page_head(c, "Settings", "", x, y0, w);
@@ -1691,6 +2180,96 @@ fn settings_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
             "Windows' tray isn't there right now, so Close quits Lantern Link and stops all sound."
         };
         cy += c.note(note, "", Tone::Plain, x, cy, w, 13.0);
+        cy - y
+    }) + 18.0;
+    y += c.card(x, y, w, &mut |c, x, y, w| {
+        let mut cy = y;
+        let own = sv(s, "filesFolder");
+        let place = if own.is_empty() {
+            "\"Lantern Link\" in your Downloads"
+        } else {
+            own
+        };
+        c.line(
+            "Files from your PCs",
+            x,
+            cy,
+            w,
+            22.0,
+            15.0,
+            Weight::Bold,
+            TEXT,
+            Align::Left,
+        );
+        cy += 22.0 + 10.0;
+        cy += c.text(place, x, cy, w, 14.0, Weight::Regular, TEXT) + 10.0;
+        let bw = c.pill("Pick a folder...", "", false, x, cy, 36.0, Act::PickFolder);
+        if !own.is_empty() {
+            let bx = x + bw + 8.0;
+            c.pill("Use Downloads", "", false, bx, cy, 36.0, Act::UseDownloads);
+        }
+        cy += 36.0 + 10.0;
+        let t = "Files you say yes to go there. Lantern Link still asks every time.";
+        cy += c.note(t, "", Tone::Plain, x, cy, w, 13.0);
+        cy - y
+    }) + 18.0;
+    if b(s, "videoCardThere") {
+        y += c.card(x, y, w, &mut |c, x, y, w| {
+            let mut cy = y;
+            c.line(
+                "Video",
+                x,
+                cy,
+                w,
+                22.0,
+                15.0,
+                Weight::Bold,
+                TEXT,
+                Align::Left,
+            );
+            cy += 22.0 + 12.0;
+            let on = b(s, "videoCard");
+            c.toggle(
+                "Use the graphics card for video (Experimental)",
+                on,
+                x,
+                cy,
+                Act::VideoCard(!on),
+                Some(("videocard", CARD_HELP)),
+            );
+            cy += 24.0;
+            let note = sv(s, "videoCardNote");
+            if !note.is_empty() {
+                cy += 12.0 + c.note(note, "warn", Tone::Warn, x, cy + 12.0, w, 13.0);
+            }
+            cy - y
+        }) + 18.0;
+    }
+    // About Lantern Link itself. It only looks online when this is pressed.
+    y += c.card(x, y, w, &mut |c, x, y, w| {
+        let mut cy = y;
+        let title = format!("Lantern Link {}", sv(s, "version"));
+        c.line(&title, x, cy, w, 22.0, 15.0, Weight::Bold, TEXT, Align::Left);
+        cy += 22.0 + 10.0;
+        let news: Value =
+            serde_json::from_str(&crate::app_update::state(&PROGRAM)).unwrap_or_default();
+        let step = sv(&news, "step");
+        let t = match step {
+            "checking" => "Looking...".to_string(),
+            "newest" => "You have the newest version.".to_string(),
+            "newer" => format!(
+                "Lantern Link {} is out. Download the new one, quit Lantern Link, and open the new one in its place. Your settings stay.",
+                sv(&news, "version")
+            ),
+            "unknown" => "Couldn't check right now. Is the internet working? Try again in a moment.".to_string(),
+            _ => "Lantern Link only looks online for a new version when you press this, and sends nothing about you.".to_string(),
+        };
+        cy += c.note(&t, "", Tone::Plain, x, cy, w, 13.0) + 10.0;
+        if step != "checking" {
+            let label = if step == "newer" { "Open the download page" } else { "Check for updates" };
+            c.pill(label, "", false, x, cy, 36.0, Act::News);
+        }
+        cy += 36.0;
         cy - y
     }) + 18.0;
     let copied = v.copied == Some("report");
@@ -1749,6 +2328,8 @@ struct App {
     tracking: bool,
     pinned: Option<String>,
     confirm: Option<String>,
+    /// Asking whether to make a new key in place of the damaged one.
+    ask_key: bool,
     show_address: bool,
     show_report: bool,
     report: String,
@@ -1782,6 +2363,38 @@ struct App {
     typed_in: HWND,
     name_edited: [bool; 2],
     ticks: u64,
+    /// What's being picked to show.
+    setup: Setup,
+    /// The windows of the PCs being watched, each with its number.
+    watching: HashMap<String, (usize, VideoWindow)>,
+    numbers: usize,
+    /// The tray icon with a red dot, for while video is shown.
+    icon_showing: H,
+    /// What was shown at the last look ("" for nothing).
+    showing: String,
+    /// The tray icon with an amber dot, for while files wait for an answer.
+    icon_waiting: H,
+    /// What waits for an answer ("" for nothing), since when, and how often
+    /// it was said again.
+    waiting: String,
+    waiting_since: Instant,
+    waiting_said: usize,
+    /// Bring the card that asks into view with the next drawing.
+    show_asking: bool,
+    /// What was last said about each PC's video: offered, shown.
+    said: HashMap<String, (String, String)>,
+    told: HashMap<String, Instant>,
+    /// Where files can be dropped now, and for which PC.
+    drops: Vec<(RectF, String)>,
+    files_problem: (String, String),
+    /// What the window last showed about files with a PC (coming in or
+    /// not), and since when.
+    files_said: HashMap<(String, bool), (String, Instant)>,
+    /// Questions about files that came too soon after the last message: a
+    /// PC and what waits there, told once the 20 seconds are over.
+    files_later: HashMap<String, String>,
+    /// When files last came, went or ended.
+    files_moved: Option<Instant>,
 }
 
 impl App {
@@ -1792,6 +2405,8 @@ impl App {
 
     fn refresh(&mut self) {
         self.snap = self.engine.snapshot();
+        // Put right some other way: the question goes.
+        self.ask_key &= b(&self.snap, "keyDamaged");
     }
 
     fn invalidate(&self) {
@@ -1866,6 +2481,13 @@ impl App {
         self.set_text(f, n.as_str().unwrap_or(""));
     }
 
+    /// A name typed before switching to another program isn't lost when
+    /// Link closes.
+    fn commit_names(&mut self) {
+        self.commit_name(Field::WelcomeName);
+        self.commit_name(Field::SettingsName);
+    }
+
     fn go(&mut self, p: Page) {
         if p == self.page {
             return;
@@ -1887,9 +2509,10 @@ impl App {
                 self.set_text(Field::Theirs, "");
             }
             Page::Settings => self.show_report = false,
-            Page::Pcs => {}
+            Page::Pcs => self.setup = Setup::default(),
         }
         self.confirm = None;
+        self.ask_key = false;
         self.pinned = None;
         self.page = p;
         self.scroll = 0.0;
@@ -2001,6 +2624,7 @@ impl App {
         self.tray_on = unsafe {
             Shell_NotifyIconW(NIM_ADD, &d) != 0 || Shell_NotifyIconW(NIM_MODIFY, &d) != 0
         };
+        self.tray_sign();
     }
 
     /// A short notice from the tray icon.
@@ -2026,6 +2650,13 @@ impl App {
     /// Hide the window; Lantern Link keeps running in the tray. The first
     /// time, Windows shows a short notice saying so.
     fn hide_to_tray(&mut self) {
+        if !self.showing.is_empty() {
+            // Windows tucks tray icons away, so while video is shown the
+            // window stays in the taskbar, with what it shows as its name.
+            // SAFETY: our own window.
+            unsafe { ShowWindow(self.hwnd, 6) };
+            return;
+        }
         // SAFETY: our own window and icon.
         unsafe {
             if GetFocus() != self.hwnd {
@@ -2061,6 +2692,9 @@ impl App {
         let got = unsafe {
             let m = CreatePopupMenu();
             AppendMenuW(m, MF_STRING, 1, wide("Open Lantern Link").as_ptr());
+            if !self.showing.is_empty() {
+                AppendMenuW(m, MF_STRING, 3, wide("Stop showing video").as_ptr());
+            }
             AppendMenuW(m, MF_SEPARATOR, 0, null());
             AppendMenuW(m, MF_STRING, 2, wide("Quit Lantern Link").as_ptr());
             let mut pt = POINT { x: 0, y: 0 };
@@ -2081,6 +2715,7 @@ impl App {
         };
         match got {
             1 => self.show_window(),
+            3 => self.stop_showing(),
             // SAFETY: our own window; closing it for real ends Lantern Link.
             2 => unsafe {
                 DestroyWindow(self.hwnd);
@@ -2137,6 +2772,7 @@ impl App {
         }
         match a {
             Act::Nav(p) => self.go(p),
+            Act::Waiting => self.open_waiting(),
             Act::Home(on) => {
                 self.call("setHome", json!([on]));
             }
@@ -2152,6 +2788,10 @@ impl App {
                 self.call("set", json!(["startAtLogin", on]));
                 self.refresh();
                 self.sync_login();
+            }
+            Act::VideoCard(on) => {
+                self.call("set", json!(["videoCard", on]));
+                self.refresh();
             }
             Act::CloseTray(on) => {
                 self.call("set", json!(["closeToTray", on]));
@@ -2251,15 +2891,17 @@ impl App {
             Act::PlayAgain(id) => {
                 self.call("playAgain", json!([id]));
             }
+            Act::NewKey => self.ask_key = true,
+            Act::NewKeyNo => self.ask_key = false,
+            Act::NewKeyYes => {
+                self.ask_key = false;
+                self.call("newKey", json!([]));
+                self.refresh();
+            }
             Act::Remove(id) => self.confirm = Some(id),
             Act::RemoveYes(id) => {
                 self.confirm = None;
                 self.call("remove", json!([id]));
-            }
-            Act::NewKeyYes => {
-                self.confirm = None;
-                self.call("newKey", json!([]));
-                self.refresh();
             }
             Act::Keep => self.confirm = None,
             Act::Info(name) => {
@@ -2349,10 +2991,276 @@ impl App {
                     .to_string();
                 self.report_at = Instant::now();
             }
+            Act::News => {
+                let news: Value =
+                    serde_json::from_str(&crate::app_update::state(&PROGRAM)).unwrap_or_default();
+                if sv(&news, "step") == "newer" {
+                    open_page(self.hwnd, "https://github.com/Fett-Ohart/Lantern-Link/releases");
+                } else {
+                    crate::app_update::check(&PROGRAM);
+                }
+            }
             Act::Focus(f) => self.focus(f),
+            Act::ShowKind(id, kind) => {
+                self.call("videoStop", json!([id]));
+                self.setup = Setup {
+                    pc: id,
+                    kind,
+                    ..Setup::default()
+                };
+                self.look_for_things();
+            }
+            Act::ShowThing(id) => {
+                let (list, picked) = (self.setup.list(), self.setup.picked());
+                let items: Vec<(String, bool, bool)> = list
+                    .iter()
+                    .map(|t| (t.1.replace('&', "&&"), Some(t) == picked.as_ref(), true))
+                    .collect();
+                if self.setup.pc == id
+                    && let Some(i) = self.menu(r, &items)
+                {
+                    self.setup.thing = list[i].0.clone();
+                    self.setup.lost = false;
+                }
+            }
+            Act::ShowStart(id) => {
+                if let Some((thing, _)) = self.setup.picked()
+                    && self.setup.pc == id
+                {
+                    let why = self.call("videoStart", json!([id, self.setup.kind, thing]));
+                    let why = why.as_str().unwrap_or("That didn't work. Try again.");
+                    if why.is_empty() {
+                        self.setup = Setup::default();
+                    } else {
+                        self.setup.problem = why.into();
+                    }
+                }
+            }
+            Act::ShowStop(id) => {
+                self.call("videoStop", json!([id]));
+            }
+            Act::ShowStopAll => self.stop_showing(),
+            Act::ShowQuality(id, rows, rate, sharp) => {
+                self.call("videoQuality", json!([id, rows, rate, sharp]));
+            }
+            Act::Watch(id, on) => {
+                self.call("videoWatch", json!([id, on]));
+            }
+            Act::PickFiles(id) => self.pick_files(id),
+            Act::PickFolder => self.pick_folder(),
+            Act::UseDownloads => {
+                self.call("filesFolder", json!([""]));
+            }
+            Act::Files(id, what, shown) => self.files_act(id, what, shown),
         }
         self.refresh();
+        self.follow_video();
+        self.follow_files();
+        self.follow_waiting();
         self.invalidate();
+    }
+
+    /// Read again what can be shown, while something is being picked.
+    fn look_for_things(&mut self) {
+        if !self.setup.kind.is_empty() {
+            self.setup.things = self.call("videoThings", json!([]));
+            self.setup.keep();
+        }
+    }
+
+    fn stop_showing(&mut self) {
+        for p in self.snap["peers"].as_array().into_iter().flatten() {
+            self.call("videoStop", json!([sv(p, "id")]));
+        }
+    }
+
+    /// The same message about a PC, once in 20 seconds at most, however
+    /// often that PC changes its mind. False when it came too soon.
+    fn tell_once(&mut self, key: String, title: &str, text: &str, always: bool) -> bool {
+        let now = Instant::now();
+        let again = |t: &Instant| now.duration_since(*t) >= Duration::from_secs(20);
+        if !self.told.get(&key).is_none_or(again) {
+            return false;
+        }
+        if self.tell(title, text, always) {
+            self.told.insert(key, now);
+        }
+        true
+    }
+
+    /// A small message by the clock, only while the window isn't in front
+    /// (or `always`). Whether it was shown.
+    fn tell(&self, title: &str, text: &str, always: bool) -> bool {
+        // SAFETY: plain questions, and our own icon.
+        unsafe {
+            if !self.tray_on || (!always && GetForegroundWindow() == self.hwnd) {
+                return false;
+            }
+            let mut d = self.tray_data();
+            d.flags = NIF_INFO;
+            d.info_flags = NIIF_INFO;
+            copy_wide(&mut d.info_title, title);
+            copy_wide(&mut d.info, text);
+            Shell_NotifyIconW(NIM_MODIFY, &d) != 0
+        }
+    }
+
+    /// Keep the video windows, the tray icon and the messages in step with
+    /// what's shown and watched.
+    fn follow_video(&mut self) {
+        let peers = self.snap["peers"].as_array().cloned().unwrap_or_default();
+        let mut said = HashMap::new();
+        for p in &peers {
+            let (id, vid) = (sv(p, "id").to_string(), &p["video"]);
+            let name = p["name"]
+                .as_str()
+                .filter(|n| !n.is_empty())
+                .unwrap_or("The other PC");
+            let (offered, out) = (sv(vid, "offered").to_string(), sv(vid, "out").to_string());
+            let was = self.said.get(&id).cloned().unwrap_or_default();
+            if b(vid, "watching") && !self.watching.contains_key(&id) {
+                self.numbers += 1;
+                let what = if offered.is_empty() {
+                    "screen"
+                } else {
+                    &offered
+                };
+                let w = VideoWindow::open(
+                    self.engine.watched(),
+                    id.clone(),
+                    name.to_string(),
+                    what,
+                    self.hwnd as usize,
+                    WM_APP_UNWATCH,
+                    self.numbers,
+                );
+                self.watching.insert(id.clone(), (self.numbers, w));
+            }
+            if let Some((_, w)) = self.watching.get(&id) {
+                w.away(!b(p, "online") || b(p, "quiet"));
+            }
+            if !offered.is_empty() && offered != was.0 && !b(vid, "watching") {
+                self.tell_once(
+                    format!("{id}:offer:{offered}"),
+                    &format!("{name} is showing {}", thing_words(&offered, false)),
+                    "Open Lantern Link and press Watch to see it.",
+                    false,
+                );
+            }
+            if out == "on" && was.1 != "on" {
+                self.tell_once(
+                    format!("{id}:watch:{}", sv(vid, "what")),
+                    &format!("{name} is watching {}", thing_words(sv(vid, "what"), true)),
+                    "Press Stop showing in Lantern Link to end it.",
+                    false,
+                );
+            }
+            // While a PC is out of touch its offer is unknown, not gone.
+            let offered = if b(p, "online") && !b(p, "quiet") {
+                offered
+            } else {
+                was.0
+            };
+            said.insert(id, (offered, out));
+        }
+        self.said = said;
+        self.watching.retain(|id, _| {
+            peers
+                .iter()
+                .any(|p| sv(p, "id") == id && b(&p["video"], "watching"))
+        });
+        // Without its name, for the window's title and the tray.
+        let showing = showing_text(&self.snap, false);
+        if showing != self.showing {
+            self.showing = showing;
+            self.tray_sign();
+            let name = if self.showing.is_empty() {
+                "Lantern Link".to_string()
+            } else {
+                format!("{} - Lantern Link", self.showing)
+            };
+            // SAFETY: our own window, and a text ended by a zero.
+            unsafe { SetWindowTextW(self.hwnd, crate::video_win::wide(&name).as_ptr()) };
+        }
+    }
+
+    /// Files that wait for an answer: the bar on every other page, the tray
+    /// icon, and the message again after 2 and after 10 minutes.
+    fn follow_waiting(&mut self) {
+        let waiting = waiting_text(&self.snap);
+        if waiting != self.waiting {
+            self.waiting = waiting;
+            self.waiting_since = Instant::now();
+            self.waiting_said = 0;
+            self.tray_sign();
+            self.invalidate();
+        }
+        if self.waiting.is_empty() {
+            return;
+        }
+        let due = [120, 600].get(self.waiting_said).copied();
+        if due.is_some_and(|s| self.waiting_since.elapsed() >= Duration::from_secs(s)) {
+            self.waiting_said += 1;
+            let title = self.waiting.clone();
+            self.tell(
+                &title,
+                "Open Lantern Link to say yes or no.",
+                self.page != Page::Pcs,
+            );
+        }
+    }
+
+    /// Pressed in the bar or the message by the clock: to the question.
+    fn open_waiting(&mut self) {
+        self.go(Page::Pcs);
+        self.show_asking = true;
+        self.invalidate();
+    }
+
+    /// Flash in the taskbar until the window is in front.
+    pub(crate) fn flash(&self) {
+        let f = FLASHWINFO {
+            size: std::mem::size_of::<FLASHWINFO>() as u32,
+            hwnd: self.hwnd,
+            flags: 2 | 12, // the taskbar button, until it's in front
+            count: 0,
+            timeout: 0,
+        };
+        // SAFETY: our own window and a plain struct.
+        unsafe { FlashWindowEx(&f) };
+    }
+
+    /// The tray icon and its text: a red dot while video is shown, an amber
+    /// one while files wait for an answer.
+    fn tray_sign(&self) {
+        if !self.tray_on {
+            return;
+        }
+        let mut d = self.tray_data();
+        d.flags = NIF_ICON | NIF_TIP;
+        let on = !self.showing.is_empty();
+        d.icon = if on {
+            self.icon_showing
+        } else if !self.waiting.is_empty() {
+            self.icon_waiting
+        } else {
+            self.icon
+        };
+        let tip = if on {
+            format!("Lantern Link: {}", self.showing)
+        } else if !self.waiting.is_empty() {
+            format!("Lantern Link: {}", self.waiting)
+        } else {
+            "Lantern Link".into()
+        };
+        copy_wide(&mut d.tip, &tip);
+        // SAFETY: our own icon.
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) };
+    }
+
+    /// The bar about waiting files shows: not on the page with the question.
+    fn waits_here(&self) -> bool {
+        !self.waiting.is_empty() && self.page != Page::Pcs && !b(&self.snap, "firstRun")
     }
 
     fn paint_now(&mut self) {
@@ -2384,7 +3292,16 @@ impl App {
                 c.gradient(RectF::new(0.0, 0.0, w, h), BG, BG2);
                 let first = b(&self.snap, "firstRun");
                 let left = if first { 0.0 } else { RAIL_W };
-                let clip = RectF::new(left, 0.0, w - left, h);
+                // Room for the red bar while video is shown.
+                let bar = if self.showing.is_empty() || first {
+                    0.0
+                } else {
+                    44.0
+                };
+                // Then an amber one while files wait, on every other page.
+                let ask = if self.waits_here() { 44.0 } else { 0.0 };
+                let (red, bar) = (bar, bar + ask);
+                let clip = RectF::new(left, bar, w - left, h - bar);
                 let mut ctx = Ctx {
                     c: &c,
                     draw: true,
@@ -2395,13 +3312,18 @@ impl App {
                     pinned: self.pinned.as_deref(),
                     hits: Vec::new(),
                     fields: Vec::new(),
+                    drops: Vec::new(),
                     bubble: None,
+                    asks_at: None,
                 };
                 let report = self.report.clone();
                 let view = View {
                     s: &self.snap,
                     levels: &self.levels,
+                    setup: &self.setup,
+                    files_problem: &self.files_problem,
                     confirm: self.confirm.as_deref(),
+                    ask_key: self.ask_key,
                     show_address: self.show_address,
                     show_report: self.show_report,
                     report: &report,
@@ -2411,7 +3333,7 @@ impl App {
                     tray_on: self.tray_on,
                 };
                 c.clip(Some(clip));
-                let top = -self.scroll;
+                let top = bar - self.scroll;
                 let content = if first {
                     welcome(&mut ctx, &view, self.logo.as_ref(), 0.0, top, w)
                 } else {
@@ -2424,9 +3346,58 @@ impl App {
                         Page::Away => away_page(&mut ctx, &view, x, y, cw),
                         Page::Settings => settings_page(&mut ctx, &view, x, y, cw),
                     };
-                    h + 28.0
+                    bar + h + 28.0
                 };
                 c.clip(None);
+                if ask > 0.0 {
+                    ctx.clip = RectF::new(0.0, 0.0, w, h);
+                    c.fill_rect(RectF::new(left, red, w - left, ask), 0x29ffb547);
+                    c.fill_rect(RectF::new(left, bar - 1.0, w - left, 1.0), 0x80ffb547);
+                    c.dot(left + 29.0, red + ask / 2.0, 5.0, WARN);
+                    let answer = "Answer";
+                    let bw = ctx.width(answer, 13.0, Weight::SemiBold) + 32.0;
+                    ctx.line(
+                        &self.waiting,
+                        left + 46.0,
+                        red,
+                        w - left - 46.0 - bw - 30.0,
+                        ask,
+                        13.0,
+                        Weight::SemiBold,
+                        TEXT,
+                        Align::Left,
+                    );
+                    ctx.pill(
+                        answer,
+                        "",
+                        false,
+                        w - bw - 18.0,
+                        red + 7.0,
+                        30.0,
+                        Act::Waiting,
+                    );
+                }
+                let bar = red;
+                if bar > 0.0 {
+                    ctx.clip = RectF::new(0.0, 0.0, w, h);
+                    c.fill_rect(RectF::new(left, 0.0, w - left, bar), 0x29ff4f7b);
+                    c.fill_rect(RectF::new(left, bar - 1.0, w - left, 1.0), 0x80ff4f7b);
+                    c.dot(left + 29.0, bar / 2.0, 5.0, DANGER);
+                    let stop = "Stop showing";
+                    let bw = ctx.width(stop, 13.0, Weight::SemiBold) + 32.0;
+                    ctx.line(
+                        &showing_text(&self.snap, true),
+                        left + 46.0,
+                        0.0,
+                        w - left - 46.0 - bw - 30.0,
+                        bar,
+                        13.0,
+                        Weight::SemiBold,
+                        TEXT,
+                        Align::Left,
+                    );
+                    ctx.pill(stop, "", false, w - bw - 18.0, 7.0, 30.0, Act::ShowStopAll);
+                }
                 // A thin bar shows where the page is when it's taller than
                 // the window.
                 if content > h {
@@ -2476,6 +3447,10 @@ impl App {
                             28.0,
                             if on { ACCENT } else { DIM },
                         );
+                        if p == Page::Pcs && !self.waiting.is_empty() {
+                            c.dot(r.x + 42.0, r.y + 15.0, 7.0, BG);
+                            c.dot(r.x + 42.0, r.y + 15.0, 5.0, WARN);
+                        }
                         ctx.hit(r, Act::Nav(p));
                         if ctx.hover(r) {
                             ctx.bubble = Some((r, label.to_string()));
@@ -2511,6 +3486,16 @@ impl App {
                 }
                 hits = std::mem::take(&mut ctx.hits);
                 fields = std::mem::take(&mut ctx.fields);
+                self.drops = std::mem::take(&mut ctx.drops);
+                if self.show_asking {
+                    self.show_asking = false;
+                    if let Some(y) = ctx.asks_at
+                        && (y < bar + 20.0 || y + 160.0 > h)
+                    {
+                        self.scroll += y - bar - 60.0;
+                        self.invalidate();
+                    }
+                }
                 self.content_h = content;
             }
             BitBlt(hdc, 0, 0, pw, ph, mem, 0, 0, SRCCOPY);
@@ -2518,7 +3503,15 @@ impl App {
             DeleteObject(bmp);
             DeleteDC(mem);
             self.hits = hits;
-            self.place_edits(&fields, h);
+            let top = if self.showing.is_empty() { 0.0 } else { 44.0 };
+            let ask = if self.waits_here() { 44.0 } else { 0.0 };
+            self.place_edits(&fields, h, top + ask);
+        }
+        // The page got shorter than where it was scrolled to.
+        let was = self.scroll;
+        self.clamp_scroll();
+        if self.scroll != was {
+            self.invalidate();
         }
         // The page got shorter than where it was scrolled to.
         let was = self.scroll;
@@ -2530,7 +3523,7 @@ impl App {
 
     /// Put Windows' text boxes where this frame drew their places, and
     /// hide the ones not on the page (or partly scrolled out of view).
-    fn place_edits(&mut self, fields: &[(Field, RectF)], h: f32) {
+    fn place_edits(&mut self, fields: &[(Field, RectF)], h: f32, top: f32) {
         let first = b(&self.snap, "firstRun");
         let left = if first { 0.0 } else { RAIL_W };
         for f in FIELDS {
@@ -2538,7 +3531,7 @@ impl App {
                 .iter()
                 .find(|(x, _)| *x == f)
                 .map(|(_, r)| *r)
-                .filter(|r| r.y >= 0.0 && r.bottom() <= h && r.x >= left);
+                .filter(|r| r.y >= top && r.bottom() <= h && r.x >= left);
             let at = want.map(|r| {
                 let k = self.k;
                 (
@@ -2641,6 +3634,12 @@ impl App {
         self.levels = self.engine.levels();
         if self.ticks.is_multiple_of(2) {
             self.refresh();
+            self.follow_video();
+            self.follow_files();
+            self.follow_waiting();
+            if self.ticks.is_multiple_of(20) {
+                self.look_for_things();
+            }
             if self.login_waits && !b(&self.snap, "settingsBlocked") {
                 self.sync_login();
             }
@@ -2659,7 +3658,9 @@ impl App {
             // ask for attention.
             if st == "code" && self.last_pair != "code" {
                 if !b(&self.snap, "firstRun") {
+                    HOLD_NAME.store(true, Ordering::Relaxed);
                     self.go(Page::Add);
+                    HOLD_NAME.store(false, Ordering::Relaxed);
                 }
                 self.set_text(Field::Code, "");
                 // SAFETY: our own window.
@@ -2808,7 +3809,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> is
             WM_ACTIVATE => {
                 if w & 0xffff == 0 {
                     let f = GetFocus();
-                    app.typed_in = if !f.is_null() && GetParent(f) == hwnd { f } else { null_mut() };
+                    app.typed_in = if !f.is_null() && GetParent(f) == hwnd {
+                        f
+                    } else {
+                        null_mut()
+                    };
                 }
                 DefWindowProcW(hwnd, m, w, l)
             }
@@ -2824,7 +3829,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> is
                 // (Never more than the screen has: at 250 % that's less.)
                 let mut mi: MONITORINFO = std::mem::zeroed();
                 mi.size = size_of::<MONITORINFO>() as u32;
-                let known = GetMonitorInfoW(MonitorFromWindow(hwnd, 2), &mut mi) != 0;
+                let known = GetMonitorInfoW(MonitorFromWindow(hwnd, 2), (&raw mut mi).cast()) != 0;
                 let most = |all: i32| if known { all } else { i32::MAX };
                 mm.min_track = POINT {
                     x: ((640.0 * app.k) as i32).min(most(mi.work.right - mi.work.left)),
@@ -2873,6 +3878,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> is
             WM_LBUTTONDOWN => {
                 let (x, y) = mouse_xy(l);
                 let (x, y) = (x / app.k, y / app.k);
+                if app.settling(x, y) {
+                    app.down = None;
+                    return 0;
+                }
                 app.down = app
                     .hits
                     .iter()
@@ -2941,7 +3950,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> is
                             }
                         }
                         EN_KILLFOCUS => {
-                            if f == Field::WelcomeName || f == Field::SettingsName {
+                            // Half-typed when another program or a pairing
+                            // question comes in between: not saved yet.
+                            let held = HOLD_NAME.load(Ordering::Relaxed) || GetFocus().is_null();
+                            if (f == Field::WelcomeName || f == Field::SettingsName) && !held {
                                 app.commit_name(f);
                             }
                             app.invalidate();
@@ -2967,6 +3979,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> is
                 0
             }
             WM_CLOSE => {
+                // (A name typed before switching to another program.)
+                app.commit_names();
                 if app.tray_on && b(&app.snap, "closeToTray") {
                     app.hide_to_tray();
                 } else {
@@ -2977,9 +3991,36 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> is
             WM_APP_TRAY => {
                 match l as u32 {
                     WM_LBUTTONUP_ | WM_LBUTTONDBLCLK => app.show_window(),
+                    // The message by the clock was pressed.
+                    NIN_BALLOONUSERCLICK => {
+                        app.show_window();
+                        if !app.waiting.is_empty() {
+                            app.open_waiting();
+                        }
+                    }
                     WM_RBUTTONUP | WM_CONTEXTMENU => app.tray_menu(),
                     _ => {}
                 }
+                0
+            }
+            WM_APP_UNWATCH => {
+                let id = app
+                    .watching
+                    .iter()
+                    .find(|(_, (n, _))| *n == w)
+                    .map(|(id, _)| id.clone());
+                if let Some(id) = id {
+                    app.watching.remove(&id);
+                    app.act(Act::Watch(id, false), RectF::default());
+                }
+                0
+            }
+            WM_APP_PICKED => {
+                app.picked();
+                0
+            }
+            WM_DROPFILES => {
+                app.dropped(w as H);
                 0
             }
             WM_APP_SHOW => {
@@ -2991,6 +4032,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> is
             // router's opening is closed.
             WM_ENDSESSION => {
                 if w != 0 {
+                    app.commit_names();
                     app.engine.close();
                 }
                 0
@@ -3038,6 +4080,7 @@ fn fail(text: &str) -> i32 {
 }
 
 /// What to do when the router says no.
+const SILENT: &str = "Lantern Link asked for a way in, but no router answered. A VPN on this PC often causes that, since this PC can't reach your own router through it. Without a VPN: turn on UPnP in your router's settings, or let port 47801 (UDP) through to this PC by hand. Only one of the two PCs needs to be reachable, so if the other home's router opens the way in, you can connect to them below.";
 const REFUSED: &str = "To fix it, turn on UPnP in your router's settings, or let port 47801 (UDP) through to this PC by hand. Only one of the two PCs needs to be reachable, so if the other home's router opens the way in, you can connect to them below.";
 
 /// Where a window of size `want` at (`x`, `y`) goes so it fits in `area`.
@@ -3145,6 +4188,16 @@ pub fn run() -> i32 {
         // small picture rather than shrunk.
         let small = LoadImageW(inst, 1, 1, GetSystemMetrics(49), GetSystemMetrics(50), 0);
         let tray_icon = if small.is_null() { icon } else { small };
+        let icon_showing = Picture::from_png(include_bytes!(
+            "../../../app/qml/LanternLink/images/lantern-link-showing-64.png"
+        ))
+        .map(|p| p.icon())
+        .unwrap_or(tray_icon);
+        let icon_waiting = Picture::from_png(include_bytes!(
+            "../../../app/qml/LanternLink/images/lantern-link-waiting-64.png"
+        ))
+        .map(|p| p.icon())
+        .unwrap_or(tray_icon);
         let wc = WNDCLASSEXW {
             size: std::mem::size_of::<WNDCLASSEXW>() as u32,
             style: 0,
@@ -3186,7 +4239,7 @@ pub fn run() -> i32 {
             size: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
-        let known = GetMonitorInfoW(MonitorFromWindow(hwnd, 2), &mut mi) != 0;
+        let known = GetMonitorInfoW(MonitorFromWindow(hwnd, 2), (&raw mut mi).cast()) != 0;
         let want = ((1000.0 * k) as i32, (720.0 * k) as i32);
         let (x, y, w, h) = fit(at.left, at.top, want, known.then_some(&mi.work));
         SetWindowPos(hwnd, null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -3261,6 +4314,7 @@ pub fn run() -> i32 {
             tracking: false,
             pinned: None,
             confirm: None,
+            ask_key: false,
             show_address: false,
             show_report: false,
             report: String::new(),
@@ -3284,6 +4338,23 @@ pub fn run() -> i32 {
             typed_in: null_mut(),
             name_edited: [false; 2],
             ticks: 0,
+            setup: Setup::default(),
+            watching: HashMap::new(),
+            numbers: 0,
+            icon_showing,
+            showing: String::new(),
+            icon_waiting,
+            waiting: String::new(),
+            waiting_since: Instant::now(),
+            waiting_said: 0,
+            show_asking: false,
+            said: HashMap::new(),
+            told: HashMap::new(),
+            drops: Vec::new(),
+            files_problem: Default::default(),
+            files_said: HashMap::new(),
+            files_later: HashMap::new(),
+            files_moved: None,
         });
         app.make_fonts();
         let name = sv(&app.snap, "name").to_string();
@@ -3293,6 +4364,7 @@ pub fn run() -> i32 {
         app.sync_login();
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut *app as *mut App as isize);
         SetTimer(hwnd, 1, TICK_MS, null());
+        files_part::DragAcceptFiles(hwnd, 1);
         app.tray_add();
         // Started with Windows: just the tray icon, or minimized where the
         // tray isn't there.
@@ -3328,6 +4400,41 @@ unsafe extern "system" {
 #[link(name = "shell32")]
 unsafe extern "system" {
     fn Shell_NotifyIconW(msg: u32, data: *const NOTIFYICONDATAW) -> i32;
+    fn ShellExecuteW(
+        owner: HWND,
+        verb: *const u16,
+        file: *const u16,
+        args: *const u16,
+        dir: *const u16,
+        show: i32,
+    ) -> H;
+}
+
+/// This program, for "Check for updates".
+static PROGRAM: crate::app_update::Program = crate::app_update::Program {
+    package: "lantern-link",
+    repo: "Fett-Ohart/Lantern-Link",
+    tag: "windows-v",
+    version: env!("CARGO_PKG_VERSION"),
+};
+
+/// Open one of our own web pages in the person's browser.
+fn open_page(hwnd: HWND, page: &'static str) {
+    let (verb, page) = (wide("open"), wide(page));
+    // SAFETY: both texts outlive the call.
+    unsafe {
+        ShellExecuteW(hwnd, verb.as_ptr(), page.as_ptr(), null_mut(), null_mut(), 1);
+    }
+}
+
+/// FLASHWINFO.
+#[repr(C)]
+struct FLASHWINFO {
+    size: u32,
+    hwnd: HWND,
+    flags: u32,
+    count: u32,
+    timeout: u32,
 }
 
 /// NOTIFYICONDATAW, Windows Vista and newer layout.
@@ -3374,12 +4481,13 @@ fn options() -> Options {
                 .map(|l| Box::new(l) as Box<dyn lantern_link::lock::Lock>)
                 .map_err(|e| {
                     if e.kind() == std::io::ErrorKind::InvalidData {
-                        "This PC's Link key is damaged, so Lantern Link isn't connecting. Nothing was sent. Fixing it means a new key and pairing your PCs again, so Lantern Link won't do that by itself.".to_string()
+                        "This PC's Link key is damaged, so Lantern Link isn't connecting. Nothing was sent. A new key fixes it, but you'll need to pair your PCs again.".to_string()
                     } else {
                         "Lantern Link couldn't read or save this PC's key in your settings folder, so it isn't connecting. Nothing was sent. Check that your drive has free space.".to_string()
                     }
                 })
         }),
+        video: crate::video_win::system(),
         sound: SoundSystem::windows(),
         router: RouterLook::Home,
         router_port: HOME_PORT,

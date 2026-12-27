@@ -15,7 +15,7 @@ Rectangle {
     signal clicked()
     readonly property var t: Theme.c
     width: label.width + 32 + (icon ? 24 : 0); height: 36; radius: Math.min(t.radius, 18)
-    color: primary ? t.accent : (area.containsMouse ? t.panel2 : t.panel)
+    color: primary ? t.accent : (area.containsMouse ? Theme.tint(t.text, 0.16) : t.panel)
     border.color: activeFocus ? (primary ? t.text : t.accent) : (primary ? t.accent : t.border)
     border.width: activeFocus ? 2 : 1
     activeFocusOnTab: true
@@ -25,7 +25,8 @@ Rectangle {
     Accessible.onPressAction: if (b.enabled) b.clicked()
     opacity: enabled ? 1 : 0.5
     FocusRing { }
-    Keys.onPressed: (e) => { if (e.key === Qt.Key_Space || e.key === Qt.Key_Return || e.key === Qt.Key_Enter) { b.clicked(); e.accepted = true } }
+    // A held key presses once: what it pressed may be gone by the next one.
+    Keys.onPressed: (e) => { if (e.isAutoRepeat && (e.key === Qt.Key_Space || e.key === Qt.Key_Return || e.key === Qt.Key_Enter)) { e.accepted = true; return }; if (e.key === Qt.Key_Space || e.key === Qt.Key_Return || e.key === Qt.Key_Enter) { b.clicked(); e.accepted = true } }
     Row {
         anchors.centerIn: parent; spacing: 8
         Icon { visible: b.icon !== ""; name: b.icon; width: 16; height: 16; color: b.primary ? b.t.onAccent : b.t.text; anchors.verticalCenter: parent.verticalCenter }

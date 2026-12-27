@@ -26,6 +26,13 @@ TestCase {
         link.setSource("p1", "mic"); wait(30); link.setSource("p1", "lantern"); wait(30); link.setSource("p1", "apps"); wait(30)
         link.setMode("p1", "receive"); wait(30); link.setMode("p1", "off"); wait(30); link.setMode("p1", "both"); wait(30)
         link.setPaused("p1", true); wait(30); link.setPaused("p1", false); wait(30)
+        var kinds = ["screen", "window", "camera"]
+        for (var k = 0; k < kinds.length; k++) {
+            H.find(w.contentItem, "choice:video:p1:" + kinds[k]).parent.picked(kinds[k]); wait(30)
+            H.find(w.contentItem, "video:p1:start").clicked(); wait(30)
+            link.simWatched("p1", true); wait(30); link.simOffer("p1", kinds[k]); wait(20)
+            link.videoWatch("p1", true); wait(60); link.simOffer("p1", ""); wait(30); link.videoStop("p1"); wait(20)
+        }
         link.setLock(false); wait(30); link.setLock(true)
         w.page = 3; wait(30)
         H.find(w.contentItem, "settings:report").clicked(); wait(60); H.find(w.contentItem, "settings:report").clicked()

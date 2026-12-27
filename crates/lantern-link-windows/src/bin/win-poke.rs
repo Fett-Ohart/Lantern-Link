@@ -27,6 +27,7 @@ fn main() {
             Some("minimize") => drop(PostMessageW(h, 0x112, 0xF020, 0)),
             Some("tray-click") => drop(PostMessageW(h, 0x8002, 1, 0x202)),
             Some("tray-menu") => drop(PostMessageW(h, 0x8002, 1, 0x205)),
+            Some("message-click") => drop(PostMessageW(h, 0x8002, 1, 0x405)),
             _ => {}
         }
         std::thread::sleep(std::time::Duration::from_millis(800));

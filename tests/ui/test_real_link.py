@@ -30,6 +30,7 @@ def snapshot(**over):
 class FakeCore(QObject):
     """Answers like src/core.rs: poll() gives "" when nothing changed."""
     show_requested = Signal()
+    files_picked = Signal(str, str)
 
     def __init__(self):
         super().__init__()
@@ -65,6 +66,14 @@ class FakeCore(QObject):
     @Slot()
     def listen(self):
         pass
+
+    @Slot(str, str)
+    def pick_files(self, pc, title):
+        self.calls.append(("pick_files", [pc, title]))
+
+    @Slot(str, str)
+    def pick_folder(self, what, title):
+        self.calls.append(("pick_folder", [what, title]))
 
     @Slot(result=str)
     def picture_path(self):

@@ -500,12 +500,18 @@ mod tests {
         for rate in [47_995u64, 48_005] {
             let mut got = 0u64;
             for ms in (10..86_400_000u64).step_by(10) {
-                got = line_up(D::from_millis(ms), 48_000, got + rate / 100 + u64::from(ms / 10 % 100 < rate % 100));
+                got = line_up(
+                    D::from_millis(ms),
+                    48_000,
+                    got + rate / 100 + u64::from(ms / 10 % 100 < rate % 100),
+                );
             }
             let fill = gap_fill(D::from_millis(86_400_030), D::from_millis(40), 48_000, got);
             assert!(fill <= 48 * 40, "{fill}");
             // And a real pause is still filled, soon after it began.
-            assert!(gap_fill(D::from_millis(86_400_500), D::from_millis(510), 48_000, got) > 48 * 250);
+            assert!(
+                gap_fill(D::from_millis(86_400_500), D::from_millis(510), 48_000, got) > 48 * 250
+            );
         }
         // A packet that came late, after its gap was filled, isn't filled
         // for twice.

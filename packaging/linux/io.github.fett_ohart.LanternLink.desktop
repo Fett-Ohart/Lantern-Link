@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Lantern Link
+GenericName=Sound, video and files between your PCs
+Comment=Send sound, video and files between your own PCs, at home or in another home
+Exec=lantern-link
+Icon=io.github.fett_ohart.LanternLink
+Terminal=false
+Categories=AudioVideo;Audio;Network;
+Keywords=sound;audio;stream;PipeWire;link;PC;Lantern;
+StartupWMClass=lantern-link
+SingleMainWindow=true

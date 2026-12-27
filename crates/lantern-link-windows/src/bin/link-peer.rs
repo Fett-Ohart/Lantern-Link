@@ -91,10 +91,13 @@ mod peer {
         let mode = arg("--mode").unwrap_or_else(|| "both".into());
         let code_file = arg("--code-file");
         let connect = arg("--connect");
+        // A file to send to the first PC it's paired with, once.
+        let mut send_file = arg("--send-file");
         let _ = std::fs::create_dir_all(&dir);
         let heard = Arc::new(Heard::default());
         let (h_out, key) = (heard.clone(), dir.join("link-key"));
         let e = Engine::start(Options {
+            video: lantern_link_windows::video::pretend(),
             bind: format!("0.0.0.0:{port}"),
             find_at: Vec::new(),
             dir: Some(dir.clone()),
@@ -114,6 +117,7 @@ mod peer {
                 open_out: Box::new(move |_n, _l| {
                     Some(Box::new(Count(h_out.clone())) as Box<dyn SoundOut>)
                 }),
+                open_speakers: Box::new(|_, _| None),
                 list: Box::new(|| {
                     Some(Devices {
                         handles_sound: true,
@@ -161,6 +165,16 @@ mod peer {
                         e.call("setMode", &[json!(id), json!(mode)])
                     );
                 }
+            }
+            if let Some(f) = &send_file
+                && let Some(p) = s["peers"].as_array().and_then(|p| p.first())
+                && p["files"]["can"] == true
+            {
+                println!(
+                    "send -> {}",
+                    e.call("filesSend", &[p["id"].clone(), json!([f])])
+                );
+                send_file = None;
             }
             let secs = start.elapsed().as_secs();
             if secs != last_print {

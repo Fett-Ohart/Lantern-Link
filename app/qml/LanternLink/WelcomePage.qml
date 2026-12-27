@@ -12,7 +12,8 @@ Flickable {
     property bool windows: false
     property bool trayWorks: true
     signal done()
-    KeepFocusVisible { flick: pg }
+    KeepFocusVisible { id: keep; flick: pg }
+    Keys.onPressed: (e) => keep.scrollKey(e)
     readonly property var t: Theme.c
     contentWidth: width; contentHeight: col.implicitHeight + 60
     clip: true; boundsBehavior: Flickable.StopAtBounds
@@ -28,7 +29,7 @@ Flickable {
         Txt {
             width: parent.width; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
             font.pixelSize: 15; color: pg.t.dim; lineHeight: 1.15
-            text: "Send sound between your PCs, privately and with very little delay. It works with any sound: a game, music, a microphone or a whole PC. No special gear needed."
+            text: "Send sound, video and files between your PCs, privately and with very little delay. It works with any sound: a game, music, a microphone or a whole PC. You can also show a screen, a window or a camera. No special gear needed."
         }
         Card {
             width: parent.width

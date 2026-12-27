@@ -90,6 +90,7 @@ enum What {
 /// again a few seconds later.
 fn record(what: What, shared: Arc<Shared>) {
     std::thread::spawn(move || {
+        lantern_link::turns::take(lantern_link::turns::Turn::Sound);
         wasapi::com_init();
         // (Looked for here: that can take a moment.)
         let app = match &what {
@@ -174,6 +175,7 @@ fn record(what: What, shared: Arc<Shared>) {
 
 fn play(output: String, shared: Arc<Shared>) {
     std::thread::spawn(move || {
+        lantern_link::turns::take(lantern_link::turns::Turn::Sound);
         wasapi::com_init();
         let mut out = match wasapi::Render::open(&output) {
             Ok(o) => o,
@@ -301,10 +303,10 @@ impl SoundSystem {
                 let what = match kind {
                     // Everything but Lantern Link itself; older Windows
                     // records the whole default output.
-                    InKind::All if wasapi::leaves_apps_out() => {
+                    InKind::All | InKind::Others if wasapi::leaves_apps_out() => {
                         What::Source(Source::AllBut(std::process::id()))
                     }
-                    InKind::All => What::Source(Source::Output(String::new())),
+                    InKind::All | InKind::Others => What::Source(Source::Output(String::new())),
                     InKind::Mic(id) => What::Source(Source::Mic(id.clone())),
                     InKind::App(key) => What::App(key.clone()),
                     // Lantern Audio's mixes and Link's own devices are Linux only.
@@ -319,6 +321,8 @@ impl SoundSystem {
                 play(output.to_string(), shared.clone());
                 Some(Box::new(WinOut(shared)) as Box<dyn SoundOut>)
             }),
+            // `open_out` plays on the speakers here.
+            open_speakers: Box::new(|_, _| None),
             list: Box::new(list_devices),
             works: true,
         }

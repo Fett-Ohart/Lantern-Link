@@ -93,6 +93,7 @@ impl Sends {
         let key = dir.join("link-key");
         let heard = Arc::new(Heard::default());
         let e = Engine::start(Options {
+            video: crate::video::pretend(),
             bind: "127.0.0.1:0".into(),
             find_at: Vec::new(),
             dir: Some(dir.clone()),

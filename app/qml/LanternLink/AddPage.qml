@@ -79,9 +79,11 @@ Page {
             readonly property bool reaching: !pg.link || pg.link.shownCode === ""
             Txt { text: "Pair with " + Theme.pcName(pg.link ? pg.link.pairWith : ""); font.pixelSize: 15; font.weight: Font.Bold; width: parent.width; wrapMode: Text.Wrap }
             Txt {
-                text: parent.reaching ? "Reaching " + Theme.pcName(pg.link ? pg.link.pairWith : "") + ". Check that Lantern Link is open there."
-                                      : "Type this code on " + Theme.pcName(pg.link ? pg.link.pairWith : "") + ":"
-                color: pg.t.dim; width: parent.width; wrapMode: Text.Wrap
+                objectName: "add:where"
+                font.pixelSize: parent.reaching ? 14 : 22; font.weight: parent.reaching ? Font.Normal : Font.Bold
+                text: parent.reaching ? "Reaching " + Theme.pcName(pg.link ? pg.link.pairWith : "") + ". Check that Lantern Link is open there, or turned on in Lantern Audio."
+                                      : "Go to " + Theme.pcName(pg.link ? pg.link.pairWith : "") + " and type this code there:"
+                color: parent.reaching ? pg.t.dim : pg.t.text; width: parent.width; wrapMode: Text.Wrap
             }
             Txt {
                 objectName: "add:shown"
@@ -142,6 +144,7 @@ Page {
                         objectName: "add:pair:" + modelData.id
                         anchors.right: parent.right; anchors.rightMargin: 14; anchors.verticalCenter: parent.verticalCenter
                         text: "Pair"; primary: true
+                        about: Theme.pcName(modelData.name)
                         onClicked: { if (pg.link.startPair(modelData.id)) Qt.callLater(pg.showStep) }
                     }
                 }
@@ -150,7 +153,7 @@ Page {
                 width: parent.width
                 visible: pg.link ? pg.link.homeOn : false
                 text: (pg.link && pg.link.found.length === 0 ? "No other PCs found yet." : "Don't see it?")
-                      + " Open Lantern Link on that PC and check it's on the same home network. Or type its address on your home network:"
+                      + " Open Lantern Link on that PC (or turn on Link in Lantern Audio there) and check it's on the same home network. Or type its address on your home network:"
             }
             Row {
                 spacing: 8
@@ -172,7 +175,7 @@ Page {
         Column {
             width: parent.width; spacing: 14
             Txt { text: (pg.link && pg.link.pairWith !== "the other PC" ? Theme.pcName(pg.link.pairWith) : "The other PC") + " wants to pair with this PC"; font.pixelSize: 15; font.weight: Font.Bold; width: parent.width; wrapMode: Text.Wrap }
-            Txt { text: "Type the code shown on " + Theme.pcName(pg.link ? pg.link.pairWith : "") + ":"; color: pg.t.dim; width: parent.width; wrapMode: Text.Wrap }
+            Txt { objectName: "add:here"; text: "Look at " + Theme.pcName(pg.link ? pg.link.pairWith : "") + " and type the code it shows here:"; font.pixelSize: 22; font.weight: Font.Bold; width: parent.width; wrapMode: Text.Wrap }
             CodeBoxes { id: code; onSubmitted: pairBtn.clicked() }
             Note {
                 width: parent.width

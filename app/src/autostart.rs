@@ -110,7 +110,7 @@ pub fn entry(program: &Path) -> Option<String> {
          Name=Lantern Link\n\
          Comment=Starts Lantern Link when you log in\n\
          Exec={exec} login\n\
-         Icon=lantern-link\n\
+         Icon=io.github.fett_ohart.LanternLink\n\
          Terminal=false\n\
          NoDisplay=true\n\
          X-GNOME-Autostart-enabled=true\n\

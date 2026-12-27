@@ -9,6 +9,9 @@ Panel {
     id: card
     property int pad: 20
     default property alias content: body.data
+    // What lies over the whole card, edges too.
+    property alias overlay: over.data
     implicitHeight: body.childrenRect.height + 2 * pad
     Item { id: body; x: card.pad; y: card.pad; width: card.width - 2 * card.pad; height: childrenRect.height }
+    Item { id: over; anchors.fill: parent }
 }
