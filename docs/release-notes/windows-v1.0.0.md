@@ -10,7 +10,7 @@
 - **Private.** Everything goes straight from one PC to the other, never through a server, and it's locked (encrypted) on the way.
 - **Careful with your ears.** Sound that is suddenly much louder comes up slowly, and if it stays far too loud it's stopped until you press Play again.
 
-**House to house by way of Australia.** On Dec 26, 2026 we linked a Windows laptop at home with a Linux PC that went out to the internet through Brisbane (over a VPN). Sound and screen arrived about a quarter of a second later. At home it was around 42 thousandths of a second for a screen, and 15 to 28 for sound.
+**House to house by way of Australia.** On Dec 26, 2026 we linked a Windows laptop at home with a Linux PC that went out to the internet through Brisbane (over a VPN). The sound arrived about a quarter of a second later, a full HD screen about 0.4 seconds later. At home it was around 42 thousandths of a second for a screen, and 15 to 28 for sound.
 
 **How to install or update**
 1. If an older Lantern Link is running, right-click its icon in the tray and pick **Quit**.
