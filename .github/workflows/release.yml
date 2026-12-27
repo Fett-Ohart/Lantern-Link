@@ -135,6 +135,14 @@ jobs:
           sha256sum Lantern_Link-*-x86_64.AppImage lantern-link_*_amd64.deb > SHA256SUMS
           cat SHA256SUMS
 
+      - name: Keep a rehearsal's files for a try
+        if: github.ref_name != 'release'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rehearsal
+          path: ${{ runner.temp }}/out
+          retention-days: 7
+
       - name: Make the draft release
         if: github.ref_name == 'release'
         env:
