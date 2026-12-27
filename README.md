@@ -40,6 +40,14 @@ From the [Releases page](https://github.com/Fett-Ohart/Lantern-Link/releases):
   the package closes Lantern Link if it's open; your pairings and settings stay.
 - **SteamOS and most other Linux systems from 2024 or newer:** the AppImage.
 
+On Mint, Ubuntu and Debian you can also use apt:
+
+```
+sudo wget -qO /etc/apt/sources.list.d/lantern.sources https://fett-ohart.github.io/Lantern-Audio/apt/lantern.sources
+sudo apt-get update
+sudo apt-get install lantern-link
+```
+
 [Lantern Audio](https://github.com/Fett-Ohart/Lantern-Audio) has the same Link
 built in, from the same code (see
 [Moving the code here](docs/MOVING-THE-CODE.md)), so a PC with Lantern Audio

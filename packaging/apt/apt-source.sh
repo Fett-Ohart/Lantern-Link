@@ -6,21 +6,15 @@
 #
 #   apt-source.sh add     for postinst
 #   apt-source.sh remove  for postrm
+#   apt-source.sh source  the file itself, for who begins with apt
 here=$(cd "$(dirname "$0")" && pwd)
 key=$here/lantern.asc
 [ -f "$key" ] || exit 0
 file=/etc/apt/sources.list.d/lantern.sources
 # There while the programs are removed but may come back.
 mark=/var/lib/lantern-source-removed
-case "$1" in
-add)
-    # Only at the first install (or the first version that knows the source):
-    # who took the source out doesn't get it back with an update. Also when
-    # it went with the programs and one is installed again.
-    cat <<SCRIPT
-if [ "\$1" = configure ] && [ -d /etc/apt/sources.list.d ] && [ ! -e $file ] &&
-    { [ -z "\$2" ] || [ -e $mark ] || dpkg --compare-versions "\$2" lt 1.0.0; }; then
-    cat > $file <<'SOURCE' || true
+source_file() {
+    cat <<SOURCE
 # Updates for Lantern Audio and Lantern Link. Delete this file to stop them.
 Types: deb
 URIs: https://fett-ohart.github.io/Lantern-Audio/apt
@@ -29,6 +23,19 @@ Components: main
 Architectures: amd64
 Signed-By:
 $(sed -e 's/^$/./' -e 's/^/ /' "$key")
+SOURCE
+}
+case "$1" in
+source) source_file ;;
+add)
+    # Only at the first install (or the first version that knows the source):
+    # who took the source out doesn't get it back with an update. Also when
+    # it went with the programs and one is installed again.
+    cat <<SCRIPT
+if [ "\$1" = configure ] && [ -d /etc/apt/sources.list.d ] && [ ! -e $file ] &&
+    { [ -z "\$2" ] || [ -e $mark ] || dpkg --compare-versions "\$2" lt 1.0.0; }; then
+    cat > $file <<'SOURCE' || true
+$(source_file)
 SOURCE
     chmod 644 $file || true
 fi
