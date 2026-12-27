@@ -11,6 +11,16 @@ each other. The sound between them is locked (encrypted) by
 default, and it goes straight from one PC to the other, never through a
 server.
 
+**New in 1.0:**
+
+- **Video:** show a screen, a window or a camera to another of your PCs.
+- **Files:** drop them on a PC, and somebody there presses Save.
+- **A PC in another home**, now also for PCs you already paired at home.
+
+<p align="center">
+  <img src="assets/app/your-pcs-showing.png" alt="Lantern Link showing a screen to another PC, with a red bar that says so and a Stop button" width="70%">
+</p>
+
 It works with any sound on your PC, not with any one brand of gear, so you
 can use it to:
 
