@@ -34,6 +34,7 @@ Item {
     Txt {
         objectName: "titletext"
         anchors.left: parent.left; anchors.leftMargin: 16
+        anchors.right: buttons.left; anchors.rightMargin: 12; elide: Text.ElideRight
         anchors.verticalCenter: parent.verticalCenter
         text: bar.win ? bar.win.title : ""
         font.pixelSize: 12
@@ -41,6 +42,7 @@ Item {
     }
 
     Row {
+        id: buttons
         anchors.right: parent.right
         anchors.top: parent.top
         WinButton { objectName: "tb:min"; kind: "min"; tip: "Minimize"; onClicked: bar.minimizeClicked() }

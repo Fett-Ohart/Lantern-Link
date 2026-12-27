@@ -21,6 +21,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::net::SocketAddr;
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 #[path = "files_part.rs"]
@@ -312,6 +313,8 @@ const TPM_RIGHTBUTTON: u32 = 2;
 const EM_SETSEL: u32 = 0xB1;
 const EM_REPLACESEL: u32 = 0xC2;
 const EM_SETLIMITTEXT: u32 = 0xC5;
+/// Set while a pairing question takes the page from a half-typed name.
+static HOLD_NAME: AtomicBool = AtomicBool::new(false);
 const EM_SETCUEBANNER: u32 = 0x1501;
 const EN_SETFOCUS: u16 = 0x100;
 const EN_KILLFOCUS: u16 = 0x200;
@@ -686,7 +689,11 @@ impl Ctx<'_> {
     }
 
     fn hit(&mut self, r: RectF, a: Act) {
-        if self.draw {
+        // Only what can be seen: not what's scrolled under a bar at the top.
+        let (x, y) = (r.x.max(self.clip.x), r.y.max(self.clip.y));
+        let (right, bottom) = (r.right().min(self.clip.right()), r.bottom().min(self.clip.bottom()));
+        if self.draw && right > x && bottom > y {
+            let r = RectF::new(x, y, right - x, bottom - y);
             self.hits.push((r, a));
         }
     }
@@ -3606,7 +3613,9 @@ impl App {
             // ask for attention.
             if st == "code" && self.last_pair != "code" {
                 if !b(&self.snap, "firstRun") {
+                    HOLD_NAME.store(true, Ordering::Relaxed);
                     self.go(Page::Add);
+                    HOLD_NAME.store(false, Ordering::Relaxed);
                 }
                 self.set_text(Field::Code, "");
                 // SAFETY: our own window.
@@ -3896,7 +3905,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> is
                             }
                         }
                         EN_KILLFOCUS => {
-                            if f == Field::WelcomeName || f == Field::SettingsName {
+                            // Half-typed when another program or a pairing
+                            // question comes in between: not saved yet.
+                            let held = HOLD_NAME.load(Ordering::Relaxed) || GetFocus().is_null();
+                            if (f == Field::WelcomeName || f == Field::SettingsName) && !held {
                                 app.commit_name(f);
                             }
                             app.invalidate();
@@ -3922,6 +3934,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, m: u32, w: usize, l: isize) -> is
                 0
             }
             WM_CLOSE => {
+                // (A name typed before switching to another program.)
+                app.commit_name(Field::WelcomeName);
+                app.commit_name(Field::SettingsName);
                 if app.tray_on && b(&app.snap, "closeToTray") {
                     app.hide_to_tray();
                 } else {

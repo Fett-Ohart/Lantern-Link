@@ -189,6 +189,7 @@ struct Meter {
     at: u64,
 }
 
+const SETTINGS_LOST: &str = "Your settings were damaged, so they started over: check this PC's name and the rest in Settings. Your paired PCs are still here.";
 const LIST_LOST: &str = "The list of your paired PCs was damaged, so a PC may be missing here. Pair it again to get it back.";
 const KEY_LOST_FILE: &str = "key-was-lost.json";
 const KEY_LOST: &str = "This PC's Link key was missing, so a new one was made, which your other PCs don't know yet. On each of them, remove this PC and add it again.";
@@ -388,7 +389,11 @@ impl State {
         let Some(d) = self.dir.clone() else { return };
         let now = Blocked::check(&d);
         if self.blocked.settings && !now.settings {
-            self.settings = Settings::load(&d.join("settings.json"));
+            let (settings, damaged) = Settings::load(&d.join("settings.json"));
+            self.settings = settings;
+            if damaged {
+                self.lost = SETTINGS_LOST;
+            }
             self.unsaved_settings = false;
             self.restart_without_switched_off();
         }
@@ -2654,7 +2659,7 @@ fn arg_index(args: &[Value], i: usize) -> Option<usize> {
 
 impl Engine {
     pub fn start(opts: Options) -> Engine {
-        let mut settings = opts
+        let (mut settings, settings_lost) = opts
             .dir
             .as_ref()
             .map(|d| Settings::load(&d.join("settings.json")))
@@ -2731,7 +2736,11 @@ impl Engine {
             link: None,
             trouble: String::new(),
             removed: None,
-            lost: if damaged { LIST_LOST } else { "" },
+            lost: match (damaged, settings_lost && !blocked.settings) {
+                (true, _) => LIST_LOST,
+                (_, true) => SETTINGS_LOST,
+                _ => "",
+            },
             old_key,
             last_problem: if damaged {
                 "the list of paired PCs was damaged"

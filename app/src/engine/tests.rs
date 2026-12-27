@@ -1005,6 +1005,19 @@ fn a_damaged_key_waits_for_a_yes_then_a_new_one_starts_afresh() {
 }
 
 #[test]
+fn damaged_settings_are_said_and_kept() {
+    let (a, b) = two("lostsettings");
+    pair(&a, &b);
+    let (dir, heard) = (a.dir.clone(), a.heard.clone());
+    drop(a);
+    std::fs::write(dir.join("settings.json"), "{ half").unwrap();
+    let a = engine_in(&dir, heard);
+    assert!(snap_trouble(&a).contains("Your settings were damaged"));
+    assert_eq!(a.with(|s| s.saved.len()), 1, "the PCs are still paired");
+    assert!(dir.join("settings.json.damaged").exists());
+}
+
+#[test]
 fn a_lost_list_or_key_is_said() {
     let (a, b) = two("lost");
     pair(&a, &b);
@@ -1857,7 +1870,7 @@ fn files_it_may_not_open_are_never_written_over() {
     std::thread::sleep(Duration::from_millis(300));
     lock("settings.json", 0o600);
     lock("pcs.json", 0o600);
-    assert_eq!(Settings::load(&dir.join("settings.json")).style, "ember");
+    assert_eq!(Settings::load(&dir.join("settings.json")).0.style, "ember");
     assert_eq!(load_pcs(&dir.join("pcs.json")).0, saved);
     // Fixed while open: what's in the files is read, not written over.
     e.skip(SAVE_AGAIN_US + 1);

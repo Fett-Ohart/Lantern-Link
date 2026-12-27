@@ -146,12 +146,20 @@ impl Settings {
         })
     }
 
-    pub fn load(path: &Path) -> Settings {
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            .map(|v| Settings::from_json(&v))
-            .unwrap_or_default()
+    /// The saved settings, and whether the file was damaged. A damaged one is
+    /// kept beside it before the next save writes over it.
+    pub fn load(path: &Path) -> (Settings, bool) {
+        let Ok(bytes) = std::fs::read(path) else {
+            return (Settings::default(), false);
+        };
+        if let Ok(v @ Value::Object(_)) = serde_json::from_slice::<Value>(&bytes) {
+            return (Settings::from_json(&v), false);
+        }
+        if bytes.iter().all(u8::is_ascii_whitespace) {
+            return (Settings::default(), true);
+        }
+        let _ = std::fs::copy(path, path.with_extension("json.damaged"));
+        (Settings::default(), true)
     }
 }
 
@@ -499,13 +507,15 @@ mod tests {
         let p = d.join("settings.json");
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(&p, "{not json").unwrap();
-        assert_eq!(Settings::load(&p), Settings::default());
+        assert_eq!(Settings::load(&p), (Settings::default(), true));
+        assert_eq!(std::fs::read_to_string(d.join("settings.json.damaged")).unwrap(), "{not json", "kept beside it");
         std::fs::write(
             &p,
             r#"{"style":"neon","homeOn":"yes","name":"Den PC","awayOn":true}"#,
         )
         .unwrap();
-        let s = Settings::load(&p);
+        let (s, damaged) = Settings::load(&p);
+        assert!(!damaged);
         assert_eq!(s.style, "midnight");
         assert!(s.home_on);
         assert!(s.away_on);
