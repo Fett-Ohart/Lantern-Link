@@ -63,16 +63,20 @@ fn number(v: &str) -> Option<[u32; 3]> {
     Some([n[0]?, n[1]?, n[2]?])
 }
 
-/// The newest finished version in GitHub's list of releases.
+/// The newest finished version in GitHub's list of releases; "0.0.0" when
+/// there's none yet. None when it isn't such a list.
 fn newest(list: &str, tag: &str) -> Option<String> {
     let list: Value = serde_json::from_str(list).ok()?;
-    list.as_array()?
+    let out = list
+        .as_array()?
         .iter()
         .filter(|r| r["draft"] == json!(false) && r["prerelease"] == json!(false))
         .filter_map(|r| r["tag_name"].as_str()?.strip_prefix(tag))
         .filter_map(|v| Some((number(v)?, v)))
         .max()
-        .map(|(_, v)| v.to_string())
+        .map_or("0.0.0", |(_, v)| v)
+        .to_string();
+    Some(out)
 }
 
 /// What to say about the newest version out there.
@@ -253,7 +257,8 @@ mod tests {
             {"tag_name":7}]"#;
         assert_eq!(newest(list, "v").as_deref(), Some("1.0.10"));
         assert_eq!(newest(list, "windows-v").as_deref(), Some("1.2.0"));
-        for none in ["[]", "{}", "", "<html>", r#"{"message":"rate limit"}"#] {
+        assert_eq!(compare("1.0.0", newest("[]", "v")), State::Newest, "nothing finished is out yet");
+        for none in ["{}", "", "<html>", r#"{"message":"rate limit"}"#] {
             assert_eq!(newest(none, "v"), None, "{none}");
         }
     }
