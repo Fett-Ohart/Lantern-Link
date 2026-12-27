@@ -74,6 +74,9 @@ doesn't need this one too.
   there, and give way to sound and video (see [docs/FILES.md](docs/FILES.md)).
 - **Locked by default:** the sound is encrypted between your PCs, and
   always over the internet.
+- **Check for updates:** Settings shows your version and looks for a newer
+  one when you press the button, not before. On Linux Mint, Ubuntu and Debian,
+  new versions also show up in your Update Manager.
 - **Stays out of the way:** it can start when you log in and wait in the
   tray, and it has a Report a problem button that copies a report with no
   addresses, keys, codes or PC names in it.
@@ -183,7 +186,9 @@ is always locked. We tried it once so far
   goes through a server of ours or
   anyone else's. For a PC somewhere else, Lantern Link can ask your home
   router (UPnP) to open that one port while "Link with a PC in another
-  home" is on, and closes it again when you turn that off.
+  home" is on, and closes it again when you turn that off. "Check for
+  updates" is the one thing that asks a server: when you press it, it reads
+  the list of releases on GitHub, and it sends nothing about you or your PCs.
 - **Steady sound:** sound goes in 5 ms blocks. The receiving PC keeps a
   small buffer that grows when the connection is uneven and shrinks again
   when it settles, so the delay stays as low as the connection allows.

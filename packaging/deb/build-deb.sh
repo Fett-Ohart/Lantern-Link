@@ -69,7 +69,7 @@ Version: $debver
 Architecture: $arch
 Maintainer: Joshua C <107557387+Fett-Ohart@users.noreply.github.com>
 Installed-Size: $size
-Depends: $shlibs, $qml
+Depends: $shlibs, $qml, curl
 Recommends: pipewire, wireplumber, qt6-wayland, xdg-desktop-portal
 Suggests: libva-drm2
 Section: sound

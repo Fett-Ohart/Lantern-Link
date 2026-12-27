@@ -484,6 +484,8 @@ enum Act {
     ConnectTheirs,
     GetStarted,
     Report,
+    /// "Check for updates", then "Open the download page".
+    News,
     Focus(Field),
 }
 
@@ -2243,6 +2245,33 @@ fn settings_page(c: &mut Ctx, v: &View, x: f32, y0: f32, w: f32) -> f32 {
             cy - y
         }) + 18.0;
     }
+    // About Lantern Link itself. It only looks online when this is pressed.
+    y += c.card(x, y, w, &mut |c, x, y, w| {
+        let mut cy = y;
+        let title = format!("Lantern Link {}", sv(s, "version"));
+        c.line(&title, x, cy, w, 22.0, 15.0, Weight::Bold, TEXT, Align::Left);
+        cy += 22.0 + 10.0;
+        let news: Value =
+            serde_json::from_str(&crate::app_update::state(&PROGRAM)).unwrap_or_default();
+        let step = sv(&news, "step");
+        let t = match step {
+            "checking" => "Looking...".to_string(),
+            "newest" => "You have the newest version.".to_string(),
+            "newer" => format!(
+                "Lantern Link {} is out. Download the new one, quit Lantern Link, and open the new one in its place. Your settings stay.",
+                sv(&news, "version")
+            ),
+            "unknown" => "Couldn't check right now. Is the internet working? Try again in a moment.".to_string(),
+            _ => "Lantern Link only looks online for a new version when you press this, and sends nothing about you.".to_string(),
+        };
+        cy += c.note(&t, "", Tone::Plain, x, cy, w, 13.0) + 10.0;
+        if step != "checking" {
+            let label = if step == "newer" { "Open the download page" } else { "Check for updates" };
+            c.pill(label, "", false, x, cy, 36.0, Act::News);
+        }
+        cy += 36.0;
+        cy - y
+    }) + 18.0;
     let copied = v.copied == Some("report");
     y += c.card(x, y, w, &mut |c, x, y, w| {
         let mut cy = y;
@@ -2961,6 +2990,15 @@ impl App {
                     .unwrap_or("")
                     .to_string();
                 self.report_at = Instant::now();
+            }
+            Act::News => {
+                let news: Value =
+                    serde_json::from_str(&crate::app_update::state(&PROGRAM)).unwrap_or_default();
+                if sv(&news, "step") == "newer" {
+                    open_page(self.hwnd, "https://github.com/Fett-Ohart/Lantern-Link/releases");
+                } else {
+                    crate::app_update::check(&PROGRAM);
+                }
             }
             Act::Focus(f) => self.focus(f),
             Act::ShowKind(id, kind) => {
@@ -4362,6 +4400,31 @@ unsafe extern "system" {
 #[link(name = "shell32")]
 unsafe extern "system" {
     fn Shell_NotifyIconW(msg: u32, data: *const NOTIFYICONDATAW) -> i32;
+    fn ShellExecuteW(
+        owner: HWND,
+        verb: *const u16,
+        file: *const u16,
+        args: *const u16,
+        dir: *const u16,
+        show: i32,
+    ) -> H;
+}
+
+/// This program, for "Check for updates".
+static PROGRAM: crate::app_update::Program = crate::app_update::Program {
+    package: "lantern-link",
+    repo: "Fett-Ohart/Lantern-Link",
+    tag: "windows-v",
+    version: env!("CARGO_PKG_VERSION"),
+};
+
+/// Open one of our own web pages in the person's browser.
+fn open_page(hwnd: HWND, page: &'static str) {
+    let (verb, page) = (wide("open"), wide(page));
+    // SAFETY: both texts outlive the call.
+    unsafe {
+        ShellExecuteW(hwnd, verb.as_ptr(), page.as_ptr(), null_mut(), null_mut(), 1);
+    }
 }
 
 /// FLASHWINFO.

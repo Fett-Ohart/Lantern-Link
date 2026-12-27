@@ -8,6 +8,7 @@
 - **Files.** Press Send files, or drop them on a PC. Someone there presses Save each time, and a waiting file is shown on every page until they do. Nothing gets replaced, and sound and video always go first.
 - **At home or far away.** Pair two PCs once with a six-digit code. For a PC in another home, turn on "Link with a PC in another home" on both and use the code it shows.
 - **Private.** Everything goes straight from one PC to the other, never through a server, and it's locked (encrypted) on the way.
+- **Check for updates.** Settings shows your version and has a button that looks for a newer one. Lantern Link only looks when you press it, and then opens the download page if there is one.
 - **Careful with your ears.** Sound that is suddenly much louder comes up slowly, and if it stays far too loud it's stopped until you press Play again.
 
 **House to house by way of Australia.** On Dec 26, 2026 we linked a Windows laptop at home with a Linux PC that went out to the internet through Brisbane (over a VPN). The sound arrived about a quarter of a second later, a full HD screen about 0.4 seconds later. At home it was around 42 thousandths of a second for a screen, and 15 to 28 for sound.

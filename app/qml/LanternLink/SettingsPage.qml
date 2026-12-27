@@ -131,6 +131,41 @@ Page {
         }
     }
 
+    // About Lantern Link itself. It only looks online when this is pressed.
+    Card {
+        width: pg.contentW
+        Column {
+            id: news
+            width: parent.width; spacing: 10
+            property var s: pg.link ? pg.link.appUpdate("") : ({ step: "", version: "", apt: false })
+            property string openedLink: ""
+            readonly property bool busy: s.step === "checking" || s.step === "installing"
+            function press() {
+                if (busy) return
+                if (s.step === "newer" && !s.apt) {
+                    openedLink = "https://github.com/Fett-Ohart/Lantern-Link/releases"
+                    if (pg.link.simUpdate === undefined) Qt.openUrlExternally(openedLink)
+                } else s = pg.link.appUpdate(s.step === "newer" ? "install" : "check")
+            }
+            Timer { interval: 300; repeat: true; running: news.busy; onTriggered: news.s = pg.link.appUpdate("") }
+            Txt { objectName: "settings:version"; text: "Lantern Link" + (pg.link && pg.link.version ? " " + pg.link.version : ""); font.pixelSize: 15; font.weight: Font.Bold }
+            Note {
+                objectName: "settings:news"; width: parent.width
+                text: news.s.step === "checking" ? "Looking..."
+                    : news.s.step === "newest" ? "You have the newest version."
+                    : news.s.step === "newer" ? (news.s.apt ? "Lantern Link " + news.s.version + " is out. Your computer asks for your password, then only Lantern Link is updated. Your settings stay."
+                                                            : "Lantern Link " + news.s.version + " is out. The download page has the file for your computer.")
+                    : news.s.step === "unknown" ? "Couldn't check right now. Is the internet working? Try again in a moment."
+                    : news.s.step === "installing" ? "Updating to " + news.s.version + "... You can keep using Lantern Link."
+                    : news.s.step === "installed" ? "Lantern Link " + news.s.version + " is installed. Quit Lantern Link and open it again to use it."
+                    : news.s.step === "notinstalled" ? news.s.version + " couldn't be installed right now. It can take an hour until your computer finds a new version. Try again later, or let your Update Manager bring it."
+                    : news.s.apt ? "New versions also show up in your computer's Update Manager by themselves."
+                    : "Lantern Link only looks online for a new version when you press this, and sends nothing about you."
+            }
+            PillButton { objectName: "settings:newspress"; visible: news.s.step !== "installed"; enabled: !news.busy; text: news.s.step === "newer" ? (news.s.apt ? "Update now" : "Open the download page") : "Check for updates"; onClicked: news.press() }
+        }
+    }
+
     Card {
         width: pg.contentW
         Column {

@@ -45,6 +45,11 @@ pub mod qobject {
         #[qinvokable]
         fn picture_path(self: &LinkCore) -> QString;
 
+        /// "Check for updates" (src/app_update.rs): "check", "install", or
+        /// "" to only ask. Answers {step, version, apt} as JSON.
+        #[qinvokable]
+        fn app_update(self: &LinkCore, what: &QString) -> QString;
+
         /// Whether the desktop's tray is there now.
         #[qinvokable]
         fn tray_ready(self: &LinkCore) -> bool;
@@ -93,6 +98,13 @@ pub struct LinkCoreRust {
     started_at_login: bool,
     listening: bool,
 }
+
+static PROGRAM: crate::app_update::Program = crate::app_update::Program {
+    package: "lantern-link",
+    repo: "Fett-Ohart/Lantern-Link",
+    tag: "v",
+    version: env!("CARGO_PKG_VERSION"),
+};
 
 /// The real Link: this PC's key in the settings folder, Link's own port,
 /// PCs at home found by a broadcast, sound through PipeWire.
@@ -247,6 +259,16 @@ impl qobject::LinkCore {
             // SAFETY: two C strings, on the window's thread.
             unsafe { lantern_link_pick_files(pc.as_ptr(), title.as_ptr(), folder.into()) };
         }
+    }
+
+    pub fn app_update(&self, what: &QString) -> QString {
+        use crate::app_update;
+        match what.to_string().as_str() {
+            "check" => app_update::check(&PROGRAM),
+            "install" => app_update::install(&PROGRAM),
+            _ => {}
+        }
+        QString::from(&app_update::state(&PROGRAM))
     }
 
     pub fn picture_path(&self) -> QString {

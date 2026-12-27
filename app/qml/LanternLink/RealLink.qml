@@ -190,6 +190,8 @@ QtObject {
             else link.filesPicked(what, urls)
         }
     }
+    // "Check for updates": {step, version, apt}.
+    function appUpdate(what) { return JSON.parse(LinkCore.app_update(String(what))) }
     // Files: the picker is the desktop's own, and answers later.
     function tellWaiting(title, text) { LinkCore.tell_waiting(title, text) }
     function filesPick(id) { LinkCore.pick_files(id, "Send files to " + ((peer(id) || ({})).name || "the other PC")); return true }

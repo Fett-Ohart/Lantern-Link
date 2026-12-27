@@ -123,6 +123,8 @@ QtObject {
     // The desktop message about waiting files, as last asked for.
     property string toldWaiting: ""
     function tellWaiting(title, text) { toldWaiting = title }
+    property var simUpdate: ({ step: "", version: "", apt: false })   // what "Check for updates" finds
+    function appUpdate(what) { return what === "check" && simUpdate.step === "" ? { step: "newest", version: "", apt: simUpdate.apt } : simUpdate }
     readonly property string filesWhere: filesFolder === "" ? "the folder \"Lantern Link\" in your Downloads" : "the folder \"" + filesFolder.split("/").pop() + "\""
     property string simFolder: "/home/me/Trip"               // what the folder picker answers
     property var simPicks: ["file:///home/me/holiday.zip"]   // what the file picker answers

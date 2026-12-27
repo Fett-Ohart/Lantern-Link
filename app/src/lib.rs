@@ -3,6 +3,7 @@
 //! The Lantern Link app: the window, and the working Link behind it on top
 //! of the shared Link core (crates/lantern-link).
 pub mod app_instance;
+pub mod app_update;
 pub mod autostart;
 pub mod camera;
 pub mod core;

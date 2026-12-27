@@ -1000,6 +1000,22 @@ class Window_(unittest.TestCase):
         self.assertEqual(w.link.property("style"), "ember")
         w.style("midnight")
 
+    def test_check_for_updates_says_what_it_found(self):
+        w = self.w
+        w.page(3)
+        says = lambda: w.find("settings:news").property("text")
+        button = lambda: w.find("settings:newspress").property("text")
+        self.assertEqual(w.find("settings:version").property("text"), "Lantern Link " + w.link.property("version"))
+        self.assertIn("only looks online", says())
+        w.click("settings:newspress")
+        self.assertEqual(says(), "You have the newest version.")
+        w.link.setProperty("simUpdate", {"step": "newer", "version": "1.0.1", "apt": False})
+        w.click("settings:newspress")
+        self.assertIn("1.0.1 is out", says())
+        self.assertEqual(button(), "Open the download page")
+        w.link.setProperty("simUpdate", {"step": "newer", "version": "1.0.1", "apt": True})
+        w.page(0); w.page(3); wait(50)
+
     def test_problem_report_can_be_copied(self):
         w = self.w
         w.page(3)
