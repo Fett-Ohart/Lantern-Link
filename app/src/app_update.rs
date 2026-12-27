@@ -179,7 +179,7 @@ pub fn install(p: &'static Program) {
         set(match ran {
             Ok(_) if arrived(&there, &want) => State::Installed(want),
             // The password window was closed.
-            Ok(s) if matches!(s.code(), Some(126 | 127)) => State::Newer(want),
+            Ok(s) if s.code() == Some(126) => State::Newer(want),
             _ => State::NotInstalled(want),
         });
     });
@@ -210,7 +210,9 @@ pub fn state(p: &Program) -> String {
         State::Installed(v) => ("installed", v),
         State::NotInstalled(v) => ("notinstalled", v),
     };
-    json!({ "step": step, "version": version, "apt": by_apt(p) }).to_string()
+    // Asked often by the window, so it's looked up once.
+    static APT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    json!({ "step": step, "version": version, "apt": *APT.get_or_init(|| by_apt(p)) }).to_string()
 }
 
 /// Self-test only: as if GitHub had answered with `out` ("" for no answer).
