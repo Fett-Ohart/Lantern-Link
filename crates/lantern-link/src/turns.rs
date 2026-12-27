@@ -62,10 +62,15 @@ mod tests {
     #[test]
     fn video_and_the_threads_it_starts_stand_back() {
         let before = nice();
-        std::thread::spawn(|| {
+        // Tests started further back than 5 (nice 19, say) stay there: coming
+        // forward needs a right that ordinary programs don't have.
+        let further_back = before.parse::<i32>().unwrap() > 5;
+        let from = before.clone();
+        std::thread::spawn(move || {
             take(Turn::Video);
-            assert_eq!(nice(), "5");
-            std::thread::spawn(|| assert_eq!(nice(), "5")).join().unwrap();
+            let now = nice();
+            assert!(now == "5" || (further_back && now == from), "{from} became {now}");
+            std::thread::spawn(move || assert_eq!(nice(), now)).join().unwrap();
         })
         .join()
         .unwrap();
