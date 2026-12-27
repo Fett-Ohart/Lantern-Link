@@ -78,9 +78,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config dpkg-dev file xvfb xauth lld \
+            build-essential pkg-config dpkg-dev file xvfb xauth lld nasm \
             qt6-base-dev qt6-base-dev-tools qmake6 qt6-declarative-dev \
-            qt6-wayland qt6-wayland-dev libpipewire-0.3-dev \
+            qt6-wayland qt6-wayland-dev libpipewire-0.3-dev libva-dev \
             libgl-dev libegl-dev libxkbcommon-dev \
             qml6-module-qtqml qml6-module-qtquick \
             qml6-module-qtquick-controls qml6-module-qtquick-templates \
@@ -134,6 +134,14 @@ jobs:
           ls -l
           sha256sum Lantern_Link-*-x86_64.AppImage lantern-link_*_amd64.deb > SHA256SUMS
           cat SHA256SUMS
+
+      - name: Keep a rehearsal's files for a try
+        if: github.ref_name != 'release'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rehearsal
+          path: ${{ runner.temp }}/out
+          retention-days: 7
 
       - name: Make the draft release
         if: github.ref_name == 'release'

@@ -30,6 +30,7 @@ def snapshot(**over):
 class FakeCore(QObject):
     """Answers like src/core.rs: poll() gives "" when nothing changed."""
     show_requested = Signal()
+    files_picked = Signal(str, str)
 
     def __init__(self):
         super().__init__()
@@ -65,6 +66,14 @@ class FakeCore(QObject):
     @Slot()
     def listen(self):
         pass
+
+    @Slot(str, str)
+    def pick_files(self, pc, title):
+        self.calls.append(("pick_files", [pc, title]))
+
+    @Slot(str, str)
+    def pick_folder(self, what, title):
+        self.calls.append(("pick_folder", [what, title]))
 
     @Slot(result=str)
     def picture_path(self):
@@ -190,6 +199,11 @@ class RealLinkTests(unittest.TestCase):
         self.assertTrue(call("setMode", pid, "send"))
         self.assertTrue(call("setPaused", pid, 1))
         self.assertTrue(call("setMic", pid, 0))
+        # An output by what it's known by, not by the name shown.
+        CORE.state.update(outputs=["Default speakers", "Headphones"], outputIds=["", "{out-1}"])
+        wait(300)
+        call("setOutput", pid, 1)
+        self.assertIn(("setOutput", [pid, 1, "{out-1}"]), [(c[0], list(c[1])) for c in CORE.calls])
         self.assertTrue(call("startPair", "bb" * 16))
         CORE.answers["connectTo"] = "Linking with your PCs at home is off."
         self.assertEqual(call("connectTo", "192.168.0.42", False), "Linking with your PCs at home is off.")

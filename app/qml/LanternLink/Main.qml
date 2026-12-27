@@ -18,7 +18,8 @@ ApplicationWindow {
     id: window
     width: 1200; height: 780
     minimumWidth: 760; minimumHeight: 520
-    title: "Lantern Link"
+    // What's shown is also in the taskbar: some desktops have no tray.
+    title: showingText ? showingText + " - Lantern Link" : "Lantern Link"
     color: "transparent"
     flags: ownBar ? (Qt.Window | Qt.FramelessWindowHint) : Qt.Window
     font.family: Theme.font
@@ -159,10 +160,125 @@ ApplicationWindow {
     // it up instead of hiding it.
     readonly property bool inFront: window.visible && window.visibility !== Window.Minimized && window.active
     function toggleFromTray() { if (inFront) hideToTray(); else showFromTray() }
-    function quitApp() { quitting = true; Qt.quit() }
+    // Qt.exit, not Qt.quit: that may ask every window first, and one with
+    // another PC's video says no to closing (it goes once watching ends).
+    function quitApp() { quitting = true; settingsPage.saveName(); Qt.exit(0) }
     function minimizeButton() { if (link.minimizeToTray && trayWorks) hideToTray(); else window.showMinimized() }
     function maximizeButton() { if (visibility === Window.Maximized) window.showNormal(); else window.showMaximized() }
-    onClosing: (close) => { if (!quitting && link.closeToTray && trayWorks) { close.accepted = false; hideToTray() } }
+    onClosing: (close) => {
+        if (!quitting && link.closeToTray && trayWorks) { close.accepted = false; hideToTray() }
+        // Said outright, because Qt isn't left to guess it from the last
+        // window closing (cpp/widgets_app.cpp): a video window may still be
+        // open, or be the one that closes while this one is in the tray.
+        else if (!quitting) quitApp()
+    }
+
+    // ---- Video --------------------------------------------------------------
+    readonly property string showingText: showingBar.plain
+    function stopShowing() { showingBar.stopAll() }
+    // A window for each PC being watched, kept as long as it is.
+    ListModel { id: watching }
+    Instantiator {
+        id: videoWindows
+        model: watching
+        delegate: VideoWindow {
+            required property string wid
+            objectName: "videowindow:" + wid
+            pid: wid; link: window.link; visible: true
+            onStopped: window.link.videoWatch(wid, false)
+        }
+    }
+    // What was said last about each PC, so each change is told once.
+    property var saidOf: ({})
+    // The same message about a PC comes once in 20 seconds at most, however
+    // often that PC changes its mind.
+    property var toldAt: ({})
+    function tellOnce(key, title, text, always) {
+        var now = Date.now()
+        if (toldAt[key] !== undefined && now - toldAt[key] < 20000) return false
+        if (tell(title, text, always)) toldAt[key] = now
+        return true
+    }
+    function followVideo() {
+        var said = {}
+        for (var i = 0; link && i < link.peers.length; i++) {
+            var p = link.peers[i], v = p.video || ({})
+            var at = -1
+            for (var k = 0; k < watching.count; k++) if (watching.get(k).wid === p.id) at = k
+            if (v.watching === true && at < 0) watching.append({ wid: p.id })
+            else if (v.watching !== true && at >= 0) watching.remove(at)
+            var was = saidOf[p.id] || ({ offered: "", out: "" })
+            // While a PC is out of touch its offer is unknown, not gone.
+            said[p.id] = { offered: p.online && p.quiet !== true ? (v.offered || "") : was.offered, out: v.out || "" }
+            if (v.offered && v.offered !== was.offered && v.watching !== true) tellOnce(p.id + ":offer:" + v.offered, videoWords(p, v.offered, "wants to show you its", "wants to show you a"), "Open Lantern Link and press Watch to see it.")
+            if (v.out === "on" && was.out !== "on") tellOnce(p.id + ":watch:" + v.what, (p.name || "The other PC") + " is watching " + (v.what === "window" ? "a window of yours" : "your " + (v.what || "screen")), "Press Stop showing in Lantern Link to end it.")
+        }
+        for (var j = watching.count - 1; j >= 0; j--) if (!link || !link.peer(watching.get(j).wid)) watching.remove(j)
+        saidOf = said
+    }
+    // Files from another PC that wait for a yes or no: said on every page, on
+    // the tray icon, and by a desktop message that stays until it's seen.
+    readonly property var asking: link ? (link.revision, link.peers.filter(function (p) { return p.files && p.files.into && p.files.into.state === "asking" })) : []
+    readonly property string waitingText: asking.length === 0 ? "" : asking.length > 1 ? "Files from " + asking.length + " PCs are waiting for your answer" : String(asking[0].files.into.title || "A file is waiting for your answer")
+    readonly property bool waitingSeen: waitingText === "" || (inFront && page === 0)
+    onWaitingSeenChanged: if (waitingSeen && link && link.tellWaiting) { waitingUp = ""; link.tellWaiting("", "") }
+    // What the message that stays says now: when one of two questions goes,
+    // it names the other. (A little later, so it isn't said again and again.)
+    property string waitingUp: ""
+    onWaitingTextChanged: if (waitingUp !== "") reword.start()
+    Timer { id: reword; interval: 1500; onTriggered: if (!window.waitingSeen && window.waitingUp !== "" && window.waitingUp !== window.waitingText) window.putWaiting(window.waitingText) }
+    function putWaiting(title) { waitingUp = title; link.tellWaiting(title, "Open Lantern Link to say yes or no."); reword.start() }
+    // Pressed in the bar or the desktop's message (cpp/waiting_notice.cpp).
+    function openWaiting() {
+        // A name half typed in Settings stays there, unsaved, to finish later.
+        if (page === 3) settingsPage.holdName = true
+        page = 0
+        if (!inFront) showFromTray()
+        Qt.callLater(pcsPage.showAsking)
+    }
+    function askOnce(key, title) {
+        var now = Date.now()
+        if (toldAt[key] !== undefined && now - toldAt[key] < 20000) return false
+        if (waitingSeen) return true
+        toldAt[key] = now
+        putWaiting(title)
+        if (visible) window.alert(0)
+        return true
+    }
+    // Files: a question that waits, and how it ended, each told once.
+    property var filesOf: ({})
+    // A question came too soon after the last one: looked at again until
+    // it's told, also when nothing else changes.
+    property bool filesHeld: false
+    Timer { interval: 1000; repeat: true; running: window.filesHeld; onTriggered: window.followFiles() }
+    function followFiles() {
+        var said = {}, held = false
+        for (var i = 0; link && i < link.peers.length; i++) {
+            var p = link.peers[i], f = p.files || ({}), ways = ["into", "out"]
+            for (var k = 0; k < 2; k++) {
+                var s = f[ways[k]], key = p.id + ":" + ways[k]
+                if (!s) continue
+                said[key] = s.batch + ":" + s.state
+                if (said[key] === filesOf[key]) continue
+                if (ways[k] === "into" && s.state === "asking") {
+                    // Too soon after the last one: told once that's over.
+                    if (!askOnce(key + ":ask", s.title)) { said[key] = filesOf[key]; held = true }
+                }
+                else if (s.state === "done" || s.state === "no" || (s.state === "failed" && filesOf[key] !== undefined)) tell(s.title, s.state === "done" && ways[k] === "into" ? (s.where ? "In " + s.where + "." : "") : "")
+            }
+        }
+        filesOf = said
+        filesHeld = held
+    }
+    function videoWords(p, what, its, a) { return (p.name || "The other PC") + " " + (what === "window" ? a : its) + " " + (what === "window" ? "window" : what) }
+    // A small desktop message, only while the window isn't in front (or
+    // `always`). Whether it was shown.
+    function tell(title, text, always) {
+        if ((inFront && !always) || !trayLoader.item || !trayLoader.item.available) return false
+        trayLoader.item.showMessage(title, text)
+        return true
+    }
+    Connections { target: window.link; function onRevisionChanged() { window.followVideo(); window.followFiles() } }
     // Meters only move while they can be seen: Your PCs on screen, with a
     // PC online that sound can move with (not paused or set to Off).
     Binding {
@@ -209,13 +325,15 @@ ApplicationWindow {
                         border.color: on && window.t.metal ? window.t.accent : (activeFocus ? window.t.accent : "transparent")
                         border.width: (on && window.t.metal) || activeFocus ? 1 : 0
                         activeFocusOnTab: true
-                        Accessible.role: Accessible.PageTab; Accessible.name: modelData[1]
+                        readonly property bool waits: modelData[2] === 0 && window.waitingText !== ""
+                        Accessible.role: Accessible.PageTab; Accessible.name: modelData[1] + (waits ? ", a file is waiting" : "")
                         Accessible.selectable: true; Accessible.selected: navItem.on
                         Keys.onPressed: (e) => { if (e.key === Qt.Key_Space || e.key === Qt.Key_Return || e.key === Qt.Key_Enter) { window.page = navItem.modelData[2]; e.accepted = true } }
                         Accessible.onPressAction: window.page = navItem.modelData[2]
                         FocusRing { }
                         Rectangle { visible: navItem.on && !window.t.metal; width: 3; height: 26; radius: 2; color: window.t.accent; anchors.verticalCenter: parent.verticalCenter; x: -10 }
                         Icon { anchors.centerIn: parent; name: navItem.modelData[0]; width: 28; height: 28; color: navItem.on ? window.t.accent : window.t.dim }
+                        Rectangle { objectName: navItem.modelData[2] === 0 ? "nav:waits" : ""; visible: navItem.waits; width: 12; height: 12; radius: 6; x: 36; y: 10; color: window.t.warn; border.width: 2; border.color: window.t.rail }
                         MouseArea { id: navArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: window.page = navItem.modelData[2] }
                         ToolTip.visible: navArea.containsMouse; ToolTip.delay: 500; ToolTip.text: modelData[1]
                     }
@@ -235,10 +353,14 @@ ApplicationWindow {
             onCloseClicked: window.close()
         }
 
+        ShowingBar { id: showingBar; objectName: "showing"; anchors.left: rail.right; anchors.right: parent.right; anchors.top: titleBar.bottom; link: window.link }
+
+        WaitingBar { id: waitingBar; objectName: "waiting"; visible: window.waitingText !== "" && window.page !== 0 && !area.welcome; anchors.left: rail.right; anchors.right: parent.right; anchors.top: showingBar.bottom; text: window.waitingText; onOpen: window.openWaiting() }
+
         Item {
             id: area
             objectName: "area"
-            anchors.left: rail.right; anchors.right: parent.right; anchors.top: titleBar.bottom; anchors.bottom: parent.bottom
+            anchors.left: rail.right; anchors.right: parent.right; anchors.top: waitingBar.bottom; anchors.bottom: parent.bottom
             // Clear of the strip that resizes the window from its right edge,
             // so a page's scroll bar can be dragged along its whole width.
             anchors.rightMargin: window.resizeEdges ? 6 : 0

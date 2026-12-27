@@ -9,8 +9,7 @@ core powers both apps and no fix has to be made twice.
 
 The core moved here on December 16, 2026, with its history, so the
 standalone app can be built on it. Two-way Link is built and tested with
-simulated PCs inside Lantern Audio; a real two-way test between two PCs is
-still to come.
+simulated PCs, and between two real PCs since December 25, 2026.
 
 ## Keeping the two copies the same
 

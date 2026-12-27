@@ -418,8 +418,7 @@ pub fn interfaces() -> Vec<Interface> {
     struct Unicast {
         length_and_flags: u64,
         next: *mut Unicast,
-        sockaddr: *mut SockAddrIn,
-        sockaddr_length: i32,
+        address: SocketAddress,
         prefix_origin: u32,
         suffix_origin: u32,
         dad_state: u32,
@@ -428,6 +427,16 @@ pub fn interfaces() -> Vec<Interface> {
         lease_lifetime: u32,
         on_link_prefix_length: u8,
     }
+    // (A struct of its own, as Windows has it: its padding at the end moves
+    // everything after it.)
+    #[repr(C)]
+    struct SocketAddress {
+        sockaddr: *mut SockAddrIn,
+        sockaddr_length: i32,
+    }
+    // Where Windows puts it (64-bit), checked when this is built.
+    #[cfg(target_pointer_width = "64")]
+    const _: () = assert!(std::mem::offset_of!(Unicast, on_link_prefix_length) == 56);
     #[repr(C)]
     struct SockAddrIn {
         family: u16,
@@ -521,11 +530,11 @@ pub fn interfaces() -> Vec<Interface> {
             let mut u = a.first_unicast as *const Unicast;
             while !u.is_null() {
                 let ua = &*u;
-                if !ua.sockaddr.is_null()
-                    && ua.sockaddr_length as usize >= std::mem::size_of::<SockAddrIn>()
-                    && u32::from((*ua.sockaddr).family) == AF_INET
+                if !ua.address.sockaddr.is_null()
+                    && ua.address.sockaddr_length as usize >= std::mem::size_of::<SockAddrIn>()
+                    && u32::from((*ua.address.sockaddr).family) == AF_INET
                 {
-                    let address = Ipv4Addr::from((*ua.sockaddr).addr);
+                    let address = Ipv4Addr::from((*ua.address.sockaddr).addr);
                     out.push(Interface {
                         address,
                         broadcast: broadcast_of(address, ua.on_link_prefix_length),
@@ -544,6 +553,96 @@ pub fn interfaces() -> Vec<Interface> {
 #[cfg(not(any(target_os = "linux", windows)))]
 pub fn interfaces() -> Vec<Interface> {
     Vec::new()
+}
+
+/// Ask the system to hold more packets for this socket than it does by
+/// default (up to 4 MB, less where it allows less), so a burst of video that
+/// comes while this PC is busy for a moment isn't thrown away. Not getting it
+/// is no problem: lost pieces are sent again.
+pub fn more_room(sock: &std::net::UdpSocket) {
+    const WANT: i32 = 4 << 20;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        unsafe extern "C" {
+            fn setsockopt(fd: i32, level: i32, name: i32, value: *const i32, len: u32) -> i32;
+        }
+        const SOL_SOCKET: i32 = 1;
+        // SO_SNDBUF and SO_RCVBUF.
+        for name in [7, 8] {
+            // SAFETY: a live socket, and a number that outlives the call.
+            unsafe { setsockopt(sock.as_raw_fd(), SOL_SOCKET, name, &WANT, 4) };
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        #[link(name = "ws2_32")]
+        unsafe extern "system" {
+            fn setsockopt(s: usize, level: i32, name: i32, value: *const i32, len: i32) -> i32;
+        }
+        const SOL_SOCKET: i32 = 0xffff;
+        // SO_SNDBUF and SO_RCVBUF.
+        for name in [0x1001, 0x1002] {
+            // SAFETY: a live socket, and a number that outlives the call.
+            unsafe { setsockopt(sock.as_raw_socket() as usize, SOL_SOCKET, name, &WANT, 4) };
+        }
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let _ = (sock, WANT);
+}
+
+/// Whether the system has so much waiting to go out through this socket that
+/// files and video should pause, so there's room left for sound (a quarter).
+/// Windows doesn't say: false there.
+pub fn nearly_full(sock: &std::net::UdpSocket) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        unsafe extern "C" {
+            fn getsockopt(fd: i32, level: i32, name: i32, value: *mut i32, len: *mut u32) -> i32;
+            #[cfg(target_env = "gnu")]
+            fn ioctl(fd: i32, what: std::ffi::c_ulong, ...) -> i32;
+            #[cfg(not(target_env = "gnu"))]
+            fn ioctl(fd: i32, what: i32, ...) -> i32;
+        }
+        let (mut room, mut len, mut waiting) = (0i32, 4u32, 0i32);
+        // SOL_SOCKET and SO_SNDBUF, then SIOCOUTQ.
+        // SAFETY: a live socket, and numbers that outlive the calls.
+        let ok = unsafe {
+            getsockopt(sock.as_raw_fd(), 1, 7, &mut room, &mut len) == 0
+                && ioctl(sock.as_raw_fd(), 0x5411, &mut waiting as *mut i32) == 0
+        };
+        ok && waiting > room / 4 * 3
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = sock;
+        false
+    }
+}
+
+/// Say of the packets sent from now on whether they're in a hurry (sound,
+/// pings, all that's small) or can wait (video): Wi-Fi keeps a queue for each,
+/// so sound doesn't stand behind a big picture. Only Linux: Windows takes no
+/// such mark from a program. Not getting it is no problem.
+pub fn in_a_hurry(sock: &std::net::UdpSocket, hurry: bool) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        unsafe extern "C" {
+            fn setsockopt(fd: i32, level: i32, name: i32, value: *const i32, len: u32) -> i32;
+        }
+        // "Expedited forwarding", the usual mark for live sound.
+        let mark: i32 = if hurry { 46 << 2 } else { 0 };
+        // IP_TOS, and IPV6_TCLASS; the one that doesn't fit just fails.
+        for (level, name) in [(0, 1), (41, 67)] {
+            // SAFETY: a live socket, and a number that outlives the call.
+            unsafe { setsockopt(sock.as_raw_fd(), level, name, &mark, 4) };
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (sock, hurry);
 }
 
 #[cfg(test)]

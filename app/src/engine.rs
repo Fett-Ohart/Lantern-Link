@@ -26,17 +26,32 @@ use crate::settings::*;
 // The app's own: the core's cleaning plus the default name.
 use crate::settings::clean_name;
 use crate::sound::{Devices, Held, InKind, SoundIn, SoundOut, SoundSystem, lantern_mix_node};
+use crate::video::{Quality, VideoSystem};
 use lantern_link::link_api::*;
 use lantern_link::link_udp::UdpLink;
 use lantern_link::lock::Lock;
+use lantern_link::loud::Loud;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+// By path, so the Windows app, which shares this file, finds it too.
+#[path = "engine/files.rs"]
+mod files;
+#[path = "engine/video.rs"]
+mod video;
+pub use video::{Watched, picture};
+
+/// How long it's said that another PC removed this one (10 minutes).
+const REMOVED_FOR_US: u64 = 600_000_000;
+
+/// A moved slider is saved this long after its last move (1 s).
+const SAVE_SLIDER_US: u64 = 1_000_000;
 
 /// How often PCs at home are looked for.
 const FIND_EVERY_US: u64 = 3_000_000;
@@ -90,6 +105,7 @@ pub struct Options {
     /// This install's lock (made or read again whenever Link starts).
     pub make_lock: MakeLock,
     pub sound: SoundSystem,
+    pub video: VideoSystem,
     pub router: RouterLook,
     /// The port the router is asked to let in.
     pub router_port: u16,
@@ -173,21 +189,49 @@ struct Meter {
     at: u64,
 }
 
+const SETTINGS_LOST: &str = "Your settings were damaged, so they started over: check this PC's name and the rest in Settings. Your paired PCs are still here.";
+const LIST_LOST: &str = "The list of your paired PCs was damaged, so a PC may be missing here. Pair it again to get it back.";
+const KEY_LOST_FILE: &str = "key-was-lost.json";
+const KEY_LOST: &str = "This PC's Link key was missing, so a new one was made, which your other PCs don't know yet. On each of them, remove this PC and add it again.";
+
 struct State {
     bind: String,
     find_at: Vec<SocketAddr>,
     dir: Option<PathBuf>,
     make_lock: MakeLock,
+    /// This PC's key file is damaged, so the window offers a new key.
+    key_damaged: bool,
     sound: SoundSystem,
+    video: video::Video,
+    /// Files on their way, while Link itself starts again.
+    files_kept: Option<lantern_link::files::Files>,
+    /// Where files from other PCs are saved, unless the person picked a
+    /// folder.
+    files_to: Option<PathBuf>,
+    /// The folder picked for just these files: from which PC, which files,
+    /// where, and what the setting was before.
+    files_other: HashMap<LinkId, (u64, PathBuf, String)>,
+    /// Files whose names the person pressed Show for while showing something.
+    files_seen: HashSet<(LinkId, u64)>,
     router_look: RouterLook,
     router_port: u16,
     plat: &'static str,
 
     settings: Settings,
     saved: Vec<SavedPc>,
+    /// A PC paired at home that a new pairing looks for over the internet.
+    looked: Option<LinkId>,
     link: Option<UdpLink>,
     /// Why Link isn't running, in plain words ("" when it is or is off).
     trouble: String,
+    /// A PC that removed this one, and until when that's said.
+    removed: Option<(String, u64)>,
+    /// Said until a PC is paired: what was found lost when it started ("":
+    /// nothing).
+    lost: &'static str,
+    /// The PCs that only know a key this PC lost, until each is paired again
+    /// or removed. Kept over restarts (`KEY_LOST_FILE`).
+    old_key: Vec<String>,
     /// The kind of the last problem, for the report (no details).
     last_problem: &'static str,
     link_retry: u64,
@@ -207,6 +251,17 @@ struct State {
     closing: Vec<RouterRun>,
     ins: HashMap<InKind, Box<dyn SoundIn>>,
     outs: HashMap<LinkId, Box<dyn SoundOut>>,
+    /// Linux: this PC's speakers, for each PC whose sound plays there, and
+    /// how loud it is right now (it comes up a little at a time).
+    speakers: HashMap<LinkId, (Box<dyn SoundOut>, f32)>,
+    /// Linux: what plays there goes into Link's own device for another PC
+    /// (that device is the PC's main output), so nothing is played until the
+    /// person changes something.
+    plays_into_link: bool,
+    /// When a moved slider is saved (0: nothing to save).
+    save_at: u64,
+    /// Looks after the ears: stops a PC's sound that runs away.
+    loud: HashMap<LinkId, Loud>,
     /// Per paired PC: how many sound packets had come in, and when that
     /// number last went up, to tell whether its sound is coming in now.
     heard: HashMap<LinkId, (u64, u64)>,
@@ -280,6 +335,7 @@ impl State {
     }
 
     fn save_pcs(&mut self) {
+        self.save_at = 0;
         if let Some(d) = &self.dir {
             let r = if self.blocked.pcs {
                 Err(std::io::ErrorKind::PermissionDenied.into())
@@ -307,6 +363,9 @@ impl State {
     }
 
     fn save_again(&mut self) {
+        if self.save_at != 0 && self.now() >= self.save_at {
+            self.save_pcs();
+        }
         if !(self.save_failed() || self.blocked.any())
             || self.now().saturating_sub(self.last_save_try) < SAVE_AGAIN_US
         {
@@ -330,12 +389,19 @@ impl State {
         let Some(d) = self.dir.clone() else { return };
         let now = Blocked::check(&d);
         if self.blocked.settings && !now.settings {
-            self.settings = Settings::load(&d.join("settings.json"));
+            let (settings, damaged) = Settings::load(&d.join("settings.json"));
+            self.settings = settings;
+            if damaged {
+                self.lost = SETTINGS_LOST;
+            }
             self.unsaved_settings = false;
             self.restart_without_switched_off();
         }
         if self.blocked.pcs && !now.pcs {
-            let mut pcs = load_pcs(&d.join("pcs.json"));
+            let (mut pcs, damaged) = load_pcs(&d.join("pcs.json"));
+            if damaged {
+                self.lost = LIST_LOST;
+            }
             for p in &self.saved {
                 if !pcs.iter().any(|o| o.key == p.key) && pcs.len() < MAX_SAVED {
                     pcs.push(p.clone());
@@ -365,16 +431,38 @@ impl State {
             })
     }
 
+    /// The name of a connected PC at the same address as this one, which
+    /// isn't connected: most likely the same PC, paired another time.
+    fn twin(&self, pc: &SavedPc) -> String {
+        let place = |p: &SavedPc| p.address.parse().ok().map(|a: SocketAddr| a.ip());
+        let Some(at) = place(pc).filter(|_| !pc.away && !self.online(pc)) else {
+            return String::new();
+        };
+        let same = |o: &&SavedPc| o.key != pc.key && place(o) == Some(at) && self.online(o);
+        self.saved
+            .iter()
+            .find(same)
+            .map_or(String::new(), |o| o.name.clone())
+    }
+
     /// Paired, heard from lately, and its kind of linking is on.
     fn online(&self, pc: &SavedPc) -> bool {
         let id = pc.id();
         self.kind_on(pc.away)
             && self.paired_here(id)
+            // Switched off here, or it said goodbye.
+            && (pc.mode != Mode::Off || self.pairing_with(id))
+            && !self.link.as_ref().is_some_and(|l| l.off_there(id))
             && self
                 .link
                 .as_ref()
                 .and_then(|l| l.quiet_us(id))
                 .is_some_and(|q| q < GONE_US)
+    }
+
+    /// It's there as far as known, but hasn't answered for a few seconds.
+    fn quiet(&self, pc: &SavedPc) -> bool {
+        self.online(pc) && !self.link.as_ref().is_some_and(|l| l.in_touch(pc.id()))
     }
 
     // ---- Link itself ----------------------------------------------------
@@ -391,12 +479,28 @@ impl State {
                 self.stop_link();
             }
             self.trouble.clear();
+            self.key_damaged = false;
             return;
         }
         if self.link.is_some() || self.now() < self.link_retry {
             return;
         }
-        let lock = match (self.make_lock)() {
+        // Made anew when it isn't there, which paired PCs don't know.
+        let gone = !self.saved.is_empty()
+            && self
+                .key_path()
+                .is_some_and(|p| matches!(p.try_exists(), Ok(false)));
+        let made = (self.make_lock)();
+        if gone && made.is_ok() && self.key_path().is_some_and(|p| p.exists()) {
+            self.old_key = self.saved.iter().map(|p| hex(&p.id().0)).collect();
+            self.save_old_key();
+            self.last_problem = "the Link key was missing";
+        }
+        self.key_damaged = made.is_err()
+            && self
+                .key_path()
+                .is_some_and(|p| lantern_lock::key_file::is_damaged(&p));
+        let lock = match made {
             Ok(l) => l,
             Err(why) => {
                 // The backend's own reason when it gave one (a damaged key
@@ -411,6 +515,7 @@ impl State {
                 return;
             }
         };
+        self.key_damaged = false;
         match UdpLink::with_lock(&self.settings.name, &self.bind, lock) {
             Ok(mut link) => {
                 link.set_lock_sound(self.settings.lock_on);
@@ -419,11 +524,21 @@ impl State {
                 // Privacy first: paired PCs send this PC nothing until it
                 // says it plays their sound.
                 link.only_wanted_sound();
+                link.set_video_codecs(lantern_video::live::readable());
                 // Only PCs whose switch is on: a PC this copy doesn't know
                 // can't start a session, so the other PC sees it isn't there.
                 for p in self.saved.iter().filter(|p| self.kind_on(p.away)) {
                     let _ = link.remember(p.id(), p.key, &p.name, &p.address);
                     link.set_wants_sound(p.id(), self.wants_sound(p));
+                    link.set_off(p.id(), p.mode == Mode::Off);
+                }
+                link.set_takes_files(true);
+                // This is the one copy of the program now.
+                let own = Some(&self.settings.files_folder).filter(|f| !f.is_empty());
+                let folders = self.files_to.iter().cloned().chain(own.map(PathBuf::from));
+                lantern_link::files::clear_left_over(folders.collect());
+                if let Some(f) = self.files_kept.take() {
+                    link.keep_files(f);
                 }
                 link.keep_used_codes(std::mem::take(&mut self.used_codes));
                 self.link = Some(link);
@@ -438,7 +553,14 @@ impl State {
                     .is_some_and(|b| b.kind() == std::io::ErrorKind::AddrInUse);
                 let _ = e;
                 self.trouble = if taken {
-                    "Another program is already using Lantern Link's network port, so this PC can't link. That's usually another copy of Lantern Link (maybe open for another person signed in on this PC), or Lantern Audio with Lantern Link turned on in it. Close that one, and Lantern Link connects by itself.".into()
+                    let audio = if self.plat == "windows" {
+                        ""
+                    } else {
+                        ", or Lantern Audio with Lantern Link turned on in it"
+                    };
+                    format!(
+                        "Another program is already using Lantern Link's network port, so this PC can't link. That's usually another copy of Lantern Link (maybe open for another person signed in on this PC){audio}. Close that one, and Lantern Link connects by itself."
+                    )
                 } else {
                     "Lantern Link couldn't start its network connection. It will keep trying."
                         .into()
@@ -449,9 +571,67 @@ impl State {
         }
     }
 
+    fn save_old_key(&self) {
+        let Some(d) = &self.dir else { return };
+        let p = d.join(KEY_LOST_FILE);
+        let _ = if self.old_key.is_empty() {
+            std::fs::remove_file(p)
+        } else {
+            write_private(&p, &json!(self.old_key))
+        };
+    }
+
+    /// Paired (again): what was lost before is no news any more.
+    fn found_again(&mut self, id: LinkId) {
+        self.lost = "";
+        let id = hex(&id.0);
+        if self.old_key.contains(&id) {
+            self.old_key.retain(|x| *x != id);
+            self.save_old_key();
+        }
+    }
+
+    fn key_path(&self) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join("link-key"))
+    }
+
+    /// "Make a new key", asked for in the window when the key file is
+    /// damaged. The PCs paired before only know the old key, so they're
+    /// forgotten here and paired again with a code.
+    fn new_key(&mut self) -> bool {
+        let Some(path) = self.key_path().filter(|_| self.key_damaged) else {
+            return false;
+        };
+        if let Err(e) = lantern_lock::key_file::replace_damaged(&path) {
+            if e.kind() != std::io::ErrorKind::AlreadyExists {
+                self.trouble = "Lantern Link couldn't save a new key in its settings folder, so it isn't connecting. Nothing was sent. Check that your disk isn't full, then try again.".into();
+                return false;
+            }
+            // The file was put right meanwhile: use it, and keep the PCs.
+        } else {
+            // Nothing of theirs stays, a video waiting for them included.
+            for id in self.saved.iter().map(|p| p.id()).collect::<Vec<_>>() {
+                self.video_stop(id);
+                self.video_watch(id, false);
+            }
+            self.saved.clear();
+            self.outs.clear();
+            self.speakers.clear();
+            self.meters.clear();
+            self.save_pcs();
+        }
+        self.key_damaged = false;
+        self.lost = "";
+        self.old_key.clear();
+        self.save_old_key();
+        self.trouble.clear();
+        self.last_problem = "";
+        self.link_retry = 0;
+        true
+    }
+
     /// A switch went off: start Link again without those PCs, so they stop
-    /// hearing from this one. (Telling the core to drop PCs in another home
-    /// would unpair them on the other side.) A pairing of the other kind
+    /// hearing from this one. A pairing of the other kind
     /// finishes first; nothing is sent or played to those PCs meanwhile.
     fn restart_without_switched_off(&mut self) {
         if self.pair.busy() {
@@ -461,15 +641,37 @@ impl State {
         }
     }
 
+    /// Tell the paired PCs that this one goes (they stay paired), so they
+    /// don't show it as connected until they notice.
+    /// Not `all`: only those whose kind of linking is off, as Link starts
+    /// again for the others in a moment (after a new name, say).
+    fn say_goodbye(&mut self, all: bool) {
+        let gone = |p: &&SavedPc| all || !self.kind_on(p.away);
+        let ids: Vec<LinkId> = self.saved.iter().filter(gone).map(|p| p.id()).collect();
+        if let Some(l) = self.link.as_mut() {
+            for id in ids {
+                l.set_off(id, true);
+            }
+        }
+    }
+
+    /// The PC being paired with, when "Off" is lifted for it.
+    fn pairing_with(&self, id: LinkId) -> bool {
+        self.pair.peer() == Some(id)
+    }
+
     fn stop_link(&mut self) {
         if self.pair.busy() {
             self.fail_pairing("Pairing stopped because Lantern Link's connection was turned off.");
         }
-        if let Some(l) = self.link.take() {
+        self.say_goodbye(false);
+        if let Some(mut l) = self.link.take() {
             self.used_codes = l.used_codes();
+            self.files_kept = Some(l.take_files());
         }
         self.ins.clear();
         self.outs.clear();
+        self.speakers.clear();
         self.meters.clear();
     }
 
@@ -588,6 +790,7 @@ impl State {
         let Some(link) = self.link.as_mut() else {
             return false;
         };
+        link.set_off(id, false);
         match link.start_pairing(id) {
             Ok(code) => {
                 self.begin(Step::Showing(id), false, &name);
@@ -712,7 +915,7 @@ impl State {
                 self.pair.error.clear();
                 true
             }
-            Err(LinkError::WrongCode) => {
+            Err(LinkError::WrongCode | LinkError::NotSixDigits) => {
                 self.pair.error = "The code has six digits.".into();
                 false
             }
@@ -742,10 +945,29 @@ impl State {
         }
     }
 
+    /// A PC paired at home was looked for over the internet, and that
+    /// pairing ended without a new code typed: back to its home address.
+    fn look_home_again(&mut self) {
+        if self.pair.busy() {
+            return;
+        }
+        let Some(id) = self.looked.take() else {
+            return;
+        };
+        if let Some(s) = self.saved.iter().find(|s| s.id() == id && !s.away)
+            && !self.online(s)
+            && let Ok(home) = s.address.parse()
+            && let Some(l) = self.link.as_mut()
+        {
+            l.look_at(id, home);
+        }
+    }
+
     /// Keep a pairing moving: reach a PC by its address, and stop at 5
     /// minutes.
     fn tick_pairing(&mut self) {
         let now = self.now();
+        self.look_home_again();
         if matches!(self.pair.step, Step::Reaching { .. }) {
             self.tick_reaching(now);
             return;
@@ -827,12 +1049,43 @@ impl State {
             let heard: Vec<_> = fresh.iter().map(|(p, a)| (p.id, *a)).collect();
             answer_from(&heard, target, away, waited, &before).map(|i| fresh[i].0.clone())
         });
+        // Or a PC paired at home, which its key keeps at its home address:
+        // it answered from the address typed.
+        let known = |id: LinkId| self.saved.iter().any(|s| s.id() == id);
+        let hit = hit.or_else(|| {
+            let l = self.link.as_ref()?;
+            l.peers()
+                .into_iter()
+                .find(|p| known(p.id) && l.answered_from(p.id) == Some(target))
+        });
         if let Some(p) = hit {
-            if p.state == PeerState::Paired || self.saved.iter().any(|s| s.id() == p.id) {
-                self.fail_pairing(
-                    "That PC is already paired with this one. You'll find it under Your PCs.",
-                );
-                return;
+            let at_home = self
+                .link
+                .as_ref()
+                .and_then(|l| l.peer_addr(p.id))
+                .is_some_and(|a| lantern_link::net::allowed(a.ip()));
+            match self.saved.iter().find(|s| s.id() == p.id) {
+                Some(s) if away && !s.away => {
+                    if at_home && self.online(s) {
+                        self.fail_pairing("That PC is linked with this one at home right now, so it doesn't need the internet. Once one of them is in another home, connect here again.");
+                        return;
+                    }
+                    // That pairing only holds a home address. A new code
+                    // makes it one over the internet. Without one it's
+                    // looked for at home again (see look_home_again).
+                    if let Some(l) = self.link.as_mut() {
+                        l.set_off(p.id, false);
+                        l.look_at(p.id, target);
+                    }
+                    self.looked = Some(p.id);
+                }
+                None if p.state != PeerState::Paired => {}
+                _ => {
+                    self.fail_pairing(
+                        "That PC is already paired with this one. You'll find it under Your PCs.",
+                    );
+                    return;
+                }
             }
             let away = self.pair.away;
             let name = clean_name(&p.name);
@@ -869,9 +1122,18 @@ impl State {
                     "No PC answered at that address. {name} showed up on your home network meanwhile, so if that's the one, pair with it from \"PCs found at home\"."
                 )
             } else if self.pair.away {
-                "Lantern Link couldn't reach that PC. Check the address, and that Lantern Link is open on it. Over the internet, their router also has to let Lantern Link in (with UPnP on, or the port opened by hand).".into()
+                "Lantern Link couldn't reach that PC. Check the address, and that Lantern Link is open on it. Over the internet, their router also has to let Lantern Link in (with UPnP on, or the port opened by hand), and if it's a Windows PC, Windows Firewall has to allow Lantern Link there.".into()
             } else {
-                "Lantern Link couldn't reach that PC. Check the address, and that Lantern Link is open on it.".into()
+                format!(
+                    "Lantern Link couldn't reach that PC. Check the address, and that Lantern Link is open on it.{}",
+                    // Windows calls most new networks "Public", where its
+                    // firewall keeps both PCs from hearing each other.
+                    if self.plat == "windows" {
+                        " On a Windows PC, also check that your home network is set to Private (Settings, Network & internet, then your network)."
+                    } else {
+                        " If that's a Windows PC, also check there that your home network is set to Private (Settings, Network & internet, then your network)."
+                    }
+                )
             };
             self.fail_pairing(&text);
         }
@@ -1003,11 +1265,15 @@ impl State {
                 // already matches).
                 let mut renamed = false;
                 if let Some(s) = self.saved_mut(id) {
-                    let before = (s.key, s.address.clone(), s.name.clone(), s.away);
+                    let before = (s.key, s.address.clone(), s.name.clone(), s.away, s.mode);
                     s.key = key;
                     if ours {
                         s.name = clean_name(&name);
                         s.away = away;
+                        // Paired again to be used again.
+                        if s.mode == Mode::Off {
+                            s.mode = SavedPc::new(key, "", "", away).mode;
+                        }
                     }
                     if address_fits(s.away, &address) {
                         s.address = address;
@@ -1015,7 +1281,7 @@ impl State {
                     // Only write the file when something changed, not on
                     // every reconnect.
                     renamed = before.2 != s.name;
-                    if before != (s.key, s.address.clone(), s.name.clone(), s.away) {
+                    if before != (s.key, s.address.clone(), s.name.clone(), s.away, s.mode) {
                         self.save_pcs();
                     }
                 } else if ours {
@@ -1028,10 +1294,15 @@ impl State {
                     self.saved.push(SavedPc::new(key, &name, &address, away));
                     self.save_pcs();
                 }
+                if ours {
+                    self.found_again(id);
+                }
                 if renamed {
                     self.outs.remove(&id);
+                    self.speakers.remove(&id);
                 }
                 if ours {
+                    self.removed = None;
                     self.pair.step = Step::Done;
                     self.pair.with = clean_name(&name);
                     self.pair.code.clear();
@@ -1040,7 +1311,9 @@ impl State {
             }
             LinkEvent::Forgotten(id) => {
                 // The other PC removed this one: forget it here too.
-                if self.saved.iter().any(|p| p.id() == id) {
+                if let Some(p) = self.saved.iter().find(|p| p.id() == id) {
+                    let name = clean_name(&p.name);
+                    self.removed = Some((name, self.now() + REMOVED_FOR_US));
                     self.saved.retain(|p| p.id() != id);
                     self.save_pcs();
                 }
@@ -1055,7 +1328,8 @@ impl State {
         }
     }
 
-    /// Unpaired PCs at home running Lantern Link, heard from lately.
+    /// Unpaired PCs at home running Lantern Link, heard from lately, and
+    /// paired ones that seem to have forgotten this PC.
     fn found(&self) -> Vec<(LinkId, String)> {
         let Some(l) = self.link.as_ref() else {
             return Vec::new();
@@ -1065,12 +1339,17 @@ impl State {
         }
         l.peers()
             .into_iter()
-            .filter(|p| p.state != PeerState::Paired && !self.saved.iter().any(|s| s.id() == p.id))
+            .filter(|p| {
+                l.forgot_this_pc(p.id)
+                    || (p.state != PeerState::Paired && !self.saved.iter().any(|s| s.id() == p.id))
+            })
             .filter(|p| {
                 l.peer_addr(p.id)
                     .is_some_and(|a| lantern_link::net::allowed(a.ip()))
             })
-            .filter(|p| l.quiet_us(p.id).is_some_and(|q| q < FOUND_GONE_US))
+            .filter(|p| {
+                l.quiet_us(p.id).is_some_and(|q| q < FOUND_GONE_US) || l.forgot_this_pc(p.id)
+            })
             .map(|p| (p.id, clean_name(&p.name)))
             .collect()
     }
@@ -1106,7 +1385,12 @@ impl State {
     /// What to read for one PC this PC sends to.
     fn in_kind(&self, pc: &SavedPc) -> Option<InKind> {
         match pc.source.as_str() {
-            "apps" if self.plat != "windows" => {
+            // Windows: one app's sound. Nothing is sent until an app is
+            // picked, rather than everything you hear.
+            "apps" if self.plat == "windows" => {
+                crate::sound::app_known(&pc.app).then(|| InKind::App(pc.app.clone()))
+            }
+            "apps" => {
                 let id = pc.id();
                 Some(InKind::Apps(
                     format!("lantern_link.to.{}", hex(&id.0[..4])),
@@ -1119,9 +1403,48 @@ impl State {
                 .then(|| InKind::Mic(pc.mic.clone())),
             "lantern" => (self.devices.lantern && self.plat != "windows")
                 .then(|| InKind::Mix(lantern_mix_node(&pc.mix).into())),
+            // What it sends plays on the speakers here: that must not go
+            // back to it (or to any other PC) as an echo.
+            "all" if self.saved.iter().any(|p| self.heard_here(p)) => Some(InKind::Others),
             "all" => Some(InKind::All),
             _ => None,
         }
+    }
+
+    /// Linux: whether this PC's sound plays on the speakers here. (Windows
+    /// leaves Lantern Link out of everything you hear by itself.)
+    fn heard_here(&self, pc: &SavedPc) -> bool {
+        self.plat != "windows"
+            && pc.hear
+            && pc.mode.receives()
+            && !pc.paused
+            && self.online(pc)
+            && !self.plays_into_link
+            && !self.mix_goes_out()
+    }
+
+    /// Linux: a Lantern Audio mix is sent to some PC. What plays here may be
+    /// in that mix too, and can't be told apart in it.
+    fn mix_goes_out(&self) -> bool {
+        let sends = |p: &SavedPc| p.source == "lantern" && p.mode.sends() && !p.paused;
+        self.saved.iter().any(|p| sends(p) && self.online(p))
+    }
+
+    /// Whether the app has sound open right now (Windows).
+    fn app_there(&self, app: &str) -> bool {
+        (self.devices.apps.iter()).any(|a| crate::sound::same_app(&a.name, app))
+    }
+
+    /// Whether some app with the same file name has.
+    fn app_like(&self, app: &str) -> bool {
+        let name = |p: &str| {
+            crate::sound::app_path(p)
+                .rsplit(['\\', '/'])
+                .next()
+                .unwrap_or(p)
+                .to_lowercase()
+        };
+        (self.devices.apps.iter()).any(|a| name(&a.name) == name(app))
     }
 
     /// Why this PC sends no sound to one it's set to send to, when that's
@@ -1142,18 +1465,28 @@ impl State {
                     "Lantern Audio isn't running, so no sound is sent. Start it, or pick something else to send."
                 }
                 "lantern" => "Pick what to send. Nothing is sent until you do.",
+                "apps" if !pc.app.is_empty() => {
+                    "Pick the app again, and then it's sent. Lantern Link now makes sure it's the very same program."
+                }
                 _ => "",
             },
+            // Its name plays, but it isn't the program that was picked.
+            Some(InKind::App(app)) if self.app_like(&app) && !self.app_there(&app) => {
+                "An app with that name is playing, but it isn't the one that was picked, so it isn't sent. If you want it, pick it again."
+            }
             Some(k) => match (self.silent(&format!("in:{k:?}")), k) {
                 (None, _) => "",
-                (Some(Some(Held::Nothing)), InKind::All) => {
+                (Some(Some(Held::Nothing)), InKind::All | InKind::Others) => {
                     "This PC has no speakers or headphones right now, so there's no sound to send."
                 }
-                (Some(Some(Held::Wrong)), InKind::All) => {
+                (Some(Some(Held::Wrong)), InKind::All | InKind::Others) => {
                     "This PC's sound settings point Lantern Link at something other than your speakers, so no sound is sent. Point \"Lantern Link (sending)\" back at your speakers there."
                 }
-                (_, InKind::All) => {
+                (_, InKind::All | InKind::Others) => {
                     "Lantern Link can't get this PC's sound right now, so none is sent. It keeps trying."
+                }
+                (_, InKind::Mic(_)) if windows => {
+                    "Lantern Link can't get that microphone's sound, so none is sent. It keeps trying. Check that Windows lets desktop apps use the microphone: Settings, Privacy, Microphone."
                 }
                 (_, InKind::Mic(_)) => {
                     "Lantern Link can't get that microphone's sound, so none is sent. It keeps trying. If it stays like this, pick it again."
@@ -1161,6 +1494,11 @@ impl State {
                 (_, InKind::Mix(_)) => {
                     "Lantern Link can't get that mix from Lantern Audio, so no sound is sent. It keeps trying."
                 }
+                // The card says itself when the app isn't playing.
+                (_, InKind::App(app)) if self.app_there(&app) => {
+                    "Lantern Link can't get that app's sound by itself, so none is sent. If two copies of it are playing, close one. If it opened Lantern Link, quit Lantern Link and open it from the Start menu. It keeps trying."
+                }
+                (_, InKind::App(_)) => "",
                 (Some(Some(Held::Wrong)), InKind::Apps(..)) => {
                     "An app plays into Lantern Link's device without being pointed at it in this PC's sound settings, so no sound is sent. Pick your speakers as the main output there, and Lantern Link only for the apps you want to send."
                 }
@@ -1171,16 +1509,45 @@ impl State {
         }
     }
 
+    fn too_loud(&self, id: LinkId) -> bool {
+        self.loud.get(&id).is_some_and(Loud::tripped)
+    }
+
     /// Why this PC doesn't play what one sends. "" when all is well.
     fn play_note(&self, pc: &SavedPc) -> &'static str {
-        let out = format!("out:{}", hex(&pc.id().0));
-        match self.silent(&out) {
-            _ if !pc.mode.receives() => "",
+        if !pc.mode.receives() || !self.devices_known {
+            return "";
+        }
+        let gone =
+            !pc.output.is_empty() && !self.devices.outputs.iter().any(|o| o.name == pc.output);
+        if self.too_loud(pc.id()) {
+            return "This PC's sound got dangerously loud, so Lantern Link stopped it to protect your ears. This can happen when a microphone hears its own sound from the other PC's speakers. Turn those speakers down or mute the microphone, then press Play again.";
+        }
+        match self.silent(&format!("out:{}", hex(&pc.id().0))) {
+            _ if self.plat == "windows" && gone => {
+                "The speakers you picked aren't there right now, so nothing plays. Plug them in, or pick others."
+            }
             Some(Some(Held::Wrong)) => {
                 "An app uses this sound as its microphone without being pointed at it, so it's kept silent. Pick your microphone in this PC's sound settings."
             }
+            Some(_) if self.plat == "windows" => {
+                "Lantern Link can't open these speakers right now, so nothing plays. It keeps trying."
+            }
             Some(_) => {
                 "Lantern Link's sound device isn't ready, so nothing plays. It keeps trying."
+            }
+            None if self.plat == "windows" || !pc.hear => "",
+            None if self.plays_into_link => {
+                "This PC's main output is Lantern Link's own device, so this sound would go back as an echo and isn't played here. Pick your speakers as the main output in this PC's sound settings, then turn this switch off and on."
+            }
+            None if self.mix_goes_out() => {
+                "Not played on this PC while a Lantern Audio mix is sent, because it could go back as an echo. Apps like OBS still get it."
+            }
+            None if self
+                .silent(&format!("speakers:{}", hex(&pc.id().0)))
+                .is_some() =>
+            {
+                "Lantern Link can't open this PC's speakers right now, so nothing plays. It keeps trying."
             }
             None => "",
         }
@@ -1200,8 +1567,8 @@ impl State {
             }
         } else if self.save_failed() {
             let lost: String = match self.save_error {
-                Some(K::PermissionDenied | K::ReadOnlyFilesystem) => "Lantern Link isn't allowed to save in its settings folder (lantern-link, inside the .config folder in your home folder), so your changes will be lost when it closes.".into(),
-                Some(K::StorageFull | K::QuotaExceeded) => "Lantern Link couldn't save your changes because your home folder is full, so they'll be lost when it closes. Free up some space and it will save them.".into(),
+                Some(K::PermissionDenied | K::ReadOnlyFilesystem) => format!("Lantern Link isn't allowed to save in its settings folder ({SAVE_FOLDER}), so your changes will be lost when it closes."),
+                Some(K::StorageFull | K::QuotaExceeded) => format!("Lantern Link couldn't save your changes because {FULL_PLACE} is full, so they'll be lost when it closes. Free up some space and it will save them."),
                 _ => "Lantern Link couldn't save your changes, so they'll be lost when it closes. It will keep trying.".into(),
             };
             // Another problem (the key, say) doesn't hide that changes are lost.
@@ -1212,6 +1579,17 @@ impl State {
             }
         } else if !self.trouble.is_empty() {
             self.trouble.clone()
+        } else if self
+            .saved
+            .iter()
+            .any(|p| self.old_key.contains(&hex(&p.id().0)))
+        {
+            KEY_LOST.into()
+        } else if !self.lost.is_empty() {
+            self.lost.into()
+        } else if let Some((name, _)) = self.removed.as_ref().filter(|(_, until)| self.now() < *until) {
+            let name = if name.is_empty() { "A paired PC" } else { name };
+            format!("{name} removed this PC, so it was removed here too. To link them again, press Add a PC.")
         } else {
             self.login_trouble.clone()
         }
@@ -1293,13 +1671,21 @@ impl State {
             let keep_apps = kind
                 .clone()
                 .filter(|k| matches!(k, InKind::Apps(..)) && self.kind_on(pc.away));
-            let keep_out = (pc.mode.receives() && self.kind_on(pc.away) && self.plat != "windows")
-                .then(|| {
+            // Linux: received sound gets a device of its own. Windows: it
+            // plays on the output picked ("" is Windows' default).
+            // There an open output keeps the PC from going to sleep, so it's
+            // only open while the other PC is on.
+            let open = live || self.plat != "windows";
+            let keep_out = (pc.mode.receives() && self.kind_on(pc.away) && open).then(|| {
+                if self.plat == "windows" {
+                    (pc.output.clone(), format!("Lantern Link: from {}", pc.name))
+                } else {
                     (
                         format!("lantern_link.from.{}", hex(&pc.id().0[..4])),
                         format!("Lantern Link: from {}", pc.name),
                     )
-                });
+                }
+            });
             plans.push(Plan {
                 id: pc.id(),
                 sends: kind.filter(|_| live && wanted),
@@ -1310,14 +1696,20 @@ impl State {
         }
         // Tell each PC whether this one plays its sound, so a PC set to Off
         // or Sends to it (or paused) gets none sent at all.
-        let wants: Vec<(LinkId, bool)> = self
+        // One set to Off is let go of altogether: "Off" ends the connection
+        // to that PC, and both sides show it.
+        let wants: Vec<(LinkId, bool, bool)> = self
             .saved
             .iter()
-            .map(|p| (p.id(), self.wants_sound(p)))
+            .map(|p| {
+                let off = p.mode == Mode::Off && !self.pairing_with(p.id());
+                (p.id(), self.wants_sound(p), off)
+            })
             .collect();
         if let Some(l) = self.link.as_mut() {
-            for (id, on) in wants {
+            for (id, on, off) in wants {
                 l.set_wants_sound(id, on);
+                l.set_off(id, off);
             }
         }
         self.sound_live = plans.iter().any(|p| p.sends.is_some() || p.plays);
@@ -1340,6 +1732,10 @@ impl State {
             )
             .collect();
         for (k, why) in held {
+            if why == Held::Ours {
+                self.plays_into_link = true;
+                self.speakers.clear();
+            }
             self.silent_now(k, Some(why));
         }
         let outs = &self.outs;
@@ -1415,6 +1811,8 @@ impl State {
                 None => self.failed_to_open(rk),
             }
         }
+        self.speakers
+            .retain(|id, s| s.0.alive() && plans.iter().any(|p| p.id == *id && p.plays));
         // Send each block that's ready to every PC that gets it.
         let keys: Vec<InKind> = self.ins.keys().cloned().collect();
         for key in keys {
@@ -1453,17 +1851,75 @@ impl State {
         }
         // Play what paired PCs send, when this PC is set to play it.
         let clock = self.link.as_ref().map(|l| l.clock()).unwrap_or(now);
+        // (One that was stopped stays stopped, through a dropout or a pause
+        // too, until "Play again".)
+        let saved = &self.saved;
+        self.loud.retain(|id, l| {
+            plans.iter().any(|p| p.id == *id && p.plays)
+                || (l.tripped() && saved.iter().any(|pc| pc.id() == *id && pc.mode.receives()))
+        });
         for p in &plans {
-            while let Some(b) = self.link.as_mut().and_then(|l| l.play(p.id, clock)) {
+            while let Some(mut b) = self.link.as_mut().and_then(|l| l.play_due(p.id, clock)) {
                 if !p.plays {
                     continue;
                 }
+                self.loud
+                    .entry(p.id)
+                    .or_insert_with(Loud::new)
+                    .through(&mut b.samples);
                 meter(&mut self.meters, p.id, b.peaks(), now);
                 if let Some(o) = self.outs.get_mut(&p.id) {
                     o.push(&b.samples);
                 }
+                self.play_here(p.id, &b.samples);
             }
         }
+    }
+
+    /// Play a paired PC's sound on the speakers here, if that's wanted.
+    fn play_here(&mut self, id: LinkId, samples: &[i16]) {
+        let pc = self.saved.iter().find(|p| p.id() == id);
+        let Some(pc) = pc.filter(|p| self.heard_here(p)) else {
+            self.speakers.remove(&id);
+            return;
+        };
+        let (level, label) = (pc.level, format!("Lantern Link: from {}", pc.name));
+        if !self.speakers.contains_key(&id) {
+            let rk = format!("speakers:{}", hex(&id.0));
+            if !self.may_try(&rk) {
+                return;
+            }
+            let node = format!("lantern_link.play.{}", hex(&id.0[..4]));
+            match (self.sound.open_speakers)(&node, &label) {
+                Some(o) => {
+                    self.speakers.insert(id, (o, 0.0));
+                    self.retry.remove(&rk);
+                }
+                None => {
+                    self.failed_to_open(rk);
+                    return;
+                }
+            }
+        }
+        let Some((out, gain)) = self.speakers.get_mut(&id) else {
+            return;
+        };
+        // The slider's place as loudness. Down at once, up over a second.
+        let to = level.clamp(0.0, 1.0).powi(3);
+        let from = *gain;
+        let end = if to > from {
+            (from + 0.005).min(to)
+        } else {
+            to
+        };
+        *gain = end;
+        let n = samples.len().max(1) as f32;
+        let samples: Vec<i16> = samples
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (f32::from(*s) * (from + (end - from) * (i as f32 / n))) as i16)
+            .collect();
+        out.push(&samples);
     }
 
     /// A paired PC that renamed itself: keep the new name, and open its
@@ -1487,6 +1943,7 @@ impl State {
                 p.name = name;
             }
             self.outs.remove(&id);
+            self.speakers.remove(&id);
         }
         self.save_pcs();
     }
@@ -1517,6 +1974,8 @@ impl State {
     }
 
     fn tick(&mut self) {
+        self.after_sleep();
+        self.after_a_switch();
         self.note_heard();
         self.save_again();
         self.sync_names();
@@ -1558,6 +2017,7 @@ impl State {
             self.save_pcs();
         }
         self.move_sound();
+        self.move_video();
     }
 
     // ---- What the window reads ------------------------------------------
@@ -1565,7 +2025,15 @@ impl State {
     fn snapshot(&self) -> Value {
         let now = self.now();
         let router = self.router_info();
-        // -1: the one picked isn't there.
+        // Windows: 0 is the default output, then each output listed. -1: the
+        // one picked isn't there.
+        let output_index = |name: &str| {
+            if name.is_empty() {
+                return 0;
+            }
+            let at = self.devices.outputs.iter().position(|o| o.name == name);
+            at.map_or(-1, |i| i as i64 + 1)
+        };
         let mic_index = |name: &str| {
             let at = self.devices.mics.iter().position(|m| m.name == name);
             at.map_or(-1, |i| i as i64)
@@ -1592,9 +2060,10 @@ impl State {
                     0
                 };
                 let locked = self.link.as_ref().and_then(|l| l.sound_locked(id)).unwrap_or(true);
-                json!({ "id": hex(&id.0), "name": p.name, "online": online, "locked": locked, "paused": p.paused, "mode": p.mode.key(), "source": p.source,
-                        "mic": mic_index(&p.mic), "mix": p.mix, "output": 0, "sendNote": self.send_note(p), "playNote": self.play_note(p), "delayMs": delay, "away": p.away,
-                        "flowing": flowing, "theyPlay": they_play })
+                json!({ "id": hex(&id.0), "name": p.name, "online": online, "quiet": self.quiet(p), "locked": locked, "paused": p.paused, "mode": p.mode.key(), "source": p.source,
+                        "mic": mic_index(&p.mic), "mix": p.mix, "hear": p.hear, "level": p.level, "twin": self.twin(p), "output": output_index(&p.output), "app": p.app, "appThere": self.app_there(&p.app), "sendNote": self.send_note(p), "playNote": self.play_note(p), "tooLoud": self.too_loud(id),
+                        "offThere": self.link.as_ref().is_some_and(|l| l.off_there(id)), "delayMs": delay, "away": p.away,
+                        "flowing": flowing, "theyPlay": they_play || self.quiet(p), "video": self.video_snapshot(p), "files": self.files_snapshot(p) })
             })
             .collect();
         let found: Vec<Value> = self
@@ -1616,15 +2085,32 @@ impl State {
             "firstRun": self.settings.first_run,
             "style": self.settings.style,
             "startAtLogin": self.settings.start_at_login,
+            "settingsBlocked": self.blocked.settings,
             "closeToTray": self.settings.close_to_tray,
             "minimizeToTray": self.settings.minimize_to_tray,
             "ownTitleBar": self.settings.own_title_bar,
+            "filesFolder": self.settings.files_folder,
+            "filesWhere": self.files_where(),
+            "videoCard": self.settings.video_card,
+            "videoCardThere": self.video.card.as_ref().is_some_and(|c| c.there()),
+            "videoCardNote": self.video.card_note,
             "lanternAudioRunning": self.devices.lantern && self.plat != "windows",
             "peers": peers,
             "found": found,
             "mics": self.devices.mics.iter().map(|m| m.label.clone()).collect::<Vec<_>>(),
             "micIds": self.devices.mics.iter().map(|m| m.name.clone()).collect::<Vec<_>>(),
-            "outputs": Vec::<String>::new(),
+            "outputs": if self.plat == "windows" {
+                std::iter::once("Default speakers".to_string())
+                    .chain(self.devices.outputs.iter().map(|o| o.label.clone()))
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            },
+            // What the devices are known by, in the same order.
+            "outputIds": std::iter::once("").chain(self.devices.outputs.iter().map(|o| &o.name[..])).collect::<Vec<_>>(),
+            // False for the first moment: nothing is known to be missing yet.
+            "listed": self.devices_known,
+            "apps": self.devices.apps.iter().map(|a| a.name.clone()).collect::<Vec<_>>(),
             "pairState": self.pair.key(),
             "shownCode": if reaching { String::new() } else { self.pair.code.clone() },
             "pairWith": if self.pair.with.is_empty() { "the other PC".to_string() } else { self.pair.with.clone() },
@@ -1634,6 +2120,7 @@ impl State {
             "publicAddress": if self.settings.away_on && router.state == "open" && !router.outside.is_empty() { format!("{}:{}", router.outside, self.router_port) } else { String::new() },
             "trouble": self.shown_trouble(),
             "loginTrouble": self.login_trouble,
+            "keyDamaged": self.key_damaged,
             "version": env!("CARGO_PKG_VERSION"),
             "soundWorks": self.sound.works && self.list_answered,
         })
@@ -1702,10 +2189,13 @@ impl State {
         if self.blocked.settings || self.blocked.folder {
             s += "Settings: couldn't be read, so the switches below are what Lantern Link is using now, not what was saved\n";
         }
-        let sound = match (self.sound.works, self.list_answered) {
-            (false, _) => "PipeWire not found",
-            (true, false) => "PipeWire found but not answering or not handling sound",
-            (true, true) => "PipeWire found",
+        let sound = match (self.plat, self.sound.works, self.list_answered) {
+            ("windows", false, _) => "Windows sound not reached",
+            ("windows", true, false) => "Windows sound found but not answering",
+            ("windows", true, true) => "Windows sound found",
+            (_, false, _) => "PipeWire not found",
+            (_, true, false) => "PipeWire found but not answering or not handling sound",
+            (_, true, true) => "PipeWire found",
         };
         s += &format!("Sound: {sound}\n");
         s += &format!("Paired PCs: {}, connected: {online}\n", self.saved.len());
@@ -1742,6 +2232,19 @@ impl State {
                 } else {
                     ", not connected"
                 }
+            );
+            s += &self.video_report(p);
+            s += &self.files_report(p);
+        }
+        if let Some(c) = self.video.card.as_ref().filter(|c| c.there()) {
+            s += &format!(
+                "Graphics card for video: {}, {}\n",
+                if self.settings.video_card {
+                    "on"
+                } else {
+                    "off"
+                },
+                c.report()
             );
         }
         s += &format!(
@@ -1788,9 +2291,53 @@ impl State {
         );
         s += &format!("Pairing: {}\n", self.pair.key());
         s += &format!(
-            "Packets: {} sent, {} refused, {} from outside allowed networks, {} unreadable\n",
-            t.sent, t.refused, t.outside, t.malformed
+            "Packets: {} sent, {} refused, {} from outside allowed networks, {} unreadable, {} hellos from the internet\n",
+            t.sent, t.refused, t.outside, t.malformed, t.far_hellos
         );
+        // Each paired PC as a number: no names, addresses or ids.
+        for (i, p) in self.saved.iter().enumerate() {
+            let Some(l) = self.link.as_ref() else { break };
+            let (id, on) = (p.id(), self.online(p));
+            s += &format!(
+                "PC {}: {}, {}{}\n",
+                i + 1,
+                if on { "connected" } else { "not connected" },
+                p.mode.key(),
+                if p.paused { ", paused" } else { "" }
+            );
+            let line = |what: &str, t: &LinkStats| {
+                format!(
+                    "  {what}: {} received, {} lost, {} late, ran empty {} times, {} skipped, delay {:.0} ms now and {:.0} ms at most, waiting {:.0} ms{}\n",
+                    t.received,
+                    t.lost,
+                    t.late,
+                    t.underruns,
+                    t.trimmed,
+                    t.delay_ms_avg,
+                    t.delay_ms_max,
+                    t.buffer_ms,
+                    // Only known for sound that comes in here.
+                    if t.stall_ms_max > 0.0 {
+                        format!(
+                            ", held up on the way {} times lately, once for {:.0} ms",
+                            t.stalls, t.stall_ms_max
+                        )
+                    } else {
+                        String::new()
+                    }
+                )
+            };
+            let here = l.stats(id);
+            if here.received > 0 {
+                s += &line("Its sound here", &here);
+            }
+            if let Some(there) = l.remote_stats(id).filter(|t| t.received > 0) {
+                s += &line("This PC's sound there", &there);
+            }
+            if self.too_loud(id) {
+                s += "  Stopped for being dangerously loud\n";
+            }
+        }
         if !self.last_problem.is_empty() {
             s += &format!("Last problem: {}\n", self.last_problem);
         }
@@ -1851,9 +2398,10 @@ fn join_parts(parts: &[&str]) -> String {
 
 impl Blocked {
     fn check(dir: &std::path::Path) -> Blocked {
-        let denied = |r: std::io::Result<()>| {
-            r.is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
-        };
+        // Any reason but "it isn't there": a backup or virus scanner can
+        // hold a file for a moment.
+        let denied =
+            |r: std::io::Result<()>| r.is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound);
         // A missing folder is made now (it would be at the first save): if
         // that isn't allowed, nothing can be saved.
         let folder = !dir.exists()
@@ -1888,7 +2436,7 @@ impl Blocked {
             parts.push("it can't save anything");
             let what = join_parts(&parts);
             return format!(
-                "Lantern Link isn't allowed to make its settings folder (lantern-link, inside the .config folder in your home folder), {what} until that's fixed. This usually happens after an app was run as administrator (with sudo), because the .config folder then belongs to the administrator."
+                "Lantern Link isn't allowed to make its settings folder ({SAVE_FOLDER}), {what} until that's fixed. This usually happens after an app was run as administrator{SUDO}, because the folder it goes in then belongs to the administrator."
             );
         }
         if self.pcs {
@@ -1899,10 +2447,29 @@ impl Blocked {
         }
         let what = join_parts(&parts);
         format!(
-            "Lantern Link isn't allowed to open some of its saved files (in the lantern-link folder, inside the .config folder in your home folder), {what} until that's fixed. This usually happens after Lantern Link was run as administrator (with sudo), because the files then belong to the administrator. The files haven't been changed."
+            "Lantern Link isn't allowed to open some of its saved files (in {SAVE_FOLDER_IN}), {what} until that's fixed. This usually happens after Lantern Link was run as administrator{SUDO}, because the files then belong to the administrator. The files haven't been changed."
         )
     }
 }
+
+// Where the saved files are, in the words each system's people know.
+#[cfg(not(windows))]
+const SAVE_FOLDER: &str = "lantern-link, inside the .config folder in your home folder";
+#[cfg(windows)]
+const SAVE_FOLDER: &str = "Lantern Link, inside AppData\\Roaming in your user folder";
+#[cfg(not(windows))]
+const SAVE_FOLDER_IN: &str =
+    "the lantern-link folder, inside the .config folder in your home folder";
+#[cfg(windows)]
+const SAVE_FOLDER_IN: &str = "the Lantern Link folder, inside AppData\\Roaming in your user folder";
+#[cfg(not(windows))]
+const FULL_PLACE: &str = "your home folder";
+#[cfg(windows)]
+const FULL_PLACE: &str = "your drive";
+#[cfg(not(windows))]
+const SUDO: &str = " (with sudo)";
+#[cfg(windows)]
+const SUDO: &str = "";
 
 /// With no answer from the exact address this long after starting, a PC
 /// answering from the same internet address on another port will do.
@@ -1935,6 +2502,54 @@ fn answer_from(
 }
 
 /// The system's name and version, like "Linux Mint 22.1" or "SteamOS".
+/// Windows' own version, from its build number (Windows 11 still calls
+/// itself "Windows 10" in the product name, so that isn't used).
+#[cfg(windows)]
+fn system_name() -> String {
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegGetValueW(
+            key: isize,
+            sub: *const u16,
+            value: *const u16,
+            flags: u32,
+            kind: *mut u32,
+            data: *mut std::ffi::c_void,
+            size: *mut u32,
+        ) -> i32;
+    }
+    const HKEY_LOCAL_MACHINE: isize = 0x8000_0002_u32 as i32 as isize;
+    const RRF_RT_REG_SZ: u32 = 0x2;
+    let w = |t: &str| t.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (sub, val) = (
+        w("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"),
+        w("CurrentBuild"),
+    );
+    let mut buf = [0u16; 32];
+    let mut size = (buf.len() * 2) as u32;
+    // SAFETY: a plain read of one short registry value into our buffer.
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            sub.as_ptr(),
+            val.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut size,
+        )
+    } == 0;
+    let build: Option<u32> = ok
+        .then(|| String::from_utf16_lossy(&buf[..(size as usize / 2).min(buf.len())]))
+        .and_then(|t| t.trim_end_matches('\0').trim().parse().ok());
+    match build {
+        Some(b) if b >= 22000 => format!("Windows 11 (build {b})"),
+        Some(b) => format!("Windows 10 (build {b})"),
+        None => "Windows".into(),
+    }
+}
+
+#[cfg(not(windows))]
 fn system_name() -> String {
     std::fs::read_to_string("/etc/os-release")
         .ok()
@@ -2044,7 +2659,7 @@ fn arg_index(args: &[Value], i: usize) -> Option<usize> {
 
 impl Engine {
     pub fn start(opts: Options) -> Engine {
-        let mut settings = opts
+        let (mut settings, settings_lost) = opts
             .dir
             .as_ref()
             .map(|d| Settings::load(&d.join("settings.json")))
@@ -2071,6 +2686,14 @@ impl Engine {
             .as_ref()
             .map(|d| load_pcs(&d.join("pcs.json")))
             .unwrap_or_default();
+        let (saved, damaged) = saved;
+        let damaged = damaged && !blocked.pcs;
+        let old_key = opts
+            .dir
+            .as_ref()
+            .and_then(|d| std::fs::read(d.join(KEY_LOST_FILE)).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
         // The device list has its own thread (see ask_for_devices). It ends
         // when the engine does, as its question channel closes.
         let mut opts = opts;
@@ -2086,20 +2709,44 @@ impl Engine {
                     }
                 }
             });
+        let video = video::Video::new(
+            opts.video,
+            opts.dir.as_deref(),
+            &mut settings,
+            !blocked.settings,
+        );
         let state = Arc::new(Mutex::new(State {
             bind: opts.bind,
             find_at: opts.find_at,
             dir: opts.dir,
             make_lock: opts.make_lock,
+            key_damaged: false,
             sound: opts.sound,
+            video,
+            files_kept: None,
+            files_to: lantern_link::files::save_folder(),
+            files_other: HashMap::new(),
+            files_seen: HashSet::new(),
             router_look: opts.router,
             router_port: opts.router_port,
             plat: opts.plat,
             settings,
             saved,
+            looked: None,
             link: None,
             trouble: String::new(),
-            last_problem: "",
+            removed: None,
+            lost: match (damaged, settings_lost && !blocked.settings) {
+                (true, _) => LIST_LOST,
+                (_, true) => SETTINGS_LOST,
+                _ => "",
+            },
+            old_key,
+            last_problem: if damaged {
+                "the list of paired PCs was damaged"
+            } else {
+                ""
+            },
             link_retry: 0,
             restart_link: false,
             last_find: 0,
@@ -2111,6 +2758,10 @@ impl Engine {
             closing: Vec::new(),
             ins: HashMap::new(),
             outs: HashMap::new(),
+            speakers: HashMap::new(),
+            plays_into_link: false,
+            save_at: 0,
+            loud: HashMap::new(),
             heard: HashMap::new(),
             sound_live: false,
             retry: HashMap::new(),
@@ -2142,6 +2793,7 @@ impl Engine {
         let thread = std::thread::Builder::new()
             .name("lantern-link".into())
             .spawn(move || {
+                lantern_link::turns::take(lantern_link::turns::Turn::Link);
                 while !sp.load(Ordering::Relaxed) {
                     // Every millisecond while a PC is online to send to or
                     // play from, less often when only Link is listening (even
@@ -2149,7 +2801,7 @@ impl Engine {
                     // laptop's battery isn't used up waiting.
                     let rest = st.lock().map_or(50, |mut s| {
                         s.tick();
-                        if s.sound_live {
+                        if s.sound_live || s.video.live() || s.files_busy() {
                             1
                         } else if s.link.is_some() || s.pair.busy() {
                             5
@@ -2186,9 +2838,19 @@ impl Engine {
         self.with(|s| s.levels())
     }
 
+    /// Where the pictures being watched are, for `picture`.
+    pub fn watched(&self) -> Watched {
+        self.with(|s| s.video.watched.clone())
+    }
+
     /// Run one of the window's commands (see docs/APP-WINDOW.md). Unknown
     /// commands and bad arguments give `false`.
     pub fn call(&self, cmd: &str, args: &[Value]) -> Value {
+        if cmd == "filesShow" {
+            let id = unhex::<16>(&arg_str(args, 0)).map(LinkId);
+            let side = id.and_then(|id| self.with(|s| s.files_to_show(id)));
+            return json!(side.is_some_and(|s| lantern_link::files::show_saved(&s)));
+        }
         self.with(|s| {
             let id_of = |s: &State, i: usize| -> Option<LinkId> {
                 let id = LinkId(unhex::<16>(&arg_str(args, i))?);
@@ -2214,7 +2876,7 @@ impl Engine {
                 "setSource" => {
                     let src = arg_str(args, 1);
                     let windows = s.plat == "windows";
-                    if !SOURCES.contains(&src.as_str()) || (src == "lantern" && (!s.devices.lantern || windows)) || (src == "apps" && windows) {
+                    if !SOURCES.contains(&src.as_str()) || (src == "lantern" && (!s.devices.lantern || windows)) {
                         return json!(false);
                     }
                     change(s, &|p, d| {
@@ -2253,8 +2915,68 @@ impl Engine {
                         _ => false,
                     })
                 }
-                // No outputs to pick on Linux: received sound has its own device.
-                "setOutput" => json!(false),
+                // Linux: whether its sound plays on the speakers here, and
+                // how loud (0 to 1).
+                "setHear" if s.plat == "windows" => json!(false),
+                "setHear" => {
+                    let on = arg_bool(args, 1);
+                    let level = args.get(2).and_then(|v| v.as_f64()).unwrap_or(1.0);
+                    if !(0.0..=1.0).contains(&level) {
+                        return json!(false);
+                    }
+                    let Some(id) = id_of(s, 0) else { return json!(false) };
+                    let later = s.now() + SAVE_SLIDER_US;
+                    let Some(p) = s.saved_mut(id) else { return json!(false) };
+                    let switched = p.hear != on;
+                    (p.hear, p.level) = (on, level as f32);
+                    if switched {
+                        s.plays_into_link = false;
+                    }
+                    // Saving waits for the disk, and a slider moves often.
+                    s.save_at = later;
+                    json!(true)
+                }
+                // No outputs to pick on Linux: sound settings do that.
+                "setOutput" if s.plat != "windows" => json!(false),
+                "setOutput" => {
+                    let Some(i) = arg_index(args, 1) else { return json!(false) };
+                    // As for setMic.
+                    let shown = arg_str(args, 2);
+                    let r = change(s, &|p, d| {
+                        p.output = match i {
+                            0 => String::new(),
+                            _ => match d.outputs.get(i - 1) {
+                                Some(o) if shown.is_empty() || shown == o.name => o.name.clone(),
+                                _ => return false,
+                            },
+                        };
+                        true
+                    });
+                    // Open it again on the new output.
+                    if r == json!(true)
+                        && let Some(id) = id_of(s, 0)
+                    {
+                        s.outs.remove(&id);
+                        // What was wrong with the last one says nothing here.
+                        let key = format!("out:{}", hex(&id.0));
+                        s.silent.remove(&key);
+                        s.retry.remove(&key);
+                    }
+                    r
+                }
+                // Windows: the one app to send, by its program file.
+                "setApp" if s.plat != "windows" => json!(false),
+                "setApp" => {
+                    let app = arg_str(args, 1);
+                    let app: String = app.chars().filter(|c| !c.is_control()).take(1000).collect();
+                    if !crate::sound::app_known(&app) {
+                        return json!(false);
+                    }
+                    change(s, &|p, _| {
+                        p.app = app.clone();
+                        true
+                    })
+                }
                 "setPaused" => {
                     let on = arg_bool(args, 1);
                     change(s, &|p, _| {
@@ -2262,11 +2984,69 @@ impl Engine {
                         true
                     })
                 }
+                "playAgain" => {
+                    let Some(l) = id_of(s, 0).and_then(|id| s.loud.get_mut(&id)) else { return json!(false) };
+                    l.again();
+                    json!(true)
+                }
+                "filesSend" => {
+                    let Some(id) = id_of(s, 0) else { return json!("That PC isn't paired any more.") };
+                    json!(s.files_send(id, args.get(1)))
+                }
+                "filesAnswer" => {
+                    let Some(id) = id_of(s, 0) else { return json!(false) };
+                    json!(s.files_answer(id, &arg_str(args, 1), arg_bool(args, 2), args.get(3)))
+                }
+                "filesAlways" => {
+                    let Some(id) = id_of(s, 0) else { return json!(false) };
+                    json!(s.files_always(id, arg_bool(args, 1)))
+                }
+                "filesReveal" => {
+                    let Some(id) = id_of(s, 0) else { return json!(false) };
+                    json!(s.files_reveal(id, &arg_str(args, 1)))
+                }
+                "filesFolder" => json!(s.files_folder(&arg_str(args, 0))),
+                "filesStop" => {
+                    let (Some(id), Some(l)) = (id_of(s, 0), s.link.as_mut()) else { return json!(false) };
+                    l.stop_files(id, arg_str(args, 1) == "out");
+                    json!(true)
+                }
+                "videoStart" => {
+                    let Some(id) = id_of(s, 0) else { return json!("That PC isn't paired any more.") };
+                    json!(s.video_start(id, &arg_str(args, 1), &arg_str(args, 2)))
+                }
+                "videoStop" => {
+                    let Some(id) = id_of(s, 0) else { return json!(false) };
+                    s.video_stop(id);
+                    json!(true)
+                }
+                "videoWatch" => {
+                    let Some(id) = id_of(s, 0) else { return json!(false) };
+                    json!(s.video_watch(id, arg_bool(args, 1)))
+                }
+                "videoQuality" => {
+                    let (rows, fps) = (arg_index(args, 1).unwrap_or(0), arg_index(args, 2).unwrap_or(0));
+                    let q = Quality { rows, fps: fps as u32, sharp: arg_bool(args, 3) };
+                    if q.sane() != q {
+                        return json!(false);
+                    }
+                    change(s, &|p, _| {
+                        p.video = q;
+                        true
+                    })
+                }
+                "videoThings" => s.video_things(),
                 "remove" => {
                     let Some(id) = id_of(s, 0) else { return json!(false) };
+                    s.video_stop(id);
+                    s.video_watch(id, false);
                     if let Some(l) = s.link.as_mut() {
                         let _ = l.forget(id);
                     }
+                    if let Some(f) = s.files_kept.as_mut() {
+                        f.forget(id);
+                    }
+                    s.files_other.remove(&id);
                     s.saved.retain(|p| p.id() != id);
                     s.outs.remove(&id);
                     s.meters.remove(&id);
@@ -2307,7 +3087,15 @@ impl Engine {
                         if !on && s.pair.busy() && !s.pair.away {
                             s.fail_pairing("Pairing stopped because \"Link with my PCs at home\" was turned off.");
                         }
+                        if !on {
+                            s.video_goodbye(false);
+                        }
                         if let Some(l) = s.link.as_mut() {
+                            // They're told now: afterwards nothing goes to
+                            // them any more.
+                            for p in s.saved.iter().filter(|p| !on && !p.away) {
+                                l.set_off(p.id(), true);
+                            }
                             l.set_allow_home(on);
                         }
                         if on {
@@ -2339,6 +3127,15 @@ impl Engine {
                                 }
                             }
                         } else {
+                            s.video_goodbye(false);
+                            // At once, also while a PC at home is being
+                            // paired: nothing outside is heard any more.
+                            if let Some(l) = s.link.as_mut() {
+                                for p in s.saved.iter().filter(|p| p.away) {
+                                    l.set_off(p.id(), true);
+                                }
+                                l.set_allow_internet(false);
+                            }
                             s.restart_without_switched_off();
                         }
                         // The old run stops: turned off, its opening closes
@@ -2379,6 +3176,11 @@ impl Engine {
                             st.own_title_bar = *b;
                             true
                         }
+                        ("videoCard", Value::Bool(b)) => {
+                            st.video_card = *b;
+                            s.video.card_note.clear();
+                            true
+                        }
                         _ => false,
                     };
                     if ok {
@@ -2386,6 +3188,7 @@ impl Engine {
                     }
                     json!(ok)
                 }
+                "newKey" => json!(s.new_key()),
                 "reportText" => json!(s.report()),
                 _ => json!(false),
             }
@@ -2427,8 +3230,10 @@ impl Engine {
     }
 }
 
-impl Drop for Engine {
-    fn drop(&mut self) {
+impl Engine {
+    /// Stop: say goodbye to the other PCs and close the router's opening,
+    /// waiting for it, and Link's port. Nothing works after this.
+    pub fn close(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
@@ -2436,7 +3241,16 @@ impl Drop for Engine {
         // Close the router's opening (if any), waiting for it since the app
         // is about to end, and Link's port.
         let (router, closing) = self.with(|s| {
-            s.link = None;
+            if s.save_at != 0 {
+                s.save_pcs();
+            }
+            s.video_goodbye(true);
+            s.video.finish();
+            s.say_goodbye(true);
+            let on_the_way = s.link.take().map(|mut l| l.take_files());
+            for mut f in on_the_way.into_iter().chain(s.files_kept.take()) {
+                f.finish();
+            }
             (s.router.take(), std::mem::take(&mut s.closing))
         });
         for r in router.into_iter().chain(closing) {
@@ -2445,8 +3259,16 @@ impl Drop for Engine {
     }
 }
 
-#[cfg(all(test, not(windows)))]
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+#[cfg(all(test, live_sound))]
 #[path = "engine/live.rs"]
 mod live;
+// Named by path so Windows, which shares this file, finds it too.
 #[cfg(test)]
+#[path = "engine/tests.rs"]
 mod tests;

@@ -193,6 +193,8 @@ pub enum LinkError {
     NotPaired,
     /// The code typed doesn't match the one the other PC shows.
     WrongCode,
+    /// What was typed can't be a code: nothing went to the other PC.
+    NotSixDigits,
     /// This code was typed here before: each is good for one try.
     CodeUsed,
     /// Typing a code needs the other PC to have asked to pair first.
@@ -209,6 +211,7 @@ impl fmt::Display for LinkError {
             LinkError::UnknownPeer => write!(f, "That PC isn't around any more."),
             LinkError::NotPaired => write!(f, "That PC isn't paired yet."),
             LinkError::WrongCode => write!(f, "That code doesn't match the one on the other PC."),
+            LinkError::NotSixDigits => write!(f, "The code has six digits."),
             LinkError::CodeUsed => write!(
                 f,
                 "That code was tried already. Start pairing again on the other PC to get a new one."
@@ -321,6 +324,11 @@ pub struct LinkStats {
     /// How much sound is held back before playing, in ms. It grows when the
     /// connection is uneven and shrinks again when it settles.
     pub buffer_ms: f64,
+    /// Seconds of the last two minutes in which sound came unevenly, and the
+    /// longest it was ever held up on the way, in ms. Not in the other PC's
+    /// reports.
+    pub stalls: u64,
+    pub stall_ms_max: f64,
 }
 
 /// Counts for the whole copy, not one PC.
@@ -337,6 +345,9 @@ pub struct LinkTotals {
     /// Lantern Link packets from a copy that speaks another version of
     /// Link (an older or newer app), dropped unread.
     pub other_version: u64,
+    /// Hellos that came in from the open internet (another home), answered
+    /// or not: shows whether a PC there gets through to this one at all.
+    pub far_hellos: u64,
 }
 
 /// The interface every Link transport implements.
@@ -411,6 +422,10 @@ pub trait LinkTransport: Send {
     /// The next block to play from this PC, in order, or `None` while the
     /// buffer is still filling (or ran dry). Call once per block time.
     fn play(&mut self, peer: LinkId, now_us: u64) -> Option<Block>;
+
+    /// Like `play`, but it keeps the time itself: ask as often as you like,
+    /// until it says `None`, and each block comes when it's due.
+    fn play_due(&mut self, peer: LinkId, now_us: u64) -> Option<Block>;
 
     /// Counts for sound from this PC.
     fn stats(&self, peer: LinkId) -> LinkStats;
@@ -761,6 +776,7 @@ mod plain_tests {
             LinkError::UnknownPeer,
             LinkError::NotPaired,
             LinkError::WrongCode,
+            LinkError::NotSixDigits,
             LinkError::CodeUsed,
             LinkError::NoPairingStarted,
             LinkError::BadBlock,

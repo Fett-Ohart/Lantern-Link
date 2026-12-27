@@ -17,12 +17,18 @@ pub(super) struct Heard {
     pub loudest: Mutex<i16>,
     opened_in: Mutex<Vec<InKind>>,
     opened_out: Mutex<Vec<(String, String)>>,
+    /// The microphone howls: as loud as it gets.
+    howls: AtomicBool,
+    /// This PC's speakers: when they were opened, and the loudest there.
+    opened_here: Mutex<Vec<(String, String)>>,
+    loudest_here: Mutex<i16>,
 }
 
 /// A pretend device: a loud square wave, one 5 ms block every 5 ms.
 struct FakeIn {
     t: u64,
     since: Instant,
+    heard: Arc<Heard>,
 }
 impl SoundIn for FakeIn {
     fn take_block(&mut self) -> Option<Vec<i16>> {
@@ -30,10 +36,15 @@ impl SoundIn for FakeIn {
             return None;
         }
         self.t += 1;
-        let v = if self.t.is_multiple_of(2) {
-            8000
+        let loud = if self.heard.howls.load(Ordering::Relaxed) {
+            32_000
         } else {
-            -8000
+            8000
+        };
+        let v = if self.t.is_multiple_of(2) {
+            loud
+        } else {
+            -loud
         };
         Some(vec![v; BLOCK_SAMPLES])
     }
@@ -53,14 +64,29 @@ impl SoundOut for FakeOut {
     }
 }
 
+struct FakeHere(Arc<Heard>);
+impl SoundOut for FakeHere {
+    fn push(&mut self, samples: &[i16]) {
+        let peak = samples.iter().map(|s| s.saturating_abs()).max();
+        let mut l = self.0.loudest_here.lock().unwrap();
+        *l = (*l).max(peak.unwrap_or(0));
+    }
+}
+
 fn pretend_sound(heard: Arc<Heard>) -> SoundSystem {
-    let (h_in, h_out) = (heard.clone(), heard);
+    let (h_in, h_here, h_out) = (heard.clone(), heard.clone(), heard);
     SoundSystem {
+        open_speakers: Box::new(move |name, label| {
+            let h = h_here.clone();
+            (h.opened_here.lock().unwrap()).push((name.into(), label.into()));
+            Some(Box::new(FakeHere(h)) as Box<dyn SoundOut>)
+        }),
         open_in: Box::new(move |k| {
             h_in.opened_in.lock().unwrap().push(k.clone());
             Some(Box::new(FakeIn {
                 t: 0,
                 since: Instant::now(),
+                heard: h_in.clone(),
             }) as Box<dyn SoundIn>)
         }),
         open_out: Box::new(move |name, label| {
@@ -85,6 +111,7 @@ fn pretend_sound(heard: Arc<Heard>) -> SoundSystem {
                 ],
                 lantern: false,
                 handles_sound: true,
+                ..Default::default()
             })
         }),
         works: true,
@@ -113,6 +140,34 @@ fn engine_at(
     router_port: u16,
     bind: &str,
 ) -> Engine {
+    engine_full(
+        dir,
+        pretend_sound(heard),
+        router,
+        router_port,
+        "linux",
+        bind,
+    )
+}
+
+fn engine_on(
+    dir: &Path,
+    sound: SoundSystem,
+    router: RouterLook,
+    router_port: u16,
+    plat: &'static str,
+) -> Engine {
+    engine_full(dir, sound, router, router_port, plat, "127.0.0.1:0")
+}
+
+fn engine_full(
+    dir: &Path,
+    sound: SoundSystem,
+    router: RouterLook,
+    router_port: u16,
+    plat: &'static str,
+    bind: &str,
+) -> Engine {
     let key = dir.join("link-key");
     Engine::start(Options {
         bind: bind.into(),
@@ -123,10 +178,11 @@ fn engine_at(
                 .map(|l| Box::new(l) as Box<dyn Lock>)
                 .map_err(|e| e.to_string())
         }),
-        sound: pretend_sound(heard),
+        sound,
+        video: crate::video::pretend(),
         router,
         router_port,
-        plat: "linux",
+        plat,
     })
 }
 
@@ -170,7 +226,7 @@ pub(super) fn addr(p: &Pc) -> SocketAddr {
 }
 
 /// Two PCs that can find each other at home.
-fn two(tag: &str) -> (Pc, Pc) {
+pub(super) fn two(tag: &str) -> (Pc, Pc) {
     let a = pc(&format!("{tag}-a"), "Desk PC");
     let b = pc(&format!("{tag}-b"), "Stream PC");
     let (aa, ba) = (addr(&a), addr(&b));
@@ -236,6 +292,53 @@ pub(super) fn pair(a: &Pc, b: &Pc) -> String {
     id
 }
 
+/// Received sound plays on the speakers here by itself, as loud as the slider
+/// says, and is then left out of what's sent.
+#[test]
+fn received_sound_plays_on_the_speakers_and_isnt_sent_back() {
+    let (a, b) = two("speakers");
+    let to_b = json!(pair(&a, &b));
+    let loudest = |ms| {
+        *a.heard.loudest_here.lock().unwrap() = 0;
+        std::thread::sleep(Duration::from_millis(ms));
+        *a.heard.loudest_here.lock().unwrap()
+    };
+    wait_for("the sound on the speakers", 15, || loudest(100) == 8000);
+    let (name, label) = a.heard.opened_here.lock().unwrap()[0].clone();
+    assert!(name.starts_with("lantern_link.play."), "{name}");
+    assert_eq!(label, "Lantern Link: from Stream PC");
+    let last = || a.heard.opened_in.lock().unwrap().last().cloned();
+    assert_eq!(last(), Some(InKind::Others), "its sound would go back");
+    // Quieter, at once; the device for apps still has all of it.
+    let set = |on: bool, level: f64| {
+        assert_eq!(
+            a.e.call("setHear", &[to_b.clone(), json!(on), json!(level)]),
+            json!(true)
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    set(true, 0.5);
+    assert_eq!(loudest(300), 1000);
+    *a.heard.loudest.lock().unwrap() = 0;
+    wait_for("the whole sound for apps", 5, || {
+        *a.heard.loudest.lock().unwrap() == 8000
+    });
+    // Off here: silent, and everything you hear is taken as before.
+    set(false, 0.5);
+    assert_eq!(loudest(300), 0);
+    wait_for("everything you hear", 5, || last() == Some(InKind::All));
+    assert_eq!(
+        a.e.call("setHear", &[to_b, json!(true), json!(7)]),
+        json!(false)
+    );
+    // Kept for the next start, once the slider rests.
+    std::thread::sleep(Duration::from_millis(1500));
+    let text = std::fs::read_to_string(a.dir.join("pcs.json")).unwrap();
+    let saved: Value = serde_json::from_str(&text).unwrap();
+    assert!(saved.to_string().contains("\"hear\":false,"), "{saved}");
+    assert!(saved.to_string().contains("\"level\":0.5"), "{saved}");
+}
+
 #[test]
 fn pairing_with_a_pc_at_home_and_sound_both_ways() {
     let (a, b) = two("pair");
@@ -276,7 +379,8 @@ fn pairing_with_a_pc_at_home_and_sound_both_ways() {
             .any(|(n, l)| n.starts_with("lantern_link.") && l == "Lantern Link: from Stream PC")
     );
     assert!(
-        a.heard.opened_in.lock().unwrap().contains(&InKind::All),
+        (a.heard.opened_in.lock().unwrap().iter())
+            .any(|k| matches!(k, InKind::All | InKind::Others)),
         "everything you hear is sent by default"
     );
     // Both remember the pairing.
@@ -624,6 +728,7 @@ fn settings_paused_mode_and_source_are_kept() {
         ("closeToTray", json!(false)),
         ("minimizeToTray", json!(false)),
         ("ownTitleBar", json!(false)),
+        ("videoCard", json!(true)),
     ] {
         assert_eq!(a.e.call("set", &[json!(k), v.clone()]), json!(true), "{k}");
         assert_eq!(snap(&a)[k], v, "{k}");
@@ -676,6 +781,40 @@ fn a_restarted_pc_links_again_without_pairing() {
     });
 }
 
+/// A PC that lost its list of pairings: here it's still saved, and it can be
+/// paired again under Add a PC without removing it first.
+#[test]
+fn a_pc_that_forgot_this_one_can_be_paired_again() {
+    let (a, b) = two("forgot");
+    pair(&a, &b);
+    for p in [&a, &b] {
+        p.e.call("cancelPair", &[]);
+    }
+    let Pc { e, heard, dir } = b;
+    drop(e);
+    std::fs::remove_file(dir.join("pcs.json")).unwrap();
+    let e = engine_in(&dir, heard.clone());
+    let b = Pc { e, heard, dir };
+    b.e.set_find_at(vec![addr(&a)]);
+    a.e.set_find_at(vec![addr(&b)]);
+    // Not at once: a PC that just started links by itself in a moment.
+    found_id(&b, "Desk PC");
+    assert!(snap(&a)["found"].as_array().unwrap().is_empty());
+    wait_for("it to be offered again", 20, || {
+        snap(&a)["found"][0]["name"] == "Stream PC"
+    });
+    pair(&a, &b);
+    wait_for("both to be linked", 10, || {
+        snap(&a)["peers"][0]["online"] == true && snap(&b)["peers"][0]["online"] == true
+    });
+    assert_eq!(
+        snap(&a)["peers"].as_array().unwrap().len(),
+        1,
+        "once in the list"
+    );
+    assert!(snap(&a)["found"].as_array().unwrap().is_empty());
+}
+
 #[test]
 fn removing_a_pc_tells_the_other_one() {
     let (a, b) = two("remove");
@@ -691,6 +830,9 @@ fn removing_a_pc_tells_the_other_one() {
             .unwrap_or_default()
             .contains("Desk PC")
     );
+    // And it says why the PC is gone from its list.
+    let said = snap(&b)["trouble"].as_str().unwrap().to_string();
+    assert!(said.starts_with("Desk PC removed this PC"), "{said}");
 }
 
 #[test]
@@ -780,6 +922,8 @@ fn the_report_holds_no_names_addresses_or_codes() {
     assert!(r.contains("Paired PCs: 1"), "{r}");
 }
 
+// Windows keeps %APPDATA% private to the user by itself.
+#[cfg(unix)]
 #[test]
 fn files_are_private() {
     use std::os::unix::fs::PermissionsExt;
@@ -813,12 +957,135 @@ fn bad_commands_are_refused() {
 }
 
 #[test]
+fn a_damaged_key_waits_for_a_yes_then_a_new_one_starts_afresh() {
+    // Two PCs paired, then this one's key file goes bad.
+    let (a, b) = two("new-key");
+    pair(&a, &b);
+    let (dir, heard) = (a.dir.clone(), a.heard.clone());
+    let key = dir.join("link-key");
+    let good = std::fs::read(&key).unwrap();
+    drop(a);
+    std::fs::write(&key, b"half a k").unwrap();
+    let a = engine_in(&dir, heard);
+    wait_for("the damaged key to be noticed", 5, || {
+        a.snapshot()["keyDamaged"] == json!(true)
+    });
+    assert!(!snap_trouble(&a).is_empty());
+    assert_eq!(
+        a.snapshot()["peers"].as_array().unwrap().len(),
+        1,
+        "nothing is forgotten without a yes"
+    );
+    assert_eq!(
+        std::fs::read(&key).unwrap(),
+        b"half a k",
+        "and the file is left alone"
+    );
+
+    assert_eq!(a.call("newKey", &[]), json!(true));
+    wait_for("Link to start with the new key", 5, || {
+        a.with(|s| s.link.is_some())
+    });
+    let snap = a.snapshot();
+    assert_eq!(snap["keyDamaged"], json!(false));
+    assert_eq!(snap_trouble(&a), "");
+    assert!(snap["peers"].as_array().unwrap().is_empty());
+    let new = std::fs::read(&key).unwrap();
+    assert!(new.len() == good.len() && new != good);
+    assert_eq!(
+        a.call("newKey", &[]),
+        json!(false),
+        "a key that works is never replaced"
+    );
+    assert_eq!(std::fs::read(&key).unwrap(), new);
+    // The other PC doesn't take the new key for the old one.
+    assert_eq!(b.e.snapshot()["peers"].as_array().unwrap().len(), 1);
+    drop(a);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn damaged_settings_are_said_and_kept() {
+    let (a, b) = two("lostsettings");
+    pair(&a, &b);
+    let (dir, heard) = (a.dir.clone(), a.heard.clone());
+    drop(a);
+    std::fs::write(dir.join("settings.json"), "{ half").unwrap();
+    let a = engine_in(&dir, heard);
+    assert!(snap_trouble(&a).contains("Your settings were damaged"));
+    assert_eq!(a.with(|s| s.saved.len()), 1, "the PCs are still paired");
+    assert!(dir.join("settings.json.damaged").exists());
+}
+
+#[test]
+fn a_lost_list_or_key_is_said() {
+    let (a, b) = two("lost");
+    pair(&a, &b);
+    let (dir, heard) = (a.dir.clone(), a.heard.clone());
+    drop(a);
+    let pcs = std::fs::read(dir.join("pcs.json")).unwrap();
+    std::fs::write(dir.join("pcs.json"), &pcs[..pcs.len() / 2]).unwrap();
+    let a = engine_in(&dir, heard.clone());
+    wait_for("Link to start", 5, || a.with(|s| s.link.is_some()));
+    assert!(snap_trouble(&a).contains("list of your paired PCs was damaged"));
+    let r = a.call("reportText", &[]);
+    assert!(
+        r.as_str()
+            .unwrap()
+            .contains("list of paired PCs was damaged")
+    );
+    drop(a);
+    // The list is fine again, but the key is gone.
+    std::fs::write(dir.join("pcs.json"), &pcs).unwrap();
+    std::fs::remove_file(dir.join("link-key")).unwrap();
+    let a = engine_in(&dir, heard.clone());
+    wait_for("Link to start", 5, || a.with(|s| s.link.is_some()));
+    assert!(snap_trouble(&a).contains("key was missing"));
+    drop(a);
+    // Also after a restart, until there's nothing left to pair again.
+    let a = engine_in(&dir, heard.clone());
+    wait_for("Link to start", 5, || a.with(|s| s.link.is_some()));
+    assert!(snap_trouble(&a).contains("key was missing"));
+    drop(a);
+    // Added again on the other PC, though it's still in the list here.
+    let a = Pc {
+        e: engine_in(&dir, heard.clone()),
+        dir: dir.clone(),
+        heard,
+    };
+    a.e.set_find_at(vec![addr(&b)]);
+    b.e.set_find_at(vec![addr(&a)]);
+    let old = snap(&b)["peers"][0]["id"].clone();
+    b.e.call("remove", std::slice::from_ref(&old));
+    // (The old one may still be listed for a few seconds.)
+    let mut id = Value::Null;
+    wait_for("the PC with its new key", 10, || {
+        let there = snap(&b)["found"].clone();
+        let new = |f: &&Value| f["name"] == "Desk PC" && f["id"] != old;
+        let new = there.as_array().and_then(|f| f.iter().find(new));
+        new.map(|f| id = f["id"].clone()).is_some()
+    });
+    assert_eq!(b.e.call("startPair", &[id]), json!(true));
+    let code = snap(&b)["shownCode"].clone();
+    wait_for("the code to be asked for", 10, || state(&a) == "code");
+    assert_eq!(a.e.call("submitCode", &[code]), json!(true));
+    wait_for("both to be paired", 10, || {
+        state(&a) == "done" && state(&b) == "done"
+    });
+    assert_eq!(snap(&a)["peers"].as_array().unwrap().len(), 1);
+    assert_eq!(snap_trouble(&a.e), "");
+    assert!(!dir.join("key-was-lost.json").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_taken_port_is_explained() {
     let taken = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let router = lantern_link::upnp::fake::start(Default::default());
     let dir = folder("taken");
     let key = dir.join("link-key");
     let e = Engine::start(Options {
+        video: crate::video::pretend(),
         bind: taken.local_addr().unwrap().to_string(),
         find_at: Vec::new(),
         dir: Some(dir.clone()),
@@ -959,6 +1226,7 @@ fn engine_with_sound(tag: &str, sound: SoundSystem) -> (Engine, PathBuf) {
     write_private(&d.join("pcs.json"), &pcs_json(&[other])).unwrap();
     let key = d.join("link-key");
     let e = Engine::start(Options {
+        video: crate::video::pretend(),
         bind: "127.0.0.1:0".into(),
         find_at: Vec::new(),
         dir: Some(d.clone()),
@@ -985,6 +1253,7 @@ fn a_device_that_stopped_working_is_opened_again_slowly() {
             Some(Box::new(DeadIn) as Box<dyn SoundIn>)
         }),
         open_out: Box::new(|_, _| None),
+        open_speakers: Box::new(|_, _| None),
         list: Box::new(|| Some(Devices::default())),
         works: true,
     };
@@ -1002,6 +1271,7 @@ fn no_answer_from_the_sound_system_shows_and_is_asked_less() {
     let sound = SoundSystem {
         open_in: Box::new(|_| None),
         open_out: Box::new(|_, _| None),
+        open_speakers: Box::new(|_, _| None),
         list: Box::new(move || {
             l.fetch_add(1, Ordering::Relaxed);
             None
@@ -1076,6 +1346,10 @@ fn turning_home_off_with_away_on_leaves_pcs_at_home() {
     });
     a.e.call("setAway", &[json!(true)]);
     a.e.call("setHome", &[json!(false)]);
+    // Told at once, not found out after 15 seconds of silence.
+    wait_for("B hears of it", 5, || {
+        snap(&b)["peers"][0]["online"] == false
+    });
     std::thread::sleep(Duration::from_secs(18));
     let before = b.heard.played.load(Ordering::Relaxed);
     std::thread::sleep(Duration::from_secs(1));
@@ -1134,6 +1408,7 @@ fn a_mix_only_pc_gets_nothing_before_the_device_list() {
                 mics: vec![],
                 lantern: true,
                 handles_sound: true,
+                ..Default::default()
             })
         });
         s
@@ -1143,6 +1418,7 @@ fn a_mix_only_pc_gets_nothing_before_the_device_list() {
         let heard = Arc::new(Heard::default());
         let key = dir.join("link-key");
         let e = Engine::start(Options {
+            video: crate::video::pretend(),
             bind: "127.0.0.1:0".into(),
             find_at: vec![],
             dir: Some(dir.clone()),
@@ -1183,6 +1459,7 @@ fn a_mix_only_pc_gets_nothing_before_the_device_list() {
     let heard = Arc::new(Heard::default());
     let key = dir.join("link-key");
     let e = Engine::start(Options {
+        video: crate::video::pretend(),
         bind: "127.0.0.1:0".into(),
         find_at: vec![ba],
         dir: Some(dir.clone()),
@@ -1204,7 +1481,7 @@ fn a_mix_only_pc_gets_nothing_before_the_device_list() {
     std::thread::sleep(Duration::from_millis(3500));
     let opened = a2.heard.opened_in.lock().unwrap().clone();
     assert!(
-        !opened.contains(&InKind::All),
+        !(opened.iter()).any(|k| matches!(k, InKind::All | InKind::Others)),
         "sent everything you hear: {opened:?}"
     );
     assert!(
@@ -1363,6 +1640,7 @@ fn a_pc_that_answers_from_its_other_address_is_named_not_paired_on_its_own() {
         .unwrap()
         .port();
     let b = Engine::start(Options {
+        video: crate::video::pretend(),
         bind: format!("0.0.0.0:{free}"),
         find_at: Vec::new(),
         dir: Some(dir.clone()),
@@ -1428,6 +1706,7 @@ fn a_sound_system_that_answers_a_moment_late_is_found_soon() {
     });
     let key = dir.join("link-key");
     let e = Engine::start(Options {
+        video: crate::video::pretend(),
         bind: "127.0.0.1:0".into(),
         find_at: Vec::new(),
         dir: Some(dir.clone()),
@@ -1500,6 +1779,10 @@ fn a_pc_that_doesnt_play_the_sound_is_sent_none() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "uses loopback addresses 127.0.0.2 and 127.0.0.3, which Wine can't bind"
+)]
 fn an_address_typed_without_a_port_gets_the_apps_own_port() {
     assert!(has_port("192.168.0.42:47801"));
     assert!(has_port("[::1]:47801"));
@@ -1561,6 +1844,7 @@ fn files_it_may_not_open_are_never_written_over() {
     };
     write_private(&dir.join("settings.json"), &s.to_json()).unwrap();
     write_private(&dir.join("pcs.json"), &pcs_json(&saved)).unwrap();
+    lantern_lock::key_file::load_or_make(&dir.join("link-key")).unwrap();
     let lock = |f: &str, mode| {
         std::fs::set_permissions(dir.join(f), std::fs::Permissions::from_mode(mode)).unwrap()
     };
@@ -1586,16 +1870,72 @@ fn files_it_may_not_open_are_never_written_over() {
     std::thread::sleep(Duration::from_millis(300));
     lock("settings.json", 0o600);
     lock("pcs.json", 0o600);
-    assert_eq!(Settings::load(&dir.join("settings.json")).style, "ember");
-    assert_eq!(load_pcs(&dir.join("pcs.json")), saved);
+    assert_eq!(Settings::load(&dir.join("settings.json")).0.style, "ember");
+    assert_eq!(load_pcs(&dir.join("pcs.json")).0, saved);
     // Fixed while open: what's in the files is read, not written over.
     e.skip(SAVE_AGAIN_US + 1);
     wait_for("the files to be read", 5, || snap_trouble(&e).is_empty());
     assert_eq!(e.snapshot()["style"], json!("ember"));
     assert_eq!(e.snapshot()["name"], json!("Media PC"));
-    assert_eq!(load_pcs(&dir.join("pcs.json")), saved);
+    assert_eq!(load_pcs(&dir.join("pcs.json")).0, saved);
     assert_eq!(e.snapshot()["homeOn"], json!(true));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Windows: something else (a backup, a virus scanner) holds the list of
+/// paired PCs while Lantern Link starts. It's read a moment later, and never
+/// written over.
+#[cfg(windows)]
+#[test]
+fn a_list_another_program_holds_is_read_later() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = folder("held");
+    let a = [7u8; lantern_link::lock::KEY_LEN];
+    let saved = vec![SavedPc::new(a, "Stream PC", "192.168.0.42:47801", false)];
+    let s = Settings {
+        first_run: false,
+        ..Default::default()
+    };
+    write_private(&dir.join("settings.json"), &s.to_json()).unwrap();
+    write_private(&dir.join("pcs.json"), &pcs_json(&saved)).unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(dir.join("pcs.json"))
+        .unwrap();
+    let e = engine_in(&dir, Arc::new(Heard::default()));
+    assert!(snap_trouble(&e).contains("your paired PCs don't show"));
+    drop(held);
+    e.skip(SAVE_AGAIN_US + 1);
+    wait_for("the list to be read", 5, || snap_trouble(&e).is_empty());
+    assert_eq!(e.snapshot()["peers"][0]["name"], "Stream PC");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Windows: an open output keeps the PC awake, so there's none while the
+/// other PC is off.
+#[test]
+fn on_windows_no_output_is_open_while_the_other_pc_is_off() {
+    for (plat, stays) in [("windows", false), ("linux", true)] {
+        let b = pc(&format!("awake-{plat}-b"), "Stream PC");
+        let dir = folder(&format!("awake-{plat}-a"));
+        let heard = Arc::new(Heard::default());
+        let e = engine_on(&dir, pretend_sound(heard.clone()), RouterLook::Off, 0, plat);
+        e.call("rename", &[json!("Desk PC")]);
+        e.call("set", &[json!("firstRun"), json!(false)]);
+        let a = Pc { e, heard, dir };
+        let (at_a, at_b) = (addr(&a), addr(&b));
+        a.e.set_find_at(vec![at_b]);
+        b.e.set_find_at(vec![at_a]);
+        pair(&a, &b);
+        wait_for("the output", 10, || a.e.with(|s| !s.outs.is_empty()));
+        drop(b.e);
+        wait_for("the other PC to be gone", 30, || {
+            a.e.snapshot()["peers"][0]["online"] == json!(false)
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(a.e.with(|s| !s.outs.is_empty()), stays, "{plat}");
+    }
 }
 
 #[test]
@@ -1606,8 +1946,18 @@ fn a_failed_save_says_why() {
     std::fs::create_dir_all(dir.join("settings.json").join("x")).unwrap();
     e.call("set", &[json!("style"), json!("console")]);
     let t = snap_trouble(&e);
-    assert!(t.contains("couldn't save your changes"), "{t}");
+    // Windows calls writing over a folder "access denied".
+    let why = if cfg!(windows) {
+        "isn't allowed to save"
+    } else {
+        "couldn't save your changes"
+    };
+    assert!(t.contains(why), "{t}");
     assert!(!t.contains("free space") && !t.contains("full"), "{t}");
+    // Windows people are pointed to their own folder, not Linux's.
+    if cfg!(windows) {
+        assert!(!t.contains(".config") && t.contains("AppData"), "{t}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1828,8 +2178,156 @@ fn a_way_in_another_pc_took_survives_a_quick_flip_and_off() {
     assert_eq!(m, vec![(47921, "192.168.0.42".to_string(), 3600)]);
 }
 
+/// Windows' pretend devices: one output besides the default, one app
+/// playing sound.
+fn windows_sound(heard: Arc<Heard>) -> SoundSystem {
+    let mut s = pretend_sound(heard);
+    s.list = Box::new(|| {
+        Some(Devices {
+            handles_sound: true,
+            outputs: vec![Device {
+                name: "{out-1}".into(),
+                label: "Headphones".into(),
+            }],
+            apps: vec![Device {
+                name: APP.into(),
+                label: "Spotify".into(),
+            }],
+            ..Default::default()
+        })
+    });
+    s
+}
+
+#[test]
+fn on_windows_sound_plays_on_the_output_picked_and_one_app_can_be_sent() {
+    let a = {
+        let dir = folder("win-a");
+        let heard = Arc::new(Heard::default());
+        let e = engine_on(
+            &dir,
+            windows_sound(heard.clone()),
+            RouterLook::Off,
+            0,
+            "windows",
+        );
+        assert_eq!(e.call("rename", &[json!("Desk PC")]), json!("Desk PC"));
+        assert_eq!(
+            e.call("set", &[json!("firstRun"), json!(false)]),
+            json!(true)
+        );
+        Pc { e, heard, dir }
+    };
+    let b = pc("win-b", "Stream PC");
+    let (aa, ba) = (addr(&a), addr(&b));
+    a.e.set_find_at(vec![ba]);
+    b.e.set_find_at(vec![aa]);
+    pair(&a, &b);
+    let id = snap(&a)["peers"][0]["id"].as_str().unwrap().to_string();
+    // Received sound plays on Windows' default output at first.
+    wait_for("sound to play on Windows", 15, || {
+        a.heard.played.load(Ordering::Relaxed) > 48_000
+    });
+    let opened = |name: &str| {
+        a.heard
+            .opened_out
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(n, l)| n == name && l == "Lantern Link: from Stream PC")
+    };
+    assert!(opened(""), "the default output first");
+    wait_for("the device list", 10, || {
+        snap(&a)["outputs"].as_array().unwrap().len() == 2
+    });
+    let s = snap(&a);
+    assert_eq!(s["outputs"], json!(["Default speakers", "Headphones"]));
+    assert_eq!(s["apps"], json!([APP]));
+    assert_eq!(s["peers"][0]["output"], 0);
+    // Picking an output opens it there.
+    assert_eq!(a.e.call("setOutput", &[json!(id), json!(1)]), json!(true));
+    assert_eq!(snap(&a)["peers"][0]["output"], 1);
+    wait_for("the picked output to open", 10, || opened("{out-1}"));
+    // What isn't there, or isn't what the window showed, changes nothing:
+    // what plays goes on.
+    let times = || a.heard.opened_out.lock().unwrap().len();
+    let before = times();
+    let shown = |i: usize, name: &str| a.e.call("setOutput", &[json!(id), json!(i), json!(name)]);
+    assert_eq!(a.e.call("setOutput", &[json!(id), json!(5)]), json!(false));
+    assert_eq!(shown(1, "Headphones"), json!(false));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(times(), before);
+    assert_eq!(shown(1, "{out-1}"), json!(true));
+    wait_for("it to open again", 10, || times() > before);
+    // One app: nothing is sent until an app is picked.
+    assert_eq!(
+        a.e.call("setSource", &[json!(id), json!("apps")]),
+        json!(true)
+    );
+    std::thread::sleep(Duration::from_millis(600));
+    let app_opened = || {
+        a.heard
+            .opened_in
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|k| matches!(k, InKind::App(_)))
+    };
+    assert!(!app_opened(), "no app is opened before one is picked");
+    assert_eq!(a.e.call("setApp", &[json!(id), json!(APP)]), json!(true));
+    wait_for("the app to open", 10, || {
+        a.heard
+            .opened_in
+            .lock()
+            .unwrap()
+            .contains(&InKind::App(APP.into()))
+    });
+    assert_eq!(snap(&a)["peers"][0]["app"], APP);
+    assert_eq!(snap(&a)["peers"][0]["appThere"], true);
+    // Only a file name, as the first version kept it: not sent, and said.
+    assert_eq!(
+        a.e.call("setApp", &[json!(id), json!("Spotify.exe")]),
+        json!(false)
+    );
+    a.e.with(|s| s.saved[0].app = "Spotify.exe".into());
+    wait_for("the app to close", 10, || {
+        a.e.with(|s| !s.ins.keys().any(|k| matches!(k, InKind::App(_))))
+    });
+    let note = snap(&a)["peers"][0]["sendNote"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(note.starts_with("Pick the app again"), "{note}");
+    // Known by its path, while another with its name plays.
+    let other = r"D:\Other\Spotify.exe";
+    assert_eq!(a.e.call("setApp", &[json!(id), json!(other)]), json!(true));
+    assert_eq!(snap(&a)["peers"][0]["appThere"], false);
+    let note = snap(&a)["peers"][0]["sendNote"].to_string();
+    assert!(note.contains("isn't the one that was picked"), "{note}");
+    a.e.call("setApp", &[json!(id), json!(APP)]);
+    assert_eq!(
+        a.e.call("setSource", &[json!(id), json!("lantern")]),
+        json!(false)
+    );
+    assert_eq!(a.e.call("setApp", &[json!(id), json!("")]), json!(false));
+    // Both are kept.
+    let saved = std::fs::read_to_string(a.dir.join("pcs.json")).unwrap();
+    assert!(saved.contains("Spotify.exe") && saved.contains("{out-1}"));
+    // Linux has neither.
+    let bid = snap(&b)["peers"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        b.e.call("setApp", &[json!(bid), json!("x.exe")]),
+        json!(false)
+    );
+    assert_eq!(b.e.call("setOutput", &[json!(bid), json!(0)]), json!(false));
+}
+
+/// The app the Windows tests pick.
+const APP: &str = r"C:\Users\someone\AppData\Roaming\Spotify\Spotify.exe";
+
 /// The .config folder belongs to the administrator, so the lantern-link
 /// folder can't be made: that's said plainly, and the report lists it.
+#[cfg(unix)]
 #[test]
 fn blocked_folder_is_explained() {
     use std::os::unix::fs::PermissionsExt;
@@ -1867,6 +2365,7 @@ fn a_failed_save_shows_beside_another_problem() {
     let dir = folder("save-and-trouble");
     let key = dir.join("link-key");
     let e = Engine::start(Options {
+        video: crate::video::pretend(),
         bind: taken.local_addr().unwrap().to_string(),
         find_at: Vec::new(),
         dir: Some(dir.clone()),
@@ -1889,7 +2388,8 @@ fn a_failed_save_shows_beside_another_problem() {
     e.call("set", &[json!("style"), json!("console")]);
     let t = snap_trouble(&e);
     assert!(t.contains("already using"), "{t}");
-    assert!(t.contains("couldn't save your changes"), "{t}");
+    // (Windows calls it not allowed rather than failed.)
+    assert!(t.contains("lost when it closes"), "{t}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2007,6 +2507,576 @@ fn a_typed_internet_address_doesnt_pair_with_another_pc_in_that_home() {
     assert_eq!(answer_from(&other, typed, true, 5_000_000, &[]), None);
 }
 
+// ---- Video ---------------------------------------------------------------
+
+/// Two paired PCs, both on, with what can be shown already listed on `a`.
+/// Gives what each calls the other.
+pub(super) fn two_with_video(tag: &str) -> (Pc, Pc, String, String) {
+    let (a, b) = two(tag);
+    pair(&a, &b);
+    wait_for("both to be online and able to show video", 10, || {
+        snap(&a)["peers"][0]["video"]["can"] == true && snap(&b)["peers"][0]["video"]["can"] == true
+    });
+    let id = |p: &Pc| snap(p)["peers"][0]["id"].as_str().unwrap().to_string();
+    let (to_b, to_a) = (id(&a), id(&b));
+    wait_for("the list of screens", 5, || {
+        a.e.call("videoThings", &[])["ready"] == true
+    });
+    (a, b, to_b, to_a)
+}
+
+fn report(p: &Pc) -> String {
+    p.e.call("reportText", &[]).as_str().unwrap().to_string()
+}
+
+fn video(p: &Pc) -> Value {
+    snap(p)["peers"][0]["video"].clone()
+}
+
+pub(super) fn start(p: &Pc, id: &str, what: &str, thing: &str) -> Value {
+    p.e.call("videoStart", &[json!(id), json!(what), json!(thing)])
+}
+
+/// Wait until `p` gets new pictures from `id`; gives the size.
+fn pictures(p: &Pc, id: &str, many: u64) -> (usize, usize) {
+    let (w, mut n, mut size, mut got) = (p.e.watched(), 0, (0, 0), 0);
+    wait_for("pictures to arrive", 20, || {
+        if let Some(s) = picture(&w, id, n) {
+            (n, size) = (s.n, (s.w, s.h));
+            assert_eq!(s.pixels.len(), s.w * s.h * 4);
+            got += 1;
+        }
+        got >= many
+    });
+    size
+}
+
+#[test]
+fn video_is_shown_only_when_both_people_choose_it() {
+    let (a, b, to_b, to_a) = two_with_video("video");
+    // Nothing is offered or sent until someone presses Show.
+    assert_eq!(video(&a)["out"], "");
+    assert_eq!(video(&b)["offered"], "");
+    assert_eq!(
+        b.e.call("videoWatch", &[json!(to_a), json!(true)]),
+        json!(false),
+        "there's nothing to watch yet"
+    );
+    a.e.call(
+        "videoQuality",
+        &[json!(to_b), json!(720), json!(30), json!(false)],
+    );
+    assert_eq!(start(&a, &to_b, "camera", "c1"), "");
+    wait_for("the offer", 5, || video(&b)["offered"] == "camera");
+    assert_eq!(video(&a)["what"], "camera");
+    // Shown there, but nobody pressed Watch: no picture leaves this PC.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(video(&a)["out"], "waiting");
+    let id = |s: &str| LinkId(unhex::<16>(s).unwrap());
+    let sent = |p: &Pc, to: &str| {
+        p.e.with(|s| s.link.as_ref().unwrap().video_stats(id(to)).0.frames)
+    };
+    assert_eq!(sent(&a, &to_b), 0, "nothing is sent before Watch");
+    assert_eq!(
+        b.e.call("videoWatch", &[json!(to_a), json!(true)]),
+        json!(true)
+    );
+    assert_eq!(pictures(&b, &to_a, 20), (640, 480));
+    wait_for("the sender to see it's watched", 5, || {
+        video(&a)["out"] == "on" && video(&a)["w"] == 640
+    });
+    // The report tells the kind and counts, never what the thing is called.
+    let r = report(&a);
+    assert!(r.contains("Shows it a camera: 640 x 480"), "{r}");
+    assert!(!r.contains("Pretend"), "{r}");
+    assert!(report(&b).contains("Watches its video"));
+    // Not watched any more: sending stops, the offer stays.
+    b.e.call("videoWatch", &[json!(to_a), json!(false)]);
+    wait_for("waiting again", 5, || video(&a)["out"] == "waiting");
+    assert!(picture(&b.e.watched(), &to_a, 0).is_none());
+    let n = sent(&a, &to_b);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(sent(&a, &to_b) <= n + 1, "nothing more is sent");
+    // Watched again, then the sender stops: the watching ends by itself,
+    // and starting again later doesn't bring it back unasked.
+    b.e.call("videoWatch", &[json!(to_a), json!(true)]);
+    pictures(&b, &to_a, 5);
+    assert_eq!(a.e.call("videoStop", &[json!(to_b)]), json!(true));
+    assert_eq!(video(&a)["out"], "");
+    wait_for("watching to end", 6, || {
+        video(&b)["offered"] == "" && video(&b)["watching"] == false
+    });
+    assert_eq!(start(&a, &to_b, "screen", "s1"), "");
+    wait_for("the new offer", 5, || video(&b)["offered"] == "screen");
+    assert_eq!(video(&b)["watching"], false);
+}
+
+/// A graphics card that can't do what it's asked, or that takes the app
+/// down while it's tried (which leaves the file behind).
+struct BadCard;
+
+impl lantern_video::card::Card for BadCard {
+    fn packer(
+        &self,
+        _: usize,
+        _: usize,
+        _: u32,
+        _: u32,
+        _: bool,
+    ) -> Result<Box<dyn lantern_video::Packer>, String> {
+        Err("this card can't pack AV1".into())
+    }
+}
+
+#[test]
+fn a_graphics_card_that_cannot_help_leaves_video_working() {
+    let (a, b, to_b, to_a) = two_with_video("videocard");
+    assert_eq!(snap(&a)["videoCardThere"], false);
+    let restart = |a: Pc| {
+        let Pc { e, heard, dir } = a;
+        drop(e);
+        let key = dir.join("link-key");
+        let e = Engine::start(Options {
+            bind: "127.0.0.1:0".into(),
+            find_at: Vec::new(),
+            dir: Some(dir.clone()),
+            make_lock: Box::new(move || {
+                lantern_lock::key_file::load_or_make(&key)
+                    .map(|l| Box::new(l) as Box<dyn Lock>)
+                    .map_err(|e| e.to_string())
+            }),
+            sound: pretend_sound(heard.clone()),
+            video: VideoSystem {
+                card: Some(Box::new(BadCard)),
+                ..crate::video::pretend()
+            },
+            router: RouterLook::Off,
+            router_port: 0,
+            plat: "linux",
+        });
+        Pc { e, heard, dir }
+    };
+    let a = restart(a);
+    wait_for("the card to be seen", 5, || {
+        snap(&a)["videoCardThere"] == true
+    });
+    // (Off until someone turns it on.)
+    assert_eq!(snap(&a)["videoCard"], false);
+    assert_eq!(a.e.call("set", &[json!("videoCard"), json!(true)]), json!(true));
+    assert_eq!(snap(&a)["videoCard"], true);
+    assert_eq!(snap(&a)["videoCardNote"], "");
+    wait_for("both to be online again", 15, || {
+        video(&a)["can"] == true && video(&b)["can"] == true
+    });
+    wait_for("the list of screens", 5, || {
+        a.e.call("videoThings", &[])["ready"] == true
+    });
+    assert_eq!(start(&a, &to_b, "camera", "c1"), "");
+    wait_for("the offer", 5, || video(&b)["offered"] == "camera");
+    b.e.call("videoWatch", &[json!(to_a), json!(true)]);
+    pictures(&b, &to_a, 10);
+    assert_eq!(video(&a)["card"], false);
+    let r = report(&a);
+    assert!(r.contains("Graphics card for video: on"), "{r}");
+    assert!(r.contains("this card can't pack AV1"), "{r}");
+    let file = a.dir.join("trying-graphics-card");
+    assert!(!file.exists(), "nothing is left behind");
+    // The app went down in the middle of trying it.
+    std::fs::write(&file, "").unwrap();
+    let a = restart(a);
+    assert_eq!(snap(&a)["videoCard"], false);
+    let note = snap(&a)["videoCardNote"].to_string();
+    assert!(note.contains("closed by itself"), "{note}");
+    // It stays off after that, and the person can turn it on again.
+    let a = restart(a);
+    assert_eq!(snap(&a)["videoCard"], false);
+    assert_eq!(
+        a.e.call("set", &[json!("videoCard"), json!(true)]),
+        json!(true)
+    );
+    assert_eq!(snap(&a)["videoCard"], true);
+    assert_eq!(snap(&a)["videoCardNote"], "");
+}
+
+#[test]
+fn only_what_watch_was_pressed_for_is_watched_and_nothing_is_read_without_link() {
+    let (a, b, to_b, to_a) = two_with_video("videoother");
+    assert_eq!(start(&a, &to_b, "screen", "s1"), "");
+    wait_for("the offer", 8, || video(&b)["offered"] == "screen");
+    b.e.call("videoWatch", &[json!(to_a), json!(true)]);
+    pictures(&b, &to_a, 3);
+    // Another thing: it's offered, but not watched until someone presses.
+    assert_eq!(start(&a, &to_b, "camera", "c1"), "");
+    wait_for("the other offer", 8, || video(&b)["offered"] == "camera");
+    wait_for("watching to stop", 5, || video(&b)["watching"] == false);
+    wait_for("nobody to watch", 5, || video(&a)["out"] == "waiting");
+    let read = || a.e.with(|s| s.video.reads());
+    assert!(!read());
+    b.e.call("videoWatch", &[json!(to_a), json!(true)]);
+    pictures(&b, &to_a, 3);
+    assert!(read());
+    // Link itself stops and can't come back for a while.
+    a.e.with(|s| {
+        s.stop_link();
+        s.link_retry = u64::MAX;
+    });
+    wait_for("nothing to be read", 2, || !read());
+    assert_ne!(video(&a)["out"], "", "still offered for when it's back");
+}
+
+#[test]
+fn video_stays_off_after_a_long_break() {
+    let (a, b, to_b, to_a) = two_with_video("videobreak");
+    let begin = || {
+        assert_eq!(start(&a, &to_b, "camera", "c1"), "");
+        wait_for("the offer", 8, || video(&b)["offered"] == "camera");
+        b.e.call("videoWatch", &[json!(to_a), json!(true)]);
+        pictures(&b, &to_a, 3);
+    };
+    let note = |p: &Pc| video(p)["note"].as_str().unwrap().to_string();
+    // The PC that shows slept: both sides stop until someone presses again.
+    begin();
+    a.e.with(|s| s.video.slept -= 30_000_000);
+    wait_for("showing to stop", 5, || video(&a)["out"] == "");
+    assert!(note(&a).contains("slept"), "{}", note(&a));
+    wait_for("watching to stop", 8, || video(&b)["watching"] == false);
+    // The PC that watches slept.
+    begin();
+    b.e.with(|s| s.video.slept -= 3_600_000_000);
+    wait_for("watching to stop", 5, || video(&b)["watching"] == false);
+    assert!(note(&b).contains("slept"), "{}", note(&b));
+    wait_for("nothing to go out", 5, || video(&a)["out"] == "waiting");
+    // Watching again takes the note away.
+    b.e.call("videoWatch", &[json!(to_a), json!(true)]);
+    assert_eq!(note(&b), "");
+    b.e.call("videoWatch", &[json!(to_a), json!(false)]);
+    // The other PC goes away. A short break changes nothing, a long one
+    // ends it.
+    b.e.call("videoWatch", &[json!(to_a), json!(true)]);
+    pictures(&b, &to_a, 3);
+    // (Gone without a word, as in a break of the network.)
+    b.e.with(|s| {
+        s.stop_link();
+        s.link_retry = u64::MAX;
+    });
+    wait_for("it to be gone", 30, || {
+        snap(&a)["peers"][0]["online"] == false
+    });
+    assert_ne!(video(&a)["out"], "");
+    a.e.with(|s| s.video.look_back(130_000_000));
+    wait_for("showing to stop", 5, || video(&a)["out"] == "");
+    assert!(note(&a).contains("was away"), "{}", note(&a));
+}
+
+#[test]
+fn video_both_ways_beside_the_sound() {
+    let (a, b, to_b, to_a) = two_with_video("videoboth");
+    wait_for("the other list", 5, || {
+        b.e.call("videoThings", &[])["ready"] == true
+    });
+    for (p, id) in [(&a, &to_b), (&b, &to_a)] {
+        p.e.call(
+            "videoQuality",
+            &[json!(id), json!(720), json!(30), json!(false)],
+        );
+        assert_eq!(start(p, id, "window", "w1"), "");
+    }
+    for (p, id) in [(&a, &to_b), (&b, &to_a)] {
+        wait_for("the offer", 5, || video(p)["offered"] == "window");
+        assert_eq!(
+            p.e.call("videoWatch", &[json!(id), json!(true)]),
+            json!(true)
+        );
+    }
+    // On a busy test machine the picture may already have been made smaller,
+    // but never another shape.
+    for (p, id) in [(&a, &to_b), (&b, &to_a)] {
+        let (w, h) = pictures(p, id, 15);
+        assert!(
+            w <= 1000 && h <= 700 && (w * 7).abs_diff(h * 10) <= 40,
+            "{w} x {h}"
+        );
+    }
+    // The sound carries on beside it.
+    let before = b.heard.played.load(Ordering::Relaxed);
+    wait_for("sound to keep coming", 5, || {
+        b.heard.played.load(Ordering::Relaxed) > before + 48_000
+    });
+}
+
+#[test]
+fn pausing_removing_and_switching_off_stop_video_and_nothing_brings_it_back() {
+    let (a, b, to_b, to_a) = two_with_video("videostop");
+    a.e.call(
+        "videoQuality",
+        &[json!(to_b), json!(720), json!(30), json!(true)],
+    );
+    let show = || {
+        assert_eq!(start(&a, &to_b, "camera", "c1"), "");
+        wait_for("the offer", 8, || video(&b)["offered"] == "camera");
+        b.e.call("videoWatch", &[json!(to_a), json!(true)]);
+        pictures(&b, &to_a, 3);
+    };
+    show();
+    // Paused by the sender: stopped for good, not only while paused.
+    a.e.call("setPaused", &[json!(to_b), json!(true)]);
+    wait_for("the stop", 5, || video(&a)["out"] == "");
+    wait_for("the other PC to notice", 6, || video(&b)["offered"] == "");
+    assert!(
+        start(&a, &to_b, "camera", "c1")
+            .as_str()
+            .unwrap()
+            .contains("is paused")
+    );
+    a.e.call("setPaused", &[json!(to_b), json!(false)]);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(video(&a)["out"], "", "Resume doesn't start it again");
+    show();
+    // Paused by the watcher: it stops watching, so nothing is sent.
+    b.e.call("setPaused", &[json!(to_a), json!(true)]);
+    wait_for("watching to stop", 5, || video(&b)["watching"] == false);
+    wait_for("sending to stop", 6, || video(&a)["out"] != "on");
+    b.e.call("setPaused", &[json!(to_a), json!(false)]);
+    a.e.call("videoStop", &[json!(to_b)]);
+    show();
+    // Linking at home switched off.
+    a.e.call("setHome", &[json!(false)]);
+    wait_for("the stop", 5, || video(&a)["out"] == "");
+    a.e.call("setHome", &[json!(true)]);
+    wait_for("both to be back", 15, || video(&a)["can"] == true);
+    assert_eq!(video(&a)["out"], "");
+    wait_for("the other PC to notice", 6, || video(&b)["offered"] == "");
+    show();
+    // Removed: gone at once, on both.
+    a.e.call("remove", &[json!(to_b)]);
+    a.e.with(|s| assert!(!s.video.live()));
+    wait_for("the other PC to stop watching", 6, || {
+        b.e.with(|s| !s.video.live())
+    });
+    assert_ne!(start(&a, &to_b, "camera", "c1"), "");
+}
+
+#[test]
+fn a_restart_shows_nothing_but_keeps_the_quality() {
+    let (a, _b, to_b, _) = two_with_video("videorestart");
+    a.e.call(
+        "videoQuality",
+        &[json!(to_b), json!(1440), json!(60), json!(true)],
+    );
+    // Only choices the window offers are taken.
+    assert_eq!(
+        a.e.call(
+            "videoQuality",
+            &[json!(to_b), json!(99999), json!(60), json!(true)]
+        ),
+        json!(false)
+    );
+    assert_eq!(start(&a, &to_b, "screen", "s1"), "");
+    let Pc { e, heard, dir } = a;
+    drop(e);
+    let e = engine_in(&dir, heard);
+    let v = e.snapshot()["peers"][0]["video"].clone();
+    assert_eq!(
+        (
+            v["out"].as_str(),
+            v["rows"].as_u64(),
+            v["rate"].as_u64(),
+            v["sharp"].as_bool()
+        ),
+        (Some(""), Some(1440), Some(60), Some(true))
+    );
+    let saved = std::fs::read_to_string(dir.join("pcs.json")).unwrap();
+    assert!(!saved.contains("Pretend"), "what was shown isn't saved");
+}
+
+#[test]
+fn a_screen_that_goes_away_says_why_and_asks_for_a_new_pick() {
+    let (a, b, to_b, _) = two_with_video("videogone");
+    assert!(
+        start(&a, &to_b, "screen", "unplugged")
+            .as_str()
+            .unwrap()
+            .contains("isn't there any more")
+    );
+    assert!(
+        start(&a, &to_b, "microfilm", "s1")
+            .as_str()
+            .unwrap()
+            .contains("Pick a screen")
+    );
+    // One that opens badly.
+    a.e.with(|s| {
+        s.video
+            .fail_next("That camera is being used by another app.")
+    });
+    assert_eq!(start(&a, &to_b, "camera", "c1"), "");
+    wait_for("the reason", 5, || {
+        video(&a)["note"] == "That camera is being used by another app."
+    });
+    assert_eq!(video(&a)["out"], "");
+    assert_eq!(video(&b)["offered"], "");
+    // The reason goes when something is started again or it's put away.
+    a.e.call("videoStop", &[json!(to_b)]);
+    assert_eq!(video(&a)["note"], "");
+}
+
+#[test]
+fn a_watched_pc_that_drops_out_comes_back_by_itself() {
+    let (a, b, to_b, to_a) = two_with_video("videodrop");
+    a.e.call(
+        "videoQuality",
+        &[json!(to_b), json!(720), json!(30), json!(false)],
+    );
+    start(&a, &to_b, "camera", "c1");
+    wait_for("the offer", 5, || video(&b)["offered"] == "camera");
+    b.e.call("videoWatch", &[json!(to_a), json!(true)]);
+    pictures(&b, &to_a, 3);
+    // The watching PC stands still for a while (asleep, or its network
+    // hangs): the other one notices, and both carry on after.
+    b.e.with(|_| {
+        wait_for("the PC to be missed", 20, || {
+            snap(&a)["peers"][0]["online"] == false
+        })
+    });
+    let n = picture(&b.e.watched(), &to_a, 0).map_or(0, |p| p.n);
+    wait_for("both to be back", 30, || {
+        snap(&a)["peers"][0]["online"] == true
+    });
+    let w = b.e.watched();
+    wait_for("new pictures", 20, || {
+        picture(&w, &to_a, 0).is_some_and(|p| p.n > n + 5)
+    });
+}
+
+#[test]
+fn switching_to_another_person_stops_what_is_shown() {
+    let (a, b, to_b, to_a) = two_with_video("videoswitch");
+    start(&a, &to_b, "camera", "c1");
+    wait_for("the offer", 10, || video(&b)["offered"] == "camera");
+    b.e.call("videoWatch", &[json!(to_a), json!(true)]);
+    pictures(&b, &to_a, 2);
+    a.e.with(|s| s.video.ask_front = || false);
+    wait_for("it to stop", 5, || video(&a)["out"] == "");
+    assert!(
+        video(&a)["note"]
+            .as_str()
+            .unwrap()
+            .contains("another person")
+    );
+    wait_for("the offer to go", 5, || video(&b)["offered"] == "");
+}
+
+/// Quitting, or switching linking off, ends the watching at once: no frozen
+/// picture that never comes back.
+#[test]
+fn a_pc_that_quits_or_is_switched_off_says_so() {
+    let (a, b, to_b, to_a) = two_with_video("videobye");
+    let watch = |a: &Pc| {
+        start(a, &to_b, "camera", "c1");
+        wait_for("the offer", 10, || video(&b)["offered"] == "camera");
+        b.e.call("videoWatch", &[json!(to_a), json!(true)]);
+        pictures(&b, &to_a, 2);
+    };
+    let ends = || {
+        wait_for("the watching to end", 3, || {
+            b.e.watched().lock().unwrap().is_empty()
+        });
+        // It wasn't noticed by silence: that takes far longer.
+        assert_eq!(snap(&b)["peers"][0]["offThere"], true);
+    };
+    watch(&a);
+    a.e.call("setHome", &[json!(false)]);
+    ends();
+    a.e.call("setHome", &[json!(true)]);
+    wait_for("both to be back", 20, || {
+        video(&a)["can"] == true && video(&b)["can"] == true
+    });
+    watch(&a);
+    drop(a);
+    ends();
+}
+
+/// "Off" for a PC ends the video with it both ways, at once, and nothing
+/// starts again when the PC is switched back on.
+#[test]
+fn off_ends_the_video_too() {
+    let (a, b, to_b, to_a) = two_with_video("videooff");
+    start(&a, &to_b, "camera", "c1");
+    wait_for("the offer", 10, || video(&b)["offered"] == "camera");
+    b.e.call("videoWatch", &[json!(to_a), json!(true)]);
+    pictures(&b, &to_a, 2);
+    let mode = snap(&a)["peers"][0]["mode"].clone();
+    assert_eq!(a.e.call("setMode", &[json!(to_b), json!("off")]), true);
+    wait_for("the showing to end", 3, || video(&a)["out"] == "");
+    wait_for("the watching to end", 3, || video(&b)["watching"] == false);
+    assert_eq!(a.e.call("setMode", &[json!(to_b), mode]), true);
+    wait_for("both to be back", 20, || {
+        video(&a)["can"] == true && video(&b)["can"] == true
+    });
+    assert_eq!(video(&a)["out"], "");
+    assert_eq!(video(&b)["watching"], false);
+}
+
+/// The PC that watches is switched off or closed: the showing ends too, and
+/// the camera isn't offered again when it's back.
+#[test]
+fn off_where_its_watched_ends_the_showing() {
+    let (a, b, to_b, to_a) = two_with_video("videooffthere");
+    start(&a, &to_b, "camera", "c1");
+    wait_for("the offer", 10, || video(&b)["offered"] == "camera");
+    b.e.call("videoWatch", &[json!(to_a), json!(true)]);
+    pictures(&b, &to_a, 2);
+    let mode = snap(&b)["peers"][0]["mode"].clone();
+    assert_eq!(b.e.call("setMode", &[json!(to_a), json!("off")]), true);
+    wait_for("the showing to end", 3, || video(&a)["out"] == "");
+    assert_ne!(video(&a)["note"], "");
+    assert_eq!(b.e.call("setMode", &[json!(to_a), mode]), true);
+    wait_for("both to be back", 20, || {
+        video(&a)["can"] == true && video(&b)["can"] == true
+    });
+    assert_eq!(video(&b)["offered"], "");
+}
+
+/// A new name starts Link again, which isn't a goodbye: the video goes on,
+/// whichever PC was renamed.
+#[test]
+fn a_new_name_doesnt_end_the_video() {
+    let (a, b, to_b, to_a) = two_with_video("videorename");
+    start(&a, &to_b, "camera", "c1");
+    wait_for("the offer", 10, || video(&b)["offered"] == "camera");
+    b.e.call("videoWatch", &[json!(to_a), json!(true)]);
+    pictures(&b, &to_a, 2);
+    for (pc, other, name) in [(&a, &b, "Attic PC"), (&b, &a, "Cellar PC")] {
+        assert_eq!(pc.e.call("rename", &[json!(name)]), name);
+        wait_for("the new name to arrive", 20, || {
+            snap(other)["peers"][0]["name"] == name
+        });
+        wait_for("both to be back", 20, || {
+            video(&a)["out"] == "on" && video(&b)["watching"] == true
+        });
+        pictures(&b, &to_a, 2);
+    }
+}
+
+/// Not a test: two paired settings folders, for trying two whole copies of
+/// the app against each other by hand (LANTERN_TWO=<an empty folder>).
+#[test]
+#[ignore]
+fn make_two_paired_folders() {
+    let to = PathBuf::from(std::env::var_os("LANTERN_TWO").expect("LANTERN_TWO"));
+    let (a, b) = two("folders");
+    pair(&a, &b);
+    let dirs = [(a.dir.clone(), "a"), (b.dir.clone(), "b")];
+    drop((a, b));
+    for (from, name) in dirs {
+        let to = to.join(name).join("lantern-link");
+        std::fs::create_dir_all(&to).unwrap();
+        for f in std::fs::read_dir(from).unwrap().flatten() {
+            std::fs::copy(f.path(), to.join(f.file_name())).unwrap();
+        }
+    }
+}
+
 /// Both people press Pair at the same moment: one PC shows its code and the
 /// other asks for it, never both or neither, and the code works.
 #[test]
@@ -2095,7 +3165,14 @@ fn what_was_picked_is_sent_or_nothing_is() {
         sound.open_in = Box::new(move |k| {
             h.opened_in.lock().unwrap().push(k.clone());
             let (t, since) = (0, Instant::now());
-            Some(Box::new(Quiet(FakeIn { t, since }, quiet.clone())))
+            Some(Box::new(Quiet(
+                FakeIn {
+                    t,
+                    since,
+                    heard: Arc::default(),
+                },
+                quiet.clone(),
+            )))
         });
         let p = play.clone();
         sound.open_out = Box::new(move |_, _| {
@@ -2104,6 +3181,7 @@ fn what_was_picked_is_sent_or_nothing_is() {
         });
         let key = dir.join("link-key");
         let e = Engine::start(Options {
+            video: crate::video::pretend(),
             bind: "127.0.0.1:0".into(),
             find_at: vec![],
             dir: Some(dir.clone()),
@@ -2187,6 +3265,9 @@ fn what_was_picked_is_sent_or_nothing_is() {
     // What it receives can't be heard for a while: said, and no longer than
     // that's so.
     let played = || peer()["playNote"].as_str().unwrap().to_string();
+    // A mix that is sent may hold what plays here, so nothing plays here.
+    assert!(played().contains("while a Lantern Audio mix is sent"));
+    a.e.call("setSource", &[json!(id), json!("all")]);
     assert_eq!(played(), "");
     for (what, why) in [(1, "kept silent"), (2, "isn't ready")] {
         play.store(what, Ordering::Relaxed);
@@ -2195,4 +3276,176 @@ fn what_was_picked_is_sent_or_nothing_is() {
         // (One that couldn't be opened is tried again after three seconds.)
         wait_for("it to play", 7, || played().is_empty());
     }
+}
+
+#[test]
+fn off_ends_the_connection_on_both_pcs_until_its_switched_on_again() {
+    let (a, b) = two("off");
+    let id = pair(&a, &b);
+    let online = |p: &Pc| snap(p)["peers"][0]["online"] == true;
+    wait_for("both to be online", 10, || online(&a) && online(&b));
+    a.e.call("setMode", &[json!(id), json!("off")]);
+    wait_for("both to show it", 3, || !online(&a) && !online(&b));
+    wait_for("why", 3, || snap(&b)["peers"][0]["offThere"] == true);
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(!online(&a) && !online(&b), "it doesn't come back by itself");
+    assert_eq!(
+        snap(&b)["peers"].as_array().unwrap().len(),
+        1,
+        "still paired"
+    );
+    a.e.call("setMode", &[json!(id), json!("both")]);
+    wait_for("it to come back", 10, || online(&a) && online(&b));
+    assert_eq!(snap(&b)["peers"][0]["offThere"], false);
+    // Sound flows again, so both ends have finished connecting.
+    let before = b.heard.played.load(Ordering::Relaxed);
+    wait_for("sound again", 10, || {
+        b.heard.played.load(Ordering::Relaxed) > before + 4800
+    });
+    // Closing Lantern Link says so too.
+    drop(a);
+    wait_for("the other to know at once", 3, || !online(&b));
+}
+
+#[test]
+fn a_howl_is_stopped_until_play_again() {
+    let (a, b) = two("howl");
+    pair(&a, &b);
+    wait_for("sound", 10, || {
+        b.heard.played.load(Ordering::Relaxed) > 48_000
+    });
+    let peer = |k: &str| snap(&b)["peers"][0][k].clone();
+    assert_eq!(peer("tooLoud"), false);
+    a.heard.howls.store(true, Ordering::Relaxed);
+    wait_for("the howl to be stopped", 5, || peer("tooLoud") == true);
+    assert!(peer("playNote").as_str().unwrap().contains("Play again"));
+    std::thread::sleep(Duration::from_millis(300));
+    *b.heard.loudest.lock().unwrap() = 0;
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(*b.heard.loudest.lock().unwrap(), 0, "silence");
+    a.heard.howls.store(false, Ordering::Relaxed);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(b.e.call("playAgain", &[json!(peer("id"))]), json!(true));
+    wait_for("the sound again", 5, || {
+        *b.heard.loudest.lock().unwrap() >= 7000
+    });
+    assert_eq!(peer("tooLoud"), false);
+}
+
+/// Paired at home, then one of the PCs goes to another home: what happens
+/// when it's reached over the internet, whichever PC still knows the other
+/// and whether home linking is on. Needs two internet addresses, in a
+/// network of its own:
+/// `unshare -rn sh -c 'ip link set lo up; ip addr add 81.2.69.160/32 dev lo;
+/// ip addr add 81.2.69.161/32 dev lo; <the tests> --ignored from_afar'`
+#[test]
+#[ignore]
+fn pcs_paired_at_home_link_from_afar() {
+    let mut wrong = Vec::new();
+    for (i, (home_a, home_b, b_knows)) in [
+        (true, true, true),
+        (true, true, false),
+        (false, false, true),
+        (false, false, false),
+        (true, false, true),
+        (false, true, true),
+        (true, false, false),
+        (false, true, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (a, b) = two(&format!("afar{i}"));
+        pair(&a, &b);
+        let (da, db) = (a.dir.clone(), b.dir.clone());
+        drop((a, b));
+        if !b_knows {
+            std::fs::remove_file(db.join("pcs.json")).unwrap();
+        }
+        let start = |dir: &Path, bind: &str, home: bool| {
+            let heard = Arc::new(Heard::default());
+            let e = engine_at(dir, heard.clone(), RouterLook::Off, 0, bind);
+            let p = Pc {
+                e,
+                heard,
+                dir: dir.to_path_buf(),
+            };
+            addr(&p);
+            p.e.call("setHome", &[json!(home)]);
+            p.e.call("setAway", &[json!(true)]);
+            p
+        };
+        let a = start(&da, "81.2.69.160:47801", home_a);
+        let b = start(&db, "81.2.69.161:47801", home_b);
+        std::thread::sleep(Duration::from_millis(500));
+        let reach = || {
+            b.e.call("connectTo", &[json!("81.2.69.160:47801"), json!(true)]);
+            let until = Instant::now() + Duration::from_secs(25);
+            while Instant::now() < until && state(&b) == "showing" && snap(&b)["shownCode"] == "" {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        // Cancelled, then a wrong code: each time it can be tried again.
+        for how in ["cancel", "wrong code"] {
+            reach();
+            if snap(&b)["shownCode"] == "" {
+                wrong.push(format!(
+                    "{home_a} {home_b} {b_knows}: no code, before {how}"
+                ));
+                continue;
+            }
+            // Asked again soon after: it takes a rest first.
+            wait_for("the question", 40, || state(&a) == "code");
+            if how == "wrong code" {
+                let right = snap(&b)["shownCode"].as_str().unwrap().to_string();
+                let other = if right == "111111" {
+                    "222222"
+                } else {
+                    "111111"
+                };
+                a.e.call("submitCode", &[json!(other)]);
+                wait_for("no", 5, || state(&b) == "failed");
+            }
+            b.e.call("cancelPair", &[]);
+            a.e.call("cancelPair", &[]);
+            std::thread::sleep(Duration::from_millis(1200));
+        }
+        reach();
+        let until = Instant::now() + Duration::from_secs(40);
+        while Instant::now() < until && state(&a) != "code" && state(&b) == "showing" {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let line = format!(
+            "home here {home_a}, there {home_b}, it knows this one {b_knows}: there {} ({}), here {}, {}",
+            state(&b),
+            snap(&b)["pairError"],
+            state(&a),
+            report(&a)
+                .lines()
+                .find(|l| l.starts_with("Packets"))
+                .unwrap()
+        );
+        println!("{line}");
+        if state(&a) != "code" {
+            wrong.push(line);
+            continue;
+        }
+        let code = snap(&b)["shownCode"].clone();
+        assert_eq!(a.e.call("submitCode", &[code]), json!(true));
+        let until = Instant::now() + Duration::from_secs(6);
+        let linked = |p: &Pc| {
+            let s = snap(p);
+            state(p) == "done"
+                && s["peers"].as_array().unwrap().len() == 1
+                && s["peers"][0]["online"] == true
+                && s["peers"][0]["away"] == true
+        };
+        while Instant::now() < until && !(linked(&a) && linked(&b)) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if !(linked(&a) && linked(&b)) {
+            wrong.push(format!("{line}, and never linked"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

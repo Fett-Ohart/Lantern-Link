@@ -63,7 +63,7 @@ A note on safety and privacy:
 
 **The owner:**
 
-1. Start Lantern Audio (demo mode) and open the **Link** page (the chain
+1. Start Lantern Audio (demo mode) and open the **Lantern Link** page (the chain
    icon).
 2. Scroll down to **Test with a PC somewhere else** and turn on **Let the
    test app connect**. After a few seconds it says whether the router let
@@ -165,7 +165,7 @@ silent.
   first.
 - **"Port 47800 is already in use":** another copy of Lantern Audio is
   running. Close it and turn the switch on again.
-- **The code was wrong:** each code is good for one try. After that, or if it
+- **The code was wrong:** each code is good for one try. After a wrong one, or if it
   isn't typed within 5 minutes, the test app shows a new code by itself
   (up to 8 codes; after that, start the test app again).
 - **"The other PC uses a different version of Lantern Link":** the test app

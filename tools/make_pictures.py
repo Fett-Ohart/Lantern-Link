@@ -12,7 +12,7 @@
 # Needs rsvg-convert and Python's Pillow (to measure text).
 import glob, math, os, re, subprocess, sys
 
-from PIL import ImageFont
+from PIL import Image, ImageDraw, ImageFont
 
 out = sys.argv[1]
 os.makedirs(out, exist_ok=True)
@@ -128,7 +128,7 @@ def hero(w, h, icon_size, title_size, tag_size, show_pcs):
     text_x = cx + icon_size + w * 0.03
     title_y = h * 0.47
     tag_y = title_y + tag_size * 1.75
-    p, _ = pill(text_x, tag_y + tag_size * 1.1, "Early · not released yet · Free software (GPL-3.0)", round(tag_size * 0.7))
+    p, _ = pill(text_x, tag_y + tag_size * 1.1, "For Linux and Windows · Free software (GPL-3.0)", round(tag_size * 0.7))
     pcs = ""
     if show_pcs:
         pw = 120
@@ -147,7 +147,7 @@ def hero(w, h, icon_size, title_size, tag_size, show_pcs):
   <circle cx="{cx + icon_size / 2:.1f}" cy="{title_y - title_size * 0.3:.1f}" r="{icon_size * 0.95:.1f}" fill="url(#halo)"/>
   {icon(cx, title_y - title_size * 0.3 - icon_size / 2, icon_size)}
   {t(text_x, title_y, "Lantern Link", title_size, 700)}
-  {t(text_x, tag_y, "Send sound between your own PCs, paired with a code", tag_size, 500, "#b9c0e8")}
+  {t(text_x, tag_y, "Sound, video and files between your own PCs", tag_size, 500, "#b9c0e8")}
   {p}
 </svg>
 '''
@@ -170,5 +170,21 @@ icon_svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="
             + ICON_INNER + '</svg>\n')
 for size in (32, 64, 256, 512):
     write("lantern-link", icon_svg, size)
+
+def showing_picture(folder, name, color):
+    """The tray icon with a dot: red while this PC shows video, amber while
+    files wait for an answer."""
+    im = Image.open(os.path.join(folder, "lantern-link-64.png")).convert("RGBA")
+    big = Image.new("RGBA", (512, 512))
+    d = ImageDraw.Draw(big)
+    d.ellipse((272, 272, 508, 508), fill="#0b1024")
+    d.ellipse((300, 300, 480, 480), fill=color)
+    im.alpha_composite(big.resize((64, 64), Image.LANCZOS))
+    im.save(os.path.join(folder, "lantern-link-%s-64.png" % name))
+
+
+images = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app", "qml", "LanternLink", "images")
+showing_picture(images, "showing", "#ff3b4f")
+showing_picture(images, "waiting", "#ffb02e")
 write("banner", hero(1280, 400, 180, 72, 28, False))
 write("social-preview", hero(1280, 640, 220, 84, 30, True))

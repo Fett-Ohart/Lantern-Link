@@ -19,13 +19,26 @@
 //! and private networks (see `net::allowed`), and to ordinary internet
 //! addresses only while `allow_internet` is on.
 //!
+//! Paired PCs can send video too (see `video.rs` and docs/VIDEO.md). It's
+//! always locked, only goes to a PC that asked to see it, and only while
+//! this PC offers it.
+//!
+//! And files (see `files.rs` and docs/FILES.md): always locked too, and only
+//! saved after the person on the other PC said yes.
+//!
 //! Packet layout (all numbers little-endian):
 //! `"LLNK"`, version (1), kind, sender id (16 bytes), then the body.
 
+use crate::files::{Files, Side};
 use crate::link_api::*;
 use crate::lock::{Handshake, KEY_LEN, Lock, Pairing, PretendLock, ReplayWindow, Sealer};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use crate::video::{Packed, Report, VideoIn, VideoOut, VideoStats, What};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::{SocketAddr, UdpSocket};
+
+/// Two measurements of the other PC's clock this far apart: it was set, or
+/// that PC slept.
+const CLOCK_JUMP_US: u64 = 1_000_000;
 
 const MAGIC: &[u8; 4] = b"LLNK";
 /// 2: packets locked with the lock in lock.rs (version 1 had the stand-in
@@ -42,19 +55,23 @@ const MAX_DEPTH: usize = 100;
 /// Blocks played smoothly before the waiting amount shrinks by one (3 s).
 const CALM_BLOCKS: u64 = 600;
 /// After the sound has run dry, it shrinks more slowly: the wait grows four
-/// times after each pause, up to this (60 s). Wi-Fi tends to stall now and
-/// then, so a connection that stalled once will likely stall again.
-const CALM_BLOCKS_MAX: u64 = 12_000;
+/// times after each pause, up to this (10 s). Stalls that keep coming are
+/// remembered on their own (see `Jitter`).
+const CALM_BLOCKS_MAX: u64 = 2_000;
 /// Blocks above the target before one is dropped at once to catch up.
 const TRIM_SLACK: usize = 12;
 /// How often (in blocks played, 1 s) unneeded extra sound is trimmed.
 const SETTLE_BLOCKS: u64 = 200;
+/// The delay shown is about the last two seconds'.
+const DELAY_BLOCKS: u64 = 400;
 /// Longest run of missing blocks filled with silence (1 s). A bigger jump in
 /// the sequence numbers skips straight to the next block that arrived, so a
 /// broken or hostile sender can't make this PC play silence for days.
 const MAX_GAP: u32 = 200;
 /// How often paired copies measure the round trip, and report what they hear.
 const PING_US: u64 = 250_000;
+/// A delay is shown this long after the last sound it was measured on.
+const DELAY_OLD_US: u64 = 2_000_000;
 const REPORT_US: u64 = 1_000_000;
 /// Round-trip measurements kept; the quickest is used for the clock difference.
 const PING_KEEP: usize = 24;
@@ -66,6 +83,33 @@ const PING_PLAIN_OK: u8 = 1;
 /// should send it. Without it nothing is sent, so a PC set to Off or Send
 /// only gets no sound at all.
 const PING_WANTS: u8 = 2;
+/// Set in the last pings to a PC that was switched off here: the connection
+/// ends, the pairing stays. (Copies that don't know it see this PC go
+/// quiet.)
+const PING_OFF: u8 = 4;
+/// This PC shows the video of the PC the ping went to.
+const PING_WANTS_VIDEO: u8 = 8;
+/// This PC can be offered files.
+const PING_FILES: u8 = 16;
+/// Files keep out of the way for this long after sound or video moved.
+const LIVE_US: u64 = 2_000_000;
+/// Longest time spent on sending files before everything else gets its turn.
+const FILES_FOR: std::time::Duration = std::time::Duration::from_micros(1_500);
+/// Sound is held back at most this many blocks (120 ms) to stay in step
+/// with video, and only while video is shown.
+const MAX_STEP: usize = 24;
+/// How many looks in a row (one each 2 s) video has to be late for that.
+const STEP_LOOKS: u8 = 4;
+/// Sound and video this close (30 ms) count as in step.
+const STEP_SLACK_US: u64 = 30_000;
+/// Longest time packets are read before everything else gets its turn.
+const POLL_FOR: std::time::Duration = std::time::Duration::from_millis(3);
+/// How long unpacking and showing a frame takes, roughly.
+const SHOW_US: u64 = 12_000;
+/// Most video packets kept when the system's own queue is full.
+const MAX_UNSENT: usize = 512;
+/// Most sound packets kept then. Older ones would come too late to play.
+const MAX_UNSENT_SOUND: usize = 32;
 /// Most PCs kept in the list at once, so a flood of made-up PCs can't use up
 /// memory. A PC that hasn't paired and has been quiet for STALE_US makes room.
 const MAX_PEERS: usize = 32;
@@ -76,11 +120,17 @@ const MAX_PENDING: usize = 4;
 /// In a "no" to a typed code: this pairing is over. (Copies before this one
 /// also had 1 and 3, for typing or sending the same code again.)
 const NO_OVER: u8 = 2;
+/// A paired PC heard this long without linking has forgotten this one.
+const FORGOT_US: u64 = 8_000_000;
 /// How long a code stays valid (5 minutes) before pairing quietly stops.
 const PAIR_TIMEOUT_US: u64 = 300_000_000;
 /// How often a pairing step is sent again until the other PC answers, in
 /// case a packet went missing on the way.
 const RESEND_US: u64 = 1_000_000;
+/// How long a paired PC that said hello from a new address has to prove it's
+/// the same one, or to ask to pair again. Over the internet, and through a
+/// VPN on the other side of the world, the answer alone can take a second.
+const PROVE_US: u64 = 3 * RESEND_US;
 /// A PC waiting to pair stops counting toward MAX_PENDING once it has been
 /// quiet this long.
 const PENDING_QUIET_US: u64 = 10_000_000;
@@ -135,6 +185,12 @@ enum Kind {
     SessionReply = 14,
     /// A locked message: counter, then the sealed kind and body.
     Sealed = 15,
+    /// Locked only: a piece of a video frame, and what the receiver says
+    /// about the video it gets.
+    Video = 16,
+    VideoReport = 17,
+    /// Locked only: everything about files (see `files.rs`).
+    Files = 18,
 }
 
 impl Kind {
@@ -155,6 +211,9 @@ impl Kind {
             13 => Kind::SessionInit,
             14 => Kind::SessionReply,
             15 => Kind::Sealed,
+            16 => Kind::Video,
+            17 => Kind::VideoReport,
+            18 => Kind::Files,
             _ => return None,
         })
     }
@@ -163,7 +222,14 @@ impl Kind {
     fn sealed_inside(self) -> bool {
         matches!(
             self,
-            Kind::Forget | Kind::Audio | Kind::Ping | Kind::Pong | Kind::Report
+            Kind::Forget
+                | Kind::Audio
+                | Kind::Ping
+                | Kind::Pong
+                | Kind::Report
+                | Kind::Video
+                | Kind::VideoReport
+                | Kind::Files
         )
     }
 }
@@ -185,7 +251,7 @@ pub(crate) struct Buffer {
     blocks: BTreeMap<u32, Block>,
     playing: bool,
     pub(crate) stats: LinkStats,
-    delay_sum: f64,
+    /// Blocks the shown delay is averaged over so far (see DELAY_BLOCKS).
     delay_count: u64,
     /// Blocks to hold back before playing; adapts to the connection.
     target: usize,
@@ -206,12 +272,50 @@ pub(crate) struct Buffer {
     since_raise: u64,
     /// Turns still to wait (playing nothing) after holding back was raised.
     stall: u64,
+    /// When the next block is due on this PC's clock (see `play_due`), and
+    /// 0 while nothing is playing.
+    due: u64,
+    /// When it last ran dry, and the wait and calm needed before that.
+    dry: Option<(u64, usize, u64)>,
+    /// Turns to stretch a little, because hardly any sound is waiting.
+    stretch: u64,
+    /// Never hold back less than this (raised to stay in step with video).
+    least: usize,
+    /// The delay of the sound being played now (µs), and when it last was.
+    delay_now: f64,
+    played_at: u64,
 }
 
-/// Blocks per piece of the unevenness memory (60 s), so a stall is still
-/// allowed for one to two minutes later. Wi-Fi tends to stall now and then,
-/// and a pause in the sound is worse than a little more delay.
-const SPREAD_BLOCKS: u64 = 12_000;
+/// One block is left out: the next one starts as that one would have and
+/// turns into itself on the way, so the sound has no edge where it was cut.
+fn blend(left_out: &Block, next: &mut Block) {
+    let frames = (next.samples.len() / 2).max(1) as f32;
+    for (i, (n, o)) in (next.samples.iter_mut()).zip(&left_out.samples).enumerate() {
+        let part = (i / 2) as f32 / frames;
+        *n = (f32::from(*o) * (1.0 - part) + f32::from(*n) * part).round() as i16;
+    }
+}
+
+/// How far behind playing may get and still catch up block by block (100 ms).
+const CATCH_UP_US: u64 = 20 * BLOCK_US;
+/// Sound that comes back later than this after running dry (0.5 s) had been
+/// stopped or was cut off: more than any wait here could have covered, so it
+/// says nothing about how much to hold back.
+const STOPPED_US: u64 = 500_000;
+/// One block's time more, spread over this many blocks (0.5 s): a sender
+/// whose clock runs a little slow then never runs this PC dry.
+const STRETCH_BLOCKS: u64 = 100;
+
+/// How long a stall is remembered, in blocks (two minutes), and how close
+/// together late blocks count as one stall (1 s). Wi-Fi tends to stall now and
+/// then, and a pause in the sound is worse than a little more delay.
+const REMEMBER_BLOCKS: u64 = 24_000;
+const ONE_STALL: u64 = 200;
+/// How much of the longest stall is waited for again (60 ms), and of the next
+/// one (100 ms): one bad moment would otherwise put a long delay on everything
+/// said in the minutes after it. Three a minute are waited for in full.
+const ONE_STALL_US: u64 = 60_000;
+const TWO_STALLS_US: u64 = 100_000;
 
 /// Measures how unevenly blocks arrive, from their trip times.
 #[derive(Default)]
@@ -219,9 +323,13 @@ struct Jitter {
     /// Quickest trip (µs) this piece and the last, over ~10 s pieces.
     base: [Option<i64>; 2],
     base_count: u64,
-    /// Slowest trip above the quickest, this piece and the last (~1 s pieces).
-    spread: [i64; 2],
-    spread_count: u64,
+    /// Blocks so far, and the stalls lately: when each began, and its slowest
+    /// trip above the quickest (µs). At most one a second.
+    count: u64,
+    stalls: VecDeque<(u64, u64)>,
+    needed: usize,
+    /// The longest stall since the PCs connected (µs), for the report.
+    longest: u64,
 }
 
 impl Jitter {
@@ -234,19 +342,47 @@ impl Jitter {
             self.base_count = 0;
         }
         let base = self.base.iter().flatten().min().copied().unwrap_or(transit);
-        self.spread[0] = self.spread[0].max(transit.saturating_sub(base));
-        self.spread_count += 1;
-        if self.spread_count >= SPREAD_BLOCKS {
-            self.spread = [0, self.spread[0]];
-            self.spread_count = 0;
+        let late = transit.saturating_sub(base).max(0) as u64;
+        self.longest = self.longest.max(late);
+        self.count += 1;
+        // Looked at again once a second too: "the last minute" moves on.
+        let mut changed = self.count.is_multiple_of(ONE_STALL);
+        if late > BLOCK_US {
+            match self.stalls.back_mut() {
+                Some((at, most)) if self.count - *at < ONE_STALL => {
+                    changed = late > *most;
+                    *most = late.max(*most);
+                }
+                _ => {
+                    self.stalls.push_back((self.count, late));
+                    changed = true;
+                }
+            }
+        }
+        while let Some((at, _)) = self.stalls.front()
+            && self.count - at > REMEMBER_BLOCKS
+        {
+            self.stalls.pop_front();
+        }
+        if changed {
+            let nth = |since: u64, n: usize| {
+                let lately = |(at, _): &&(u64, u64)| self.count - at <= since;
+                let mut all: Vec<u64> = self.stalls.iter().filter(lately).map(|s| s.1).collect();
+                all.sort_unstable_by(|a, b| b.cmp(a));
+                all.get(n).copied().unwrap_or(0)
+            };
+            let worst = nth(REMEMBER_BLOCKS, 0)
+                .min(ONE_STALL_US)
+                .max(nth(REMEMBER_BLOCKS, 1).min(TWO_STALLS_US))
+                .max(nth(REMEMBER_BLOCKS / 2, 2));
+            self.needed = worst.div_ceil(BLOCK_US) as usize + 1;
         }
     }
 
-    /// Blocks to hold back so a block that comes as late as lately still
-    /// makes its turn.
+    /// Blocks to hold back so a block that comes as late as lately, again
+    /// and again, still makes its turn.
     fn blocks_needed(&self) -> usize {
-        let worst = self.spread[0].max(self.spread[1]).max(0) as u64;
-        (worst.div_ceil(BLOCK_US) as usize + 1).clamp(TARGET_DEPTH, MAX_TARGET)
+        self.needed.clamp(TARGET_DEPTH, MAX_TARGET)
     }
 }
 
@@ -257,7 +393,6 @@ impl Default for Buffer {
             blocks: BTreeMap::new(),
             playing: false,
             stats: LinkStats::default(),
-            delay_sum: 0.0,
             delay_count: 0,
             target: TARGET_DEPTH,
             calm: 0,
@@ -269,6 +404,12 @@ impl Default for Buffer {
             jitter: Jitter::default(),
             since_raise: u64::MAX,
             stall: 0,
+            due: 0,
+            dry: None,
+            stretch: 0,
+            least: TARGET_DEPTH,
+            delay_now: 0.0,
+            played_at: 0,
         };
         b.stats.buffer_ms = b.target_ms();
         b
@@ -303,6 +444,8 @@ impl Buffer {
             // Saturating: a broken or hostile sender may put any time here.
             let transit = (now as i64).saturating_sub((b.sent_us as i64).saturating_sub(offset));
             self.jitter.add(transit);
+            self.stats.stalls = self.jitter.stalls.len() as u64;
+            self.stats.stall_ms_max = self.jitter.longest as f64 / 1000.0;
             let need = self.jitter.blocks_needed();
             self.raise_target(need);
         }
@@ -344,6 +487,13 @@ impl Buffer {
         }
     }
 
+    /// Start measuring the delay again (the clocks it's measured with moved).
+    fn forget_delay(&mut self) {
+        self.delay_count = 0;
+        self.stats.delay_ms_avg = 0.0;
+        self.stats.delay_ms_max = 0.0;
+    }
+
     fn target_ms(&self) -> f64 {
         (self.target as u64 * BLOCK_US) as f64 / 1000.0
     }
@@ -354,12 +504,72 @@ impl Buffer {
         self.blocks.clear();
         self.next = None;
         self.playing = false;
+        self.due = 0;
+    }
+
+    /// A new session: the connection may be another one altogether (a cable
+    /// instead of Wi-Fi, a PC that restarted), so what was learned about the
+    /// old one is forgotten and the wait starts small again.
+    fn fresh(&mut self) {
+        self.restart();
+        self.target = TARGET_DEPTH;
+        self.calm = 0;
+        self.calm_needed = CALM_BLOCKS;
+        self.low = usize::MAX;
+        self.since_check = 0;
+        self.jitter = Jitter::default();
+        self.since_raise = u64::MAX;
+        self.stall = 0;
+        self.stretch = 0;
+        self.dry = None;
+        self.stats.buffer_ms = self.target_ms();
+    }
+
+    /// The next block if its time has come, at the sound's real speed: one
+    /// each 5 ms however often this is asked, and a few at once only to catch
+    /// up after a short hold-up. Emptying the buffer as fast as sound arrives
+    /// instead would pass every unevenness of the network on to the speakers,
+    /// and a wait that grew once would never shrink.
+    pub(crate) fn play_due(&mut self, now: u64, offset: i64) -> Option<Block> {
+        if self.due == 0
+            || now.saturating_sub(self.due) > CATCH_UP_US
+            || self.due > now + CATCH_UP_US
+        {
+            self.due = now;
+        }
+        while now >= self.due {
+            let b = self.play(now, offset);
+            if !self.playing {
+                // Filling up: it starts the moment enough has come.
+                self.due = 0;
+                return None;
+            }
+            self.due += BLOCK_US;
+            if self.stretch > 0 {
+                self.stretch -= 1;
+                self.due += BLOCK_US / STRETCH_BLOCKS;
+            }
+            if b.is_some() {
+                return b;
+            }
+        }
+        None
     }
 
     /// The next block to play, at `now` on this PC's clock. `offset` is the
     /// sending PC's clock minus this one's, once measured.
     pub(crate) fn play(&mut self, now: u64, offset: i64) -> Option<Block> {
         if !self.playing {
+            if let Some((at, target, calm_needed)) = self.dry
+                && !self.blocks.is_empty()
+            {
+                self.dry = None;
+                if now.saturating_sub(at) > STOPPED_US {
+                    self.target = target.max(TARGET_DEPTH);
+                    self.calm_needed = calm_needed;
+                    self.stats.buffer_ms = self.target_ms();
+                }
+            }
             if self.blocks.len() < self.target {
                 return None;
             }
@@ -389,13 +599,20 @@ impl Buffer {
         let mut skip = self.blocks.len() > self.target + TRIM_SLACK;
         if self.since_check >= SETTLE_BLOCKS {
             skip |= self.low > self.target + 1;
+            // Never more than this one waiting: the sender's clock runs a
+            // little slow, or its sound comes later than it did.
+            if self.low <= 1 {
+                self.stretch = STRETCH_BLOCKS;
+            }
             self.low = usize::MAX;
             self.since_check = 0;
         }
         let n = self.next.unwrap();
-        if skip && self.blocks.remove(&n).is_some() {
+        let mut skipped = None;
+        if skip && let Some(b) = self.blocks.remove(&n) {
             self.stats.trimmed += 1;
             self.next = Some(n.wrapping_add(1));
+            skipped = Some(b);
         }
         let n = self.next.unwrap();
         // Blocks from before this turn can never be played (the sender
@@ -413,27 +630,39 @@ impl Buffer {
             self.next = Some(k);
         }
         let n = self.next.unwrap();
-        if let Some(b) = self.blocks.remove(&n) {
+        if let Some(mut b) = self.blocks.remove(&n) {
+            if let Some(old) = skipped {
+                blend(&old, &mut b);
+            }
             self.next = Some(n.wrapping_add(1));
             self.stats.played += 1;
             self.run_played += 1;
             self.calm += 1;
             self.since_raise = self.since_raise.saturating_add(1);
             if self.calm >= self.calm_needed
-                && self.target > TARGET_DEPTH.max(self.jitter.blocks_needed())
+                && self.target > self.least.max(self.jitter.blocks_needed())
             {
-                // Smooth for a while: hold back a little less.
-                self.target -= 1;
+                // Smooth for a while: hold back less, in bigger steps while
+                // it's far more than needed.
+                let need = self.least.max(self.jitter.blocks_needed());
+                self.target -= (self.target - need).div_ceil(4);
                 self.calm = 0;
                 self.stats.buffer_ms = self.target_ms();
             }
             // When the sender made it, on this PC's clock.
             let sent_here = b.sent_us as i128 - offset as i128;
             let d = ((now as i128 - sent_here).max(0) as f64) / 1000.0;
-            self.delay_sum += d;
-            self.delay_count += 1;
-            self.stats.delay_ms_avg = self.delay_sum / self.delay_count as f64;
+            // The delay lately, not since the PCs connected: that average
+            // would still show a bad moment an hour later.
+            self.delay_count = (self.delay_count + 1).min(DELAY_BLOCKS);
+            self.stats.delay_ms_avg += (d - self.stats.delay_ms_avg) / self.delay_count as f64;
             self.stats.delay_ms_max = self.stats.delay_ms_max.max(d);
+            self.delay_now = if self.played_at == 0 {
+                d * 1000.0
+            } else {
+                self.delay_now + (d * 1000.0 - self.delay_now) * 0.05
+            };
+            self.played_at = now.max(1);
             return Some(b);
         }
         if self.blocks.is_empty() {
@@ -441,12 +670,13 @@ impl Buffer {
             // the connection is less even than the buffer allowed for.
             self.stats.underruns += 1;
             self.playing = false;
-            self.calm = 0;
             // Only when sound was being played at its real speed: a caller
             // emptying the buffer all at once (catching up, or a test) says
             // nothing about the connection.
             let real_pace = now.saturating_sub(self.run_start) * 2 >= self.run_played * BLOCK_US;
             if real_pace {
+                self.calm = 0;
+                self.dry = Some((now, self.target, self.calm_needed));
                 self.target = (self.target + 2).min(MAX_TARGET);
                 self.calm_needed = (self.calm_needed * 4).min(CALM_BLOCKS_MAX);
                 self.stats.buffer_ms = self.target_ms();
@@ -488,6 +718,13 @@ struct Session {
     window: ReplayWindow,
 }
 
+/// A paired PC that says hello, but doesn't link.
+struct OnlyHello {
+    since: u64,
+    last: u64,
+    from: SocketAddr,
+}
+
 /// An address a paired PC may have moved to, and the session start sent
 /// there to find out.
 struct Maybe {
@@ -525,6 +762,9 @@ struct Peer {
     /// address. Only a hello: anyone can send one, so nothing moves there
     /// until the lock proves it's the same PC.
     maybe: Option<Maybe>,
+    /// Where an answer to a hello of ours last came from in this paired PC's
+    /// name, and when. Unproven, like `maybe`.
+    answered_at: Option<(SocketAddr, u64)>,
     my_stamp: u64,
     /// The newest session start accepted from the other PC, and the reply
     /// sent, in case it went missing.
@@ -538,7 +778,33 @@ struct Peer {
     /// The other PC said it plays this PC's sound (see `PING_WANTS`). No
     /// sound goes to it until it says so.
     wants: bool,
+    /// The other PC switched this one off: it isn't gone, and won't answer
+    /// until it's switched on again there.
+    off_there: bool,
+    /// Paired, but it only says hello and doesn't link: since when, and where
+    /// and when it last said so.
+    only_hello: Option<OnlyHello>,
     buffer: Buffer,
+    /// The video formats it can show (0: it can't show video), whether it
+    /// shows this PC's video now, and what it offers to show here. All from
+    /// its locked pings.
+    video_codecs: u8,
+    /// It said so in this session: 0 then means an older version.
+    said_video: bool,
+    wants_video: bool,
+    /// It can be offered files.
+    takes_files: bool,
+    offers: Option<What>,
+    /// What this PC offers it, and the video going each way.
+    my_offer: Option<What>,
+    video_out: Option<VideoOut>,
+    video_stream: u8,
+    video_in: VideoIn,
+    /// When sound was last checked against the video.
+    step_at: u64,
+    /// At how many looks in a row until now the video was later than the
+    /// sound, and the least it was late by its clock (µs).
+    video_slower: (u8, u64),
     /// Recent (round trip, clock difference) measurements, in microseconds.
     pings: Vec<(u64, i64)>,
     last_ping: u64,
@@ -574,6 +840,7 @@ impl Peer {
             handshake: None,
             hs_sent: 0,
             maybe: None,
+            answered_at: None,
             my_stamp: 0,
             their_stamp: 0,
             reply_cache: None,
@@ -581,7 +848,20 @@ impl Peer {
             opened: 0,
             plain_ok: false,
             wants: false,
+            off_there: false,
+            only_hello: None,
             buffer: Buffer::default(),
+            video_codecs: 0,
+            said_video: false,
+            wants_video: false,
+            takes_files: false,
+            offers: None,
+            my_offer: None,
+            video_out: None,
+            video_stream: random_bytes::<1>()[0],
+            video_in: VideoIn::default(),
+            step_at: 0,
+            video_slower: (0, 0),
             pings: Vec::new(),
             last_ping: 0,
             last_report: 0,
@@ -610,9 +890,82 @@ impl Peer {
     /// may have restarted with other choices), so nothing goes to it until
     /// its first ping, and this PC pings it at once.
     fn new_session(&mut self) {
+        self.off_there = false;
         self.wants = false;
         self.plain_ok = false;
+        self.takes_files = false;
         self.last_ping = 0;
+        self.forget_video();
+    }
+
+    /// Nothing is known any more about the video each PC wants or offers.
+    /// What this PC offers stays, for when the other PC asks again.
+    fn forget_video(&mut self) {
+        self.wants_video = false;
+        self.offers = None;
+        self.video_codecs = 0;
+        self.said_video = false;
+        self.video_out = None;
+        self.video_in = VideoIn::default();
+        self.buffer.least = TARGET_DEPTH;
+    }
+
+    /// The quickest recent round trip, in µs.
+    fn rtt(&self) -> u64 {
+        self.pings.iter().map(|(r, _)| *r).min().unwrap_or(50_000)
+    }
+
+    /// Sound from this PC is playing right now.
+    fn sound_plays(&self, now: u64) -> bool {
+        self.buffer.played_at != 0 && now.saturating_sub(self.buffer.played_at) < 500_000
+    }
+
+    /// Hold sound back a little while video that arrives later than it is
+    /// shown, so lips and voices match. Looked at every two seconds, and
+    /// left alone when the two are close.
+    ///
+    /// Waiting makes a gap in the sound, so it only does when the pictures
+    /// have been late for STEP_LOOKS looks in a row, and only as much as they
+    /// were at least: a PC that's busy for a few seconds now and then would
+    /// otherwise stop the sound each time and keep it late in between.
+    fn keep_in_step(&mut self, now: u64) {
+        if now.saturating_sub(self.step_at) < 2_000_000 {
+            return;
+        }
+        self.step_at = now;
+        let (looks, least_late) = std::mem::take(&mut self.video_slower);
+        let usual = self.video_in.usual_lag_us();
+        if !self.video_in.live(now) {
+            self.buffer.least = TARGET_DEPTH;
+            return;
+        }
+        if !self.sound_plays(now) {
+            return;
+        }
+        let Some(video) = usual.map(|v| v + SHOW_US) else {
+            return;
+        };
+        let sound = self.buffer.delay_now.max(0.0) as u64;
+        if video > sound + STEP_SLACK_US {
+            let late = if looks == 0 {
+                video
+            } else {
+                video.min(least_late)
+            };
+            if looks + 1 < STEP_LOOKS {
+                self.video_slower = (looks + 1, late);
+                return;
+            }
+            let more = (late.saturating_sub(sound) / BLOCK_US) as usize;
+            let to = (self.buffer.target + more).min(MAX_STEP);
+            if to > self.buffer.target {
+                self.buffer.least = to;
+                self.buffer.raise_target(to);
+            }
+        } else if sound > video + STEP_SLACK_US {
+            // Held back more than the video needs now: let it come down.
+            self.buffer.least = (self.buffer.least - 1).max(TARGET_DEPTH);
+        }
     }
 
     /// Paired and talking: a saved key and a session with it.
@@ -651,6 +1004,17 @@ impl Peer {
         self.confirm = None;
     }
 
+    /// End the session, and keep the key.
+    fn hang_up(&mut self) {
+        self.session = None;
+        self.handshake = None;
+        self.maybe = None;
+        self.reply_cache = None;
+        self.wants = false;
+        self.forget_video();
+        self.reset_sound();
+    }
+
     /// Drop the saved key and session: not paired any more.
     fn unpair(&mut self) {
         self.stop_pairing();
@@ -663,6 +1027,8 @@ impl Peer {
         self.reply_cache = None;
         self.plain_ok = false;
         self.wants = false;
+        self.my_offer = None;
+        self.forget_video();
         self.pings.clear();
         self.reset_sound();
         self.info.state = PeerState::Found;
@@ -700,6 +1066,27 @@ pub struct UdpLink {
     /// ping. `None` until the app first says (see `set_wants_sound`): such
     /// a copy takes sound from every paired PC, as copies did before.
     wants_sound: Option<HashSet<LinkId>>,
+    /// Paired PCs switched off here: no session, nothing sent, no answers.
+    off: HashSet<LinkId>,
+    /// The video formats this copy can show, and the paired PCs whose video
+    /// it shows. None until the app says so.
+    video_codecs: u8,
+    shows_video: HashSet<LinkId>,
+    /// This copy can be offered files. Off until the app says so.
+    takes_files: bool,
+    files: Files,
+    /// A packet of files the system had no room for.
+    unsent_file: Option<(LinkId, Vec<u8>)>,
+    /// Sound the system had no room for, sent before anything else.
+    unsent_sound: VecDeque<(SocketAddr, Vec<u8>)>,
+    /// Tests: how many more packets the system takes before it's full.
+    #[cfg(test)]
+    room: Option<usize>,
+    /// When sound or video last went to or came from any PC.
+    live_at: u64,
+    /// Video packets the system had no room for, sent first next time.
+    /// The PC it goes to, for what shows video.
+    unsent: VecDeque<(SocketAddr, Vec<u8>, Option<LinkId>)>,
     /// Addresses whose last session start the lock turned down, and when.
     held_starts: HashMap<SocketAddr, u64>,
     /// Session starts checked by the lock in the second that began at
@@ -743,6 +1130,8 @@ impl UdpLink {
         // for "in use".
         let sock = UdpSocket::bind(bind).map_err(os_error)?;
         sock.set_nonblocking(true).map_err(os_error)?;
+        crate::net::more_room(&sock);
+        crate::net::in_a_hurry(&sock, true);
         Ok(UdpLink {
             id: LinkId::from_key(&lock.public_key()),
             name: clean_name(name),
@@ -760,6 +1149,17 @@ impl UdpLink {
             allow_home: true,
             lock_sound: true,
             wants_sound: None,
+            off: HashSet::new(),
+            video_codecs: 0,
+            shows_video: HashSet::new(),
+            takes_files: false,
+            files: Files::default(),
+            unsent_file: None,
+            unsent_sound: VecDeque::new(),
+            #[cfg(test)]
+            room: None,
+            live_at: 0,
+            unsent: VecDeque::new(),
             held_starts: HashMap::new(),
             start_budget: (0, 0),
             last_version_answer: 0,
@@ -850,6 +1250,70 @@ impl UdpLink {
         }
     }
 
+    /// End the connection to a paired PC and keep it ended (the pairing
+    /// stays), or let it start again. The other PC is told.
+    pub fn set_off(&mut self, peer: LinkId, off: bool) {
+        if !off {
+            if self.off.remove(&peer)
+                && let Some(p) = self.peers.get_mut(&peer)
+            {
+                // Now, not at the next try.
+                p.hs_sent = 0;
+            }
+            return;
+        }
+        if !self.off.insert(peer) {
+            return;
+        }
+        let (me, now) = (self.id, self.clock());
+        let flags = self.ping_flags(peer) & !PING_WANTS | PING_OFF;
+        let hello = self.hello_body();
+        let Some(p) = self.peers.get_mut(&peer) else {
+            return;
+        };
+        let mut body = now.to_le_bytes().to_vec();
+        body.push(flags);
+        body.extend_from_slice(&hello);
+        // Three times, as one can go missing.
+        let bye: Vec<Vec<u8>> = (0..3)
+            .filter_map(|_| seal(me, p, Kind::Ping, &body))
+            .collect();
+        let addr = p.addr;
+        p.hang_up();
+        self.files.gone(
+            peer,
+            "This PC's link to it was switched off, so it stopped.",
+        );
+        for b in bye {
+            let _ = self.send_to(addr, &b);
+        }
+    }
+
+    /// The other PC switched this one off.
+    pub fn off_there(&self, peer: LinkId) -> bool {
+        self.peers.get(&peer).is_some_and(|p| p.off_there)
+    }
+
+    /// A paired PC that's been heard here for a while without linking: most
+    /// likely it forgot this one, and only a new code helps. (It may also be
+    /// one where this PC is switched off: from here the two look the same,
+    /// as a PC says "off" when it's closed too.)
+    pub fn forgot_this_pc(&self, peer: LinkId) -> bool {
+        let now = self.clock();
+        (self.peers.get(&peer))
+            .and_then(|p| p.only_hello.as_ref())
+            .is_some_and(|h| now.saturating_sub(h.since) >= FORGOT_US)
+    }
+
+    /// A new name for this PC. Paired PCs hear it with the next ping, so
+    /// nothing under way (sound, video, files) stops for it.
+    pub fn set_name(&mut self, name: &str) {
+        if self.name != name {
+            self.name = name.to_string();
+            self.ping_soon(None);
+        }
+    }
+
     /// What this copy tells `peer` in its pings.
     fn ping_flags(&self, peer: LinkId) -> u8 {
         let mut f = 0;
@@ -859,7 +1323,439 @@ impl UdpLink {
         if self.wants_sound.as_ref().is_none_or(|w| w.contains(&peer)) {
             f |= PING_WANTS;
         }
+        if self.video_codecs != 0 && self.shows_video.contains(&peer) {
+            f |= PING_WANTS_VIDEO;
+        }
+        if self.takes_files {
+            f |= PING_FILES;
+        }
         f
+    }
+
+    // ---- Files ------------------------------------------------------------
+    //
+    // The work is in `files.rs`. Here its messages are locked, sent, and
+    // kept behind sound and video.
+
+    /// Let paired PCs offer files to this one. An app that has no place to
+    /// ask the person leaves it off.
+    pub fn set_takes_files(&mut self, on: bool) {
+        if self.takes_files != on {
+            self.takes_files = on;
+            self.ping_soon(None);
+        }
+    }
+
+    /// Whether a paired PC can be offered files; `None` while that isn't
+    /// known (it isn't connected, or just came back).
+    pub fn peer_takes_files(&self, peer: LinkId) -> Option<bool> {
+        let p = self.peers.get(&peer).filter(|p| p.ready())?;
+        p.said_video.then_some(p.takes_files)
+    }
+
+    /// Offer files to a paired PC. An error is a sentence for the window.
+    pub fn send_files(
+        &mut self,
+        peer: LinkId,
+        paths: Vec<std::path::PathBuf>,
+    ) -> Result<(), String> {
+        let now = self.clock();
+        let name = self.name_of(peer);
+        match self.peer_takes_files(peer) {
+            None => Err(format!("{name} isn't on right now.")),
+            Some(false) => Err(format!(
+                "To send files to {name}, update Lantern Link there."
+            )),
+            Some(true) => self.files.send(peer, now, paths),
+        }
+    }
+
+    /// The person's answer about the files `batch` from this PC: a folder to
+    /// save them in, or `None` for no.
+    pub fn answer_files(
+        &mut self,
+        peer: LinkId,
+        batch: u64,
+        to: Option<crate::files::SaveTo>,
+    ) -> bool {
+        let now = self.clock();
+        self.files.answer(peer, now, batch, to)
+    }
+
+    /// Stop sending files to this PC (`out`) or getting them from it. Once
+    /// that's over, this puts the last word about it away.
+    pub fn stop_files(&mut self, peer: LinkId, out: bool) {
+        if out {
+            self.files.stop_out(peer);
+        } else {
+            self.files.stop_in(peer);
+        }
+    }
+
+    /// Files going to and coming from this PC, for the window.
+    pub fn files(&self, peer: LinkId) -> (Option<Side>, Option<Side>) {
+        self.files
+            .view(peer, self.clock(), &self.name_of(peer), false)
+    }
+
+    /// The same, with no name of a file that comes from there: for while
+    /// this PC shows its screen, a window or a camera.
+    pub fn files_unnamed(&self, peer: LinkId) -> (Option<Side>, Option<Side>) {
+        self.files
+            .view(peer, self.clock(), &self.name_of(peer), true)
+    }
+
+    /// Files are moving: poll about every millisecond.
+    pub fn files_busy(&self) -> bool {
+        self.files.busy()
+    }
+
+    /// Everything about files, to give to the next copy when Link starts
+    /// again (after a new name, say), so they go on by themselves.
+    pub fn take_files(&mut self) -> Files {
+        std::mem::take(&mut self.files)
+    }
+    pub fn keep_files(&mut self, files: Files) {
+        self.files = files;
+    }
+
+    fn name_of(&self, peer: LinkId) -> String {
+        self.peers
+            .get(&peer)
+            .map(|p| p.info.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "the other PC".into())
+    }
+
+    /// Send what files have waiting, once sound and video had their turn.
+    fn move_files(&mut self) {
+        let now = self.clock();
+        let me = self.id;
+        let peers = &self.peers;
+        self.files.pass_time(now, |id| {
+            peers
+                .get(&id)
+                .map_or("The other PC".into(), |p| p.info.name.clone())
+        });
+        let ready: Vec<LinkId> = self
+            .files
+            .pcs()
+            .into_iter()
+            .filter(|id| self.in_touch(*id))
+            .collect();
+        for id in &ready {
+            for body in self.files.tick(*id, now) {
+                let Some(p) = self.peers.get_mut(id) else {
+                    continue;
+                };
+                let addr = p.addr;
+                if let Some(pkt) = seal(me, p, Kind::Files, &body) {
+                    let _ = self.send_to(addr, &pkt);
+                }
+            }
+            self.files.fill(*id, now);
+        }
+        if !self.unsent.is_empty() || !self.files_busy() || self.leave_room() {
+            return;
+        }
+        crate::net::in_a_hurry(&self.sock, false);
+        self.pass_files_on(&ready);
+        crate::net::in_a_hurry(&self.sock, true);
+    }
+
+    fn pass_files_on(&mut self, ready: &[LinkId]) {
+        let me = self.id;
+        let begun = std::time::Instant::now();
+        // One packet for each PC in turn, so none waits for another.
+        for n in 0.. {
+            let mut any = false;
+            for id in ready {
+                if self.leave_room() {
+                    return;
+                }
+                let kept = self.unsent_file.take_if(|(to, _)| to == id).map(|k| k.1);
+                let now = self.clock();
+                let Some(p) = self.peers.get_mut(id) else {
+                    continue;
+                };
+                let addr = p.addr;
+                let pkt = match kept {
+                    Some(pkt) => Some(pkt),
+                    None => self
+                        .files
+                        .next(*id, now)
+                        .and_then(|body| seal(me, p, Kind::Files, &body)),
+                };
+                let Some(pkt) = pkt.filter(|_| self.accepts(addr.ip())) else {
+                    continue;
+                };
+                any = true;
+                if let Err(e) = self.hand_over(&pkt, addr)
+                    && e.kind() == std::io::ErrorKind::WouldBlock
+                {
+                    self.unsent_file = Some((*id, pkt));
+                    return;
+                }
+            }
+            if !any || (n % 8 == 7 && begun.elapsed() > FILES_FOR) {
+                return;
+            }
+        }
+    }
+
+    // ---- Video ------------------------------------------------------------
+    //
+    // Video goes to a paired PC only while this PC offers it (`offer_video`),
+    // the other PC says it shows it, and both can use the format. It's always
+    // locked.
+
+    /// The video formats this copy can show (`video::VP9`, `video::AV1`),
+    /// told to paired PCs. 0, the default, for a copy that doesn't do video.
+    pub fn set_video_codecs(&mut self, codecs: u8) {
+        if self.video_codecs != codecs {
+            self.video_codecs = codecs;
+            self.ping_soon(None);
+        }
+    }
+
+    /// The video formats a paired PC can show; 0 when it can't show any (an
+    /// older version, or not connected).
+    pub fn peer_video_codecs(&self, peer: LinkId) -> u8 {
+        self.peers
+            .get(&peer)
+            .filter(|p| p.ready())
+            .map_or(0, |p| p.video_codecs)
+    }
+
+    /// A paired PC answers right now: false for one that went quiet a few
+    /// seconds ago, before it counts as gone.
+    pub fn in_touch(&self, peer: LinkId) -> bool {
+        self.peers.get(&peer).is_some_and(Peer::ready)
+    }
+
+    /// This PC is there and can't do video: an older version. Not known
+    /// right after it connects, or while it's quiet.
+    pub fn peer_is_before_video(&self, peer: LinkId) -> bool {
+        self.peers
+            .get(&peer)
+            .is_some_and(|p| p.ready() && p.said_video && p.video_codecs == 0)
+    }
+
+    /// Show this PC's video, or stop: it sends nothing while this is off.
+    pub fn set_shows_video(&mut self, peer: LinkId, on: bool) {
+        let changed = if on {
+            self.shows_video.insert(peer)
+        } else {
+            self.shows_video.remove(&peer)
+        };
+        if self.shows_video.len() > 4 * MAX_PEERS {
+            let known: HashSet<LinkId> = self.peers.keys().copied().collect();
+            self.shows_video.retain(|id| known.contains(id));
+        }
+        if changed {
+            if let Some(p) = self.peers.get_mut(&peer) {
+                p.video_in = VideoIn::default();
+                p.buffer.least = TARGET_DEPTH;
+            }
+            self.ping_soon(Some(peer));
+        }
+    }
+
+    /// What a paired PC offers to show here right now.
+    pub fn video_offered(&self, peer: LinkId) -> Option<What> {
+        self.peers
+            .get(&peer)
+            .filter(|p| p.ready())
+            .and_then(|p| p.offers)
+    }
+
+    /// Offer video to a paired PC, or stop (`None`). Stopping drops whatever
+    /// was still waiting to go out.
+    pub fn offer_video(&mut self, peer: LinkId, what: Option<What>) {
+        if let Some(p) = self.peers.get_mut(&peer)
+            && p.my_offer != what
+        {
+            p.my_offer = what;
+            if what.is_none() {
+                p.video_out = None;
+                let addr = p.addr;
+                self.unsent.retain(|(a, ..)| *a != addr);
+            }
+            self.ping_soon(Some(peer));
+        }
+    }
+
+    /// Take back what was offered to this PC and say so at once, for when
+    /// Link is about to be switched off: there is no next poll. Without
+    /// this the other PC would wait for a picture that isn't coming.
+    pub fn withdraw_video(&mut self, peer: LinkId) {
+        self.offer_video(peer, None);
+        let (now, me, codecs) = (self.clock(), self.id, self.video_codecs);
+        let (flags, hello) = (self.ping_flags(peer), self.hello_body());
+        let Some(p) = self.peers.get_mut(&peer).filter(|p| p.ready()) else {
+            return;
+        };
+        let addr = p.addr;
+        let body = ping_body(now, flags, &hello, codecs, None);
+        // Three times, like Forget: one may go missing.
+        let all: Vec<_> = (0..3)
+            .filter_map(|_| seal(me, p, Kind::Ping, &body))
+            .collect();
+        for pkt in all {
+            let _ = self.send_to(addr, &pkt);
+        }
+    }
+
+    /// True while video sent to this PC really goes: it's offered, and the
+    /// other PC shows it.
+    pub fn peer_shows_video(&self, peer: LinkId) -> bool {
+        self.peers
+            .get(&peer)
+            .is_some_and(|p| p.ready() && p.my_offer.is_some() && p.wants_video)
+    }
+
+    /// Start a fresh run of video to this PC, at these speeds (bits a
+    /// second): its first frame must be a key frame.
+    pub fn start_video(&mut self, peer: LinkId, start_bps: u32, max_bps: u32) {
+        if let Some(p) = self.peers.get_mut(&peer) {
+            p.video_stream = p.video_stream.wrapping_add(1);
+            p.video_out = Some(VideoOut::new(p.video_stream, start_bps, max_bps));
+        }
+    }
+
+    /// Queue a packed frame for this PC. `Ok(false)` when it didn't go: the
+    /// other PC doesn't show it, or the frame can't be used.
+    pub fn send_video(&mut self, peer: LinkId, frame: Packed) -> Result<bool, LinkError> {
+        let now = self.clock();
+        let p = self.peers.get_mut(&peer).ok_or(LinkError::UnknownPeer)?;
+        if !p.ready() {
+            return Err(LinkError::NotPaired);
+        }
+        if p.my_offer.is_none() || !p.wants_video || p.video_codecs & frame.codec == 0 {
+            return Ok(false);
+        }
+        self.live_at = now;
+        Ok(p.video_out.as_mut().is_some_and(|v| v.push(now, frame)))
+    }
+
+    /// The video going to this PC: its speed, what waits, key frame asks.
+    pub fn video_out(&mut self, peer: LinkId) -> Option<&mut VideoOut> {
+        self.peers.get_mut(&peer)?.video_out.as_mut()
+    }
+
+    /// The next whole frame from this PC, and when to show it on this copy's
+    /// clock, in step with the sound that comes from the same PC.
+    pub fn take_video(&mut self, peer: LinkId) -> Option<(Packed, u64)> {
+        let now = self.clock();
+        let p = self.peers.get_mut(&peer)?;
+        let f = p.video_in.take()?;
+        let taken = (f.captured_us as i128 - p.offset() as i128).max(0) as u64;
+        let mut delay = p.video_in.lag_us() + SHOW_US;
+        if p.sound_plays(now) {
+            delay = delay.max(p.buffer.delay_now.max(0.0) as u64);
+        }
+        let at = if p.pings.is_empty() {
+            now
+        } else {
+            // Never further ahead than this, whatever times the sender wrote.
+            taken
+                .saturating_add(delay.min(1_000_000))
+                .min(now + 500_000)
+        };
+        Some((f, at))
+    }
+
+    /// A frame from this PC couldn't be unpacked: ask for a fresh start.
+    pub fn video_broken(&mut self, peer: LinkId) {
+        if let Some(p) = self.peers.get_mut(&peer) {
+            p.video_in.start_over();
+        }
+    }
+
+    /// Whether this PC falls behind unpacking that PC's video, so it sends
+    /// less.
+    pub fn set_video_slow(&mut self, peer: LinkId, slow: bool) {
+        if let Some(p) = self.peers.get_mut(&peer) {
+            p.video_in.set_slow(slow);
+        }
+    }
+
+    /// Counts for video going to and coming from this PC.
+    pub fn video_stats(&self, peer: LinkId) -> (VideoStats, VideoStats) {
+        self.peers.get(&peer).map_or_else(Default::default, |p| {
+            (
+                p.video_out.as_ref().map(|v| v.stats).unwrap_or_default(),
+                p.video_in.stats,
+            )
+        })
+    }
+
+    /// Send what video has waiting, as fast as the connection carries it.
+    fn move_video(&mut self) {
+        if self.unsent.is_empty() && !self.peers.values().any(|p| p.ready() && p.wants_video) {
+            // Only reports, if anything: nothing sound would stand behind.
+            self.pass_video_on();
+            return;
+        }
+        crate::net::in_a_hurry(&self.sock, false);
+        self.pass_video_on();
+        crate::net::in_a_hurry(&self.sock, true);
+    }
+
+    fn pass_video_on(&mut self) {
+        let now = self.clock();
+        let me = self.id;
+        while let Some((addr, pkt, video_to)) = self.unsent.pop_front() {
+            // The person may have stopped it, or the other PC may have gone,
+            // while it waited.
+            if !self.accepts(addr.ip()) || video_to.is_some_and(|id| !self.peer_shows_video(id)) {
+                continue;
+            }
+            if self.leave_room()
+                || self
+                    .hand_over(&pkt, addr)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
+            {
+                self.unsent.push_front((addr, pkt, video_to));
+                return;
+            }
+        }
+        let mut out = Vec::new();
+        for p in self.peers.values_mut().filter(|p| p.ready()) {
+            let rtt = p.rtt();
+            if let Some(body) = p.video_in.report(now, rtt)
+                && let Some(pkt) = seal(me, p, Kind::VideoReport, &body)
+            {
+                out.push((p.addr, pkt, None));
+            }
+            p.keep_in_step(now);
+            if p.my_offer.is_none() || !p.wants_video {
+                continue;
+            }
+            let bodies = match p.video_out.as_mut() {
+                Some(v) => v.packets(now),
+                None => continue,
+            };
+            for body in bodies {
+                if let Some(pkt) = seal(me, p, Kind::Video, &body) {
+                    out.push((p.addr, pkt, Some(p.info.id)));
+                }
+            }
+        }
+        for (addr, pkt, video_to) in out {
+            if !self.accepts(addr.ip()) {
+                continue;
+            }
+            // Once the system is full, keep the order.
+            let full = !self.unsent.is_empty()
+                || self.leave_room()
+                || self
+                    .hand_over(&pkt, addr)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock);
+            if full && self.unsent.len() < MAX_UNSENT {
+                self.unsent.push_back((addr, pkt, video_to));
+            }
+        }
     }
 
     /// True if sound to and from this PC is locked right now.
@@ -935,12 +1831,14 @@ impl UdpLink {
         self.used_codes.extend(codes.into_iter().map(|c| (c, now)));
     }
 
-    /// The PCs paired with this copy: id, key and name, for saving.
+    /// The PCs paired with this copy: id, key and name, for saving. One is
+    /// paired from the moment `LinkEvent::Paired` says so, whether or not the
+    /// two are in touch right now.
     pub fn pairings(&self) -> Vec<(LinkId, [u8; KEY_LEN], String)> {
         let mut v: Vec<_> = self
             .peers
             .values()
-            .filter(|p| p.ready())
+            .filter(|p| p.ready() || p.info.state == PeerState::Paired)
             .filter_map(|p| Some((p.info.id, p.key?, p.info.name.clone())))
             .collect();
         v.sort_by_key(|(id, _, _)| *id);
@@ -953,15 +1851,21 @@ impl UdpLink {
     pub fn set_allow_internet(&mut self, on: bool) {
         self.allow_internet = on;
         if !on {
-            let gone: Vec<LinkId> = self
+            self.peers
+                .retain(|_, p| p.key.is_some() || crate::net::allowed(p.addr.ip()));
+            // A paired PC is only let go of, not forgotten: nothing goes to
+            // its address on the internet any more, but when it's at home
+            // it's found and proves itself there like any other.
+            for p in self
                 .peers
-                .iter()
-                .filter(|(_, p)| !crate::net::allowed(p.addr.ip()))
-                .map(|(id, _)| *id)
-                .collect();
-            for id in gone {
-                let _ = self.forget(id);
-                self.peers.remove(&id);
+                .values_mut()
+                .filter(|p| !crate::net::allowed(p.addr.ip()))
+            {
+                p.stop_pairing();
+                p.session = None;
+                p.handshake = None;
+                p.maybe = None;
+                p.info.state = p.resting();
             }
         }
     }
@@ -1010,6 +1914,25 @@ impl UdpLink {
         self.peers.get(&peer).map(|p| now.saturating_sub(p.heard))
     }
 
+    /// Where a paired PC (or one that says it is) just answered a hello from.
+    pub fn answered_from(&self, peer: LinkId) -> Option<SocketAddr> {
+        let (at, when) = self.peers.get(&peer)?.answered_at?;
+        (self.clock().saturating_sub(when) < PROVE_US).then_some(at)
+    }
+
+    /// The person typed this address for a paired PC, and an answer came
+    /// from there: look for it there from now on. Its saved key stays, so
+    /// nobody else there can pass for it.
+    pub fn look_at(&mut self, peer: LinkId, at: SocketAddr) {
+        if let Some(p) = self.peers.get_mut(&peer).filter(|p| p.addr != at) {
+            p.hang_up();
+            p.hs_sent = 0;
+            p.answered_at = None;
+            p.addr = at;
+            p.info.address = at.to_string();
+        }
+    }
+
     /// This copy's clock, in microseconds.
     pub fn clock(&self) -> u64 {
         (now_us() as i64 + self.clock_skew_us) as u64
@@ -1024,6 +1947,7 @@ impl UdpLink {
         let ids: Vec<LinkId> = self.peers.keys().copied().collect();
         let flags: HashMap<LinkId, u8> = ids.iter().map(|id| (*id, self.ping_flags(*id))).collect();
         let hello = self.hello_body();
+        let video_codecs = self.video_codecs;
         for id in ids {
             let p = self.peers.get_mut(&id).unwrap();
             if p.pending() && now.saturating_sub(p.pair_started) >= PAIR_TIMEOUT_US {
@@ -1081,6 +2005,17 @@ impl UdpLink {
                 p.hs_sent = 0;
                 p.reply_cache = None;
             }
+            // Linked, switched off here or gone quiet: it hasn't forgotten
+            // this PC, as far as can be told (see `forgot_this_pc`).
+            if p.session.is_some()
+                || self.off.contains(&id)
+                || (p.only_hello.as_ref()).is_some_and(|h| now.saturating_sub(h.last) >= FORGOT_US)
+            {
+                p.only_hello = None;
+            }
+            if self.off.contains(&id) {
+                continue;
+            }
             // A session with a saved key, started (again) when there isn't
             // one, until the other PC answers.
             if let Some(key) = p.key
@@ -1096,7 +2031,7 @@ impl UdpLink {
                 }
             }
             if let Some(m) = &mut p.maybe {
-                if p.session.is_some() || (m.sent != 0 && now.saturating_sub(m.sent) >= RESEND_US) {
+                if p.session.is_some() || (m.sent != 0 && now.saturating_sub(m.sent) >= PROVE_US) {
                     // In touch, or no answer from there: the next hello
                     // from anywhere gets its turn.
                     p.maybe = None;
@@ -1116,11 +2051,7 @@ impl UdpLink {
             }
             if now.saturating_sub(p.last_ping) >= PING_US {
                 p.last_ping = now;
-                let mut body = now.to_le_bytes().to_vec();
-                body.push(flags[&id]);
-                // This copy's name, locked with the rest, so a paired PC
-                // only takes a new name the key proves (see Kind::Hello).
-                body.extend_from_slice(&hello);
+                let body = ping_body(now, flags[&id], &hello, video_codecs, p.my_offer);
                 if let Some(pkt) = seal(me, p, Kind::Ping, &body) {
                     out.push((p.addr, pkt));
                 }
@@ -1189,6 +2120,55 @@ impl UdpLink {
             ));
         }
         self.sock.send_to(data, addr).map(|_| ()).map_err(os_error)
+    }
+
+    /// Hand a packet to the system, which may be full (`WouldBlock`).
+    fn hand_over(&mut self, pkt: &[u8], addr: SocketAddr) -> std::io::Result<usize> {
+        #[cfg(test)]
+        if let Some(n) = &mut self.room {
+            if *n == 0 {
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+            *n -= 1;
+        }
+        self.sock.send_to(pkt, addr)
+    }
+
+    /// Send sound. While the system is full (of a big file, say) it waits in
+    /// order and goes out before anything else.
+    fn send_sound(&mut self, addr: SocketAddr, pkt: &[u8]) -> Result<(), LinkError> {
+        if !self.accepts(addr.ip()) {
+            return self.send_to(addr, pkt);
+        }
+        self.pass_sound_on();
+        if self.unsent_sound.is_empty() {
+            match self.hand_over(pkt, addr) {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                r => return r.map(|_| ()).map_err(os_error),
+            }
+        }
+        if self.unsent_sound.len() >= MAX_UNSENT_SOUND {
+            self.unsent_sound.pop_front();
+        }
+        self.unsent_sound.push_back((addr, pkt.to_vec()));
+        Ok(())
+    }
+
+    fn pass_sound_on(&mut self) {
+        while let Some((addr, pkt)) = self.unsent_sound.pop_front() {
+            if self.accepts(addr.ip())
+                && let Err(e) = self.hand_over(&pkt, addr)
+                && e.kind() == std::io::ErrorKind::WouldBlock
+            {
+                self.unsent_sound.push_front((addr, pkt));
+                return;
+            }
+        }
+    }
+
+    /// Whether files and video wait now, so there's room for sound.
+    fn leave_room(&self) -> bool {
+        !self.unsent_sound.is_empty() || crate::net::nearly_full(&self.sock)
     }
 
     fn hello_body(&self) -> Vec<u8> {
@@ -1310,6 +2290,9 @@ impl UdpLink {
         let me = self.id;
         match kind {
             Kind::Hello | Kind::HelloBack => {
+                if kind == Kind::Hello && crate::net::public_v4(from.ip()) {
+                    self.totals.far_hellos += 1;
+                }
                 let Some(name) = parse_name(body) else {
                     self.totals.malformed += 1;
                     return;
@@ -1330,11 +2313,29 @@ impl UdpLink {
                         from,
                     )
                 });
+                if p.key.is_some() && kind == Kind::HelloBack {
+                    p.answered_at = Some((from, now));
+                }
+                if p.key.is_some() && p.session.is_none() && crate::net::allowed(from.ip()) {
+                    let since = p.only_hello.as_ref().map_or(now, |h| h.since);
+                    p.only_hello = Some(OnlyHello {
+                        since,
+                        last: now,
+                        from,
+                    });
+                }
                 if p.key.is_some() && p.addr != from {
                     // It may have moved (with both PCs at new addresses, a
                     // hello is all that gets through): asked to prove it.
                     if p.session.is_some() || p.pending() {
                         self.totals.refused += 1;
+                        // Said hello over the internet while linked at
+                        // home: nothing changes, but a word back lets it
+                        // tell the person so.
+                        if kind == Kind::Hello && !p.pending() && crate::net::public_v4(from.ip()) {
+                            let reply = self.packet(Kind::HelloBack, &self.hello_body());
+                            let _ = self.send_to(from, &reply);
+                        }
                         return;
                     }
                     if p.maybe.is_none() {
@@ -1577,6 +2578,8 @@ impl UdpLink {
                 p.info.state = p.resting();
                 self.events.push(LinkEvent::PairingFailed(sender));
             }
+            // Switched off here: not even a no.
+            Kind::SessionInit | Kind::SessionReply if self.off.contains(&sender) => {}
             Kind::SessionInit => {
                 let p = self.peers.get_mut(&sender).unwrap();
                 let Some(key) = p.key else {
@@ -1698,7 +2701,7 @@ impl UdpLink {
                 p.maybe = None;
                 // A new session: the other PC counts its blocks from
                 // wherever it likes (from 0 if it restarted).
-                p.buffer.restart();
+                p.buffer.fresh();
                 p.new_session();
                 let pkt = packet(
                     me,
@@ -1737,7 +2740,7 @@ impl UdpLink {
                         });
                         p.opened = now;
                         p.heard = now;
-                        p.buffer.restart();
+                        p.buffer.fresh();
                         p.new_session();
                         self.session_up(sender);
                     }
@@ -1797,7 +2800,13 @@ impl UdpLink {
                 }
                 self.inner(sender, kind, body);
             }
-            Kind::Forget | Kind::Ping | Kind::Pong | Kind::Report => {
+            Kind::Forget
+            | Kind::Ping
+            | Kind::Pong
+            | Kind::Report
+            | Kind::Video
+            | Kind::VideoReport
+            | Kind::Files => {
                 // Only ever accepted locked.
                 self.totals.refused += 1;
             }
@@ -1817,6 +2826,7 @@ impl UdpLink {
         match kind {
             Kind::Forget => {
                 p.unpair();
+                self.files.forget(sender);
                 self.events.push(LinkEvent::Forgotten(sender));
             }
             Kind::Ping => {
@@ -1836,6 +2846,34 @@ impl UdpLink {
                 let flags = body[8];
                 p.plain_ok = flags & PING_PLAIN_OK != 0;
                 p.wants = flags & PING_WANTS != 0;
+                p.takes_files = flags & PING_FILES != 0;
+                if flags & PING_OFF != 0 {
+                    p.hang_up();
+                    let why = format!(
+                        "Lantern Link was closed or switched off on {}, so it stopped.",
+                        p.info.name
+                    );
+                    self.files.gone(sender, &why);
+                    p.off_there = true;
+                    p.hs_sent = now.max(1);
+                    return;
+                }
+                // Older copies stop after the name: no video.
+                let rest = body.get(10 + body.get(9).map_or(0, |n| *n as usize)..);
+                let (codecs, offer) = match rest {
+                    Some([c, o, ..]) => (*c, What::from_byte(*o)),
+                    _ => (0, None),
+                };
+                p.video_codecs = codecs;
+                p.said_video = true;
+                p.offers = offer;
+                let wants = flags & PING_WANTS_VIDEO != 0 && codecs != 0;
+                if p.wants_video && !wants {
+                    // It stopped showing it: nothing more goes out, and the
+                    // next time starts afresh.
+                    p.video_out = None;
+                }
+                p.wants_video = wants;
                 let mut b = body[..8].to_vec();
                 b.extend_from_slice(&now.to_le_bytes());
                 if let Some(pkt) = seal(me, p, Kind::Pong, &b) {
@@ -1857,6 +2895,18 @@ impl UdpLink {
                 // Their clock minus ours, assuming the way there and back
                 // take as long as each other.
                 let offset = (t2 as i128 - (t1 as i128 + now as i128) / 2) as i64;
+                // The other PC slept, or its program started again: its clock
+                // jumped, and what was measured before says nothing now.
+                if !p.pings.is_empty() && offset.abs_diff(p.offset()) > CLOCK_JUMP_US + rtt {
+                    p.pings.clear();
+                    p.buffer.forget_delay();
+                }
+                // No sound comes from there any more: its last delay would
+                // stand there as if it were today's.
+                if now.saturating_sub(p.buffer.played_at) > DELAY_OLD_US {
+                    p.buffer.delay_count = 0;
+                    p.buffer.stats.delay_ms_avg = 0.0;
+                }
                 p.pings.push((rtt, offset));
                 if p.pings.len() > PING_KEEP {
                     p.pings.remove(0);
@@ -1867,7 +2917,19 @@ impl UdpLink {
                 Some(s) => p.remote = Some(s),
                 None => self.totals.malformed += 1,
             },
+            Kind::Files => {
+                // Only for a copy that said it takes them, or sends some.
+                if !self.takes_files {
+                    return;
+                }
+                let live = now.saturating_sub(self.live_at) < LIVE_US;
+                let name = p.info.name.clone();
+                if !self.files.message(sender, now, body, live, &name) {
+                    self.totals.malformed += 1;
+                }
+            }
             Kind::Audio => {
+                self.live_at = now;
                 let Some(block) = parse_audio(body) else {
                     self.totals.malformed += 1;
                     return;
@@ -1876,9 +2938,42 @@ impl UdpLink {
                 // two clocks' difference doesn't matter here.
                 p.buffer.push_at(block, Some((now, 0)));
             }
+            Kind::Video => {
+                if !self.shows_video.contains(&sender) || self.video_codecs == 0 {
+                    // Not asked for (or a late piece after Hide): dropped.
+                    return;
+                }
+                self.live_at = now;
+                let offset = (!p.pings.is_empty()).then(|| p.offset());
+                if !p.video_in.packet(now, body, offset) {
+                    self.totals.malformed += 1;
+                }
+            }
+            Kind::VideoReport => match Report::read(body) {
+                Some(r) => {
+                    let rtt = p.rtt();
+                    if let Some(v) = p.video_out.as_mut() {
+                        v.report(now, &r, rtt);
+                    }
+                }
+                None => self.totals.malformed += 1,
+            },
             _ => {}
         }
     }
+}
+
+/// What a ping holds: the time, flags, this copy's name (locked with the
+/// rest, so a paired PC only takes a new name the key proves, see
+/// `Kind::Hello`), then the video formats it can show and what it offers to
+/// show there. Copies from before video ignore those two.
+fn ping_body(now: u64, flags: u8, hello: &[u8], codecs: u8, offer: Option<What>) -> Vec<u8> {
+    let mut b = now.to_le_bytes().to_vec();
+    b.push(flags);
+    b.extend_from_slice(hello);
+    b.push(codecs);
+    b.push(offer.map_or(0, What::byte));
+    b
 }
 
 /// Lock a message for a paired PC: its counter, then the sealed kind and
@@ -1961,7 +3056,15 @@ impl LinkTransport for UdpLink {
             .map_err(|_| LinkError::Io("Link's lock couldn't start the pairing.".into()))?;
         let ask: [u8; 8] = random_bytes();
         let now = self.clock();
+        let forgot = self.forgot_this_pc(peer);
         let p = self.peers.get_mut(&peer).unwrap();
+        // One that forgot this PC can't prove a new address with the old key:
+        // the ask goes to where it says hello from, and the code proves it.
+        if forgot && let Some(h) = p.only_hello.take() {
+            p.addr = h.from;
+            p.info.address = h.from.to_string();
+            p.maybe = None;
+        }
         p.asked = None;
         p.confirm = None;
         p.show = Some(Show {
@@ -1986,7 +3089,7 @@ impl LinkTransport for UdpLink {
         let a = p.asked.as_ref().ok_or(LinkError::NoPairingStarted)?;
         let code: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
         if code.len() != 6 {
-            return Err(LinkError::WrongCode);
+            return Err(LinkError::NotSixDigits);
         }
         if a.typed.is_some() {
             // Sent already; its answer is on the way.
@@ -2034,6 +3137,9 @@ impl LinkTransport for UdpLink {
         }
         let addr = p.addr;
         p.unpair();
+        self.files.forget(peer);
+        // Paired again later, it isn't "Off" any more.
+        self.off.remove(&peer);
         for pkt in out {
             let _ = self.send_to(addr, &pkt);
         }
@@ -2067,6 +3173,7 @@ impl LinkTransport for UdpLink {
             seal(me, p, Kind::Audio, &audio_body(block)).ok_or(LinkError::NotPaired)?
         };
         self.totals.sent += 1;
+        self.live_at = self.clock();
         let w = self.weather.clone();
         if w.drop_every > 0 && block.seq % w.drop_every == w.drop_every - 1 {
             return Ok(());
@@ -2076,15 +3183,15 @@ impl LinkTransport for UdpLink {
                 self.held = Some((addr, pkt));
                 return Ok(());
             }
-            self.send_to(addr, &pkt)?;
+            self.send_sound(addr, &pkt)?;
             if let Some((a, held)) = self.held.take() {
-                self.send_to(a, &held)?;
+                self.send_sound(a, &held)?;
             }
         } else {
-            self.send_to(addr, &pkt)?;
+            self.send_sound(addr, &pkt)?;
         }
         if w.duplicate_every > 0 && block.seq.is_multiple_of(w.duplicate_every) {
-            self.send_to(addr, &pkt)?;
+            self.send_sound(addr, &pkt)?;
         }
         Ok(())
     }
@@ -2113,7 +3220,13 @@ impl LinkTransport for UdpLink {
 
     fn poll(&mut self) -> Vec<LinkEvent> {
         let mut buf = [0u8; 2048];
-        for _ in 0..10_000 {
+        // Whoever sends far too much must not keep this PC's sound waiting:
+        // the rest is read next time, a moment later.
+        let begun = std::time::Instant::now();
+        for n in 0..10_000 {
+            if n % 32 == 31 && begun.elapsed() > POLL_FOR {
+                break;
+            }
             match self.sock.recv_from(&mut buf) {
                 Ok((n, from)) => {
                     let data = buf[..n].to_vec();
@@ -2125,7 +3238,10 @@ impl LinkTransport for UdpLink {
                 Err(_) => continue,
             }
         }
+        self.pass_sound_on();
         self.keep_in_touch();
+        self.move_video();
+        self.move_files();
         std::mem::take(&mut self.events)
     }
 
@@ -2136,6 +3252,15 @@ impl LinkTransport for UdpLink {
         }
         let offset = p.offset();
         p.buffer.play(now_us, offset)
+    }
+
+    fn play_due(&mut self, peer: LinkId, now_us: u64) -> Option<Block> {
+        let p = self.peers.get_mut(&peer)?;
+        if !p.ready() {
+            return None;
+        }
+        let offset = p.offset();
+        p.buffer.play_due(now_us, offset)
     }
 
     fn stats(&self, peer: LinkId) -> LinkStats {
@@ -2202,6 +3327,7 @@ fn parse_report(body: &[u8]) -> Option<LinkStats> {
         delay_ms_max: ms(v[8]),
         round_trip_ms: ms(v[9]),
         buffer_ms: ms(v[10]),
+        ..LinkStats::default()
     })
 }
 
@@ -2353,6 +3479,53 @@ mod tests {
         if code == "000000" { "111111" } else { "000000" }
     }
 
+    /// While a big file has the system full, sound waits in order and goes
+    /// first once there's room; only the oldest is given up when it's long.
+    #[test]
+    fn sound_waits_for_room_and_goes_first() {
+        let (mut a, mut b) = found_pair();
+        let (ai, bi) = (a.id(), b.id());
+        let code = asked(&mut a, &mut b);
+        a.enter_code(bi, &code).unwrap();
+        assert!(contract::settle(&mut a, &mut b, |a, b| a
+            .peer(bi)
+            .unwrap()
+            .state
+            == PeerState::Paired
+            && b.peer(ai).unwrap().state == PeerState::Paired));
+        a.room = Some(0);
+        for seq in 0..10 {
+            a.send(bi, &demo_block(seq, now_us())).unwrap();
+        }
+        assert_eq!(a.unsent_sound.len(), 10);
+        assert!(a.leave_room(), "files and video wait too");
+        a.room = Some(4);
+        a.poll();
+        assert_eq!(a.unsent_sound.len(), 6, "the first ones went");
+        a.send(bi, &demo_block(10, now_us())).unwrap();
+        assert_eq!(a.unsent_sound.len(), 7, "a new one goes behind them");
+        a.room = None;
+        a.poll();
+        assert!(a.unsent_sound.is_empty() && !a.leave_room());
+        let mut got = Vec::new();
+        for _ in 0..400 {
+            b.poll();
+            while let Some(blk) = b.play(ai, now_us()) {
+                got.push(blk.seq);
+            }
+            if got.len() == 11 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(got, (0..=10).collect::<Vec<_>>());
+        a.room = Some(0);
+        for seq in 11..90 {
+            a.send(bi, &demo_block(seq, now_us())).unwrap();
+        }
+        assert_eq!(a.unsent_sound.len(), MAX_UNSENT_SOUND);
+    }
+
     /// One wrong code ends the pairing on both PCs, and neither the code
     /// shown nor the one typed is taken again.
     #[test]
@@ -2372,6 +3545,7 @@ mod tests {
         // The next one has a new code; the one that failed isn't sent again.
         let next = asked(&mut a, &mut b);
         assert_eq!(a.enter_code(bi, not(&code)), Err(LinkError::CodeUsed));
+        assert_eq!(a.enter_code(bi, "12345"), Err(LinkError::NotSixDigits));
         assert_eq!(a.peer(bi).unwrap().state, PeerState::WaitingForCode);
         // Codes typed with spaces still count.
         a.enter_code(bi, &format!("{} {}", &next[..3], &next[3..]))
@@ -2701,6 +3875,11 @@ mod tests {
             b.totals().malformed + b.totals().refused > 0
         });
         assert!(junk > 0);
+        // One poll stops after a moment (POLL_FOR), so on a slow PC some junk
+        // is still waiting in front: read all of it first.
+        for _ in 0..50 {
+            b.poll();
+        }
         // Still works afterwards.
         let got = send_and_play(&mut a, &mut b, 30);
         assert_eq!(got.len(), 30);
@@ -2889,6 +4068,193 @@ mod tests {
         );
     }
 
+    /// Sound over a network, asked for the way the programs do it (every
+    /// millisecond, as much as is due) and played by a device that takes
+    /// 1024 samples at a time and keeps 40 ms at most, as ours do. `arrive`
+    /// says when a block sent at a time gets here (None: never), and
+    /// `slow` how much slower the sender's clock runs, in millionths. Gives
+    /// the buffer and, per second, the samples that were missing or thrown
+    /// away.
+    fn played_for_real(
+        seconds: u64,
+        slow: i64,
+        arrive: impl Fn(u64) -> Option<u64>,
+    ) -> (Buffer, Vec<u64>) {
+        const BLOCK: u64 = 240;
+        const PIECE: u64 = 1024;
+        let mut buf = Buffer::default();
+        let mut waiting: Vec<(u64, Block)> = Vec::new();
+        let (mut seq, mut store, mut pieces) = (0u32, 0u64, 0u64);
+        let mut wrong = vec![0u64; seconds as usize];
+        for ms in 0..seconds * 1000 {
+            let now = 1_000_000 + ms * 1000;
+            loop {
+                let made = 1_000_000
+                    + (seq as i64 * (BLOCK_US as i64 * 1_000_000 + BLOCK_US as i64 * slow)
+                        / 1_000_000) as u64;
+                if made > now {
+                    break;
+                }
+                if let Some(at) = arrive(made) {
+                    waiting.push((at, demo_block(seq, made)));
+                }
+                seq += 1;
+            }
+            waiting.sort_by_key(|(t, _)| *t);
+            while waiting.first().is_some_and(|(t, _)| *t <= now) {
+                let (_, b) = waiting.remove(0);
+                buf.push_at(b, Some((now, 0)));
+            }
+            while buf.play_due(now, 0).is_some() {
+                store += BLOCK;
+            }
+            while ms * 48 >= pieces * PIECE {
+                pieces += 1;
+                let most = PIECE + 1920;
+                if store > most {
+                    wrong[(ms / 1000) as usize] += store - most;
+                    store = most;
+                }
+                let got = store.min(PIECE);
+                store -= got;
+                wrong[(ms / 1000) as usize] += PIECE - got;
+            }
+        }
+        (buf, wrong)
+    }
+
+    #[test]
+    fn a_hiccup_doesnt_leave_chopped_sound_or_a_long_wait_behind() {
+        // After 10 s everything is held up for 120 ms, once.
+        let hiccup = |t: u64| {
+            Some(if (11_000_000..11_120_000).contains(&t) {
+                11_123_000
+            } else {
+                t + 3_000
+            })
+        };
+        let (buf, wrong) = played_for_real(1200, 0, hiccup);
+        assert_eq!(wrong[2..10].iter().sum::<u64>(), 0, "smooth before");
+        assert!(
+            wrong[10..13].iter().sum::<u64>() > 0,
+            "a pause while nothing came"
+        );
+        // It works off the wait it built up with a single short skip now and
+        // then, and is never chopped again and again.
+        let after = &wrong[15..];
+        assert!(after.iter().all(|w| *w <= 1024), "{:?}", after.iter().max());
+        assert!(
+            after.iter().filter(|w| **w > 0).count() <= 45,
+            "{} seconds",
+            after.iter().filter(|w| **w > 0).count()
+        );
+        assert!(
+            buf.target <= TARGET_DEPTH + 1,
+            "still holding back {} blocks",
+            buf.target
+        );
+        assert!(
+            buf.blocks.len() <= buf.target + 2,
+            "{} waiting",
+            buf.blocks.len()
+        );
+    }
+
+    /// A dropout of half a second, and then a good connection again: the
+    /// long wait it brought is gone within seconds, not half an hour later.
+    #[test]
+    fn a_long_wait_comes_down_soon_when_the_network_is_good_again() {
+        // Bad for a minute: a stall of 180 ms every five seconds, then good.
+        let bad = |t: u64| {
+            let (at, in_it) = (t / 5_000_000 * 5_000_000, t % 5_000_000 < 180_000);
+            Some(if t < 60_000_000 && in_it {
+                at + 183_000
+            } else {
+                t + 3_000
+            })
+        };
+        let (buf, wrong) = played_for_real(59, 0, bad);
+        assert!(buf.target > 30, "{}", buf.target);
+        assert_eq!(wrong[30..].iter().sum::<u64>(), 0, "waited for by now");
+        let (buf, _) = played_for_real(240, 0, bad);
+        assert!(buf.target <= 21, "after two minutes: {}", buf.target);
+        let (buf, _) = played_for_real(420, 0, bad);
+        assert!(buf.target <= 3, "{}", buf.target);
+        assert!(buf.stats.delay_ms_avg < 40.0, "{}", buf.stats.delay_ms_avg);
+        // One single dropout never makes it wait long.
+        let once = |t: u64| {
+            Some(if (10_000_000..10_400_000).contains(&t) {
+                10_403_000
+            } else {
+                t + 3_000
+            })
+        };
+        let (buf, _) = played_for_real(90, 0, once);
+        assert!(buf.target <= 14, "{}", buf.target);
+        assert!(buf.stats.delay_ms_avg < 90.0, "{}", buf.stats.delay_ms_avg);
+    }
+
+    #[test]
+    fn an_uneven_network_is_evened_out_before_it_reaches_the_speakers() {
+        // Everything comes in bundles, one every 80 ms.
+        let (_, wrong) = played_for_real(120, 0, |t| Some(t.div_ceil(80_000) * 80_000));
+        assert_eq!(wrong[10..].iter().sum::<u64>(), 0, "{wrong:?}");
+    }
+
+    #[test]
+    fn a_sender_with_a_slow_or_fast_clock_never_runs_dry_or_piles_up() {
+        for slow in [100, -100] {
+            let (buf, wrong) =
+                played_for_real(1800, slow, |t| Some(t + 2_000 + (t / 5_000 % 3) * 1_000));
+            assert_eq!(buf.stats.underruns, 0, "{slow}: {:?}", buf.stats);
+            assert_eq!(buf.target, TARGET_DEPTH, "{slow}");
+            // 100 millionths are 180 ms in half an hour: that much has to
+            // be left out or filled in, and little more.
+            let all = wrong.iter().sum::<u64>();
+            assert!(all <= 2 * 180 * 48, "{slow}: {all} samples");
+        }
+    }
+
+    #[test]
+    fn a_new_session_forgets_what_the_old_connection_was_like() {
+        let (mut buf, _) = played_for_real(30, 0, |t| Some(t.div_ceil(80_000) * 80_000));
+        assert!(buf.target > 10, "{}", buf.target);
+        buf.fresh();
+        assert_eq!(buf.target, TARGET_DEPTH);
+        assert_eq!(buf.jitter.blocks_needed(), TARGET_DEPTH);
+        assert_eq!(buf.stats.buffer_ms, 10.0);
+    }
+
+    #[test]
+    fn stopping_and_starting_the_sound_doesnt_make_the_wait_longer() {
+        // Sound for 9 s, none for 3 s, over and over.
+        let (buf, _) = played_for_real(120, 0, |t| (t / 1_000_000 % 12 < 9).then_some(t + 3_000));
+        assert!(buf.target <= TARGET_DEPTH + 2, "{}", buf.target);
+    }
+
+    /// Catching up leaves out a block, and nobody hears an edge: a pure tone
+    /// never moves more between two samples than the tone itself does.
+    #[test]
+    fn a_left_out_block_has_no_edge() {
+        let tone = |i: u32| (f64::from(i) * 440.0 * std::f64::consts::TAU / 48_000.0).sin();
+        let mut buf = Buffer::default();
+        for seq in 0..40u32 {
+            let mut b = demo_block(seq, u64::from(seq) * BLOCK_US);
+            for (i, s) in b.samples.iter_mut().enumerate() {
+                *s = (tone(seq * 240 + i as u32 / 2) * 20_000.0).round() as i16;
+            }
+            buf.push(b);
+        }
+        let mut left = Vec::new();
+        while let Some(b) = buf.play(40 * BLOCK_US, 0) {
+            left.extend(b.samples.iter().step_by(2).map(|s| i32::from(*s)));
+        }
+        assert!(buf.stats.trimmed > 0, "{:?}", buf.stats);
+        let most = left.windows(2).map(|w| (w[1] - w[0]).abs()).max().unwrap();
+        // The tone's own steepest step is 1,152; blending adds a little.
+        assert!(most < 1_400, "a step of {most}");
+    }
+
     #[test]
     fn piled_up_sound_is_trimmed_and_counted() {
         let mut buf = Buffer::default();
@@ -3015,6 +4381,7 @@ mod tests {
             delay_ms_max: 80.25,
             round_trip_ms: 33.0,
             buffer_ms: 40.0,
+            ..LinkStats::default()
         };
         assert_eq!(parse_report(&report_body(&s)), Some(s));
         assert_eq!(parse_report(&[0; 7]), None);
@@ -3604,9 +4971,44 @@ mod tests {
             assert_eq!(l.accepts(ip), crate::net::allowed(ip), "{never}");
         }
         assert!(l.introduce("224.0.0.1").is_err());
+        // A hello from there is counted, for the report; one from home isn't.
+        let hello = packet(LinkId([5; 16]), Kind::Hello, &l.hello_body());
+        l.handle(SocketAddr::new(far, 47801), &hello);
+        l.handle("127.0.0.1:9".parse().unwrap(), &hello);
+        assert_eq!(l.totals().far_hellos, 1);
         l.set_allow_internet(false);
         assert!(!l.accepts(far));
         assert!(l.accepts("192.168.4.4".parse().unwrap()));
+    }
+
+    /// A PC last seen in another home is home today, and linking over the
+    /// internet is off: it's found and connects like any other.
+    #[test]
+    fn a_pc_from_another_home_connects_at_home_with_the_internet_off() {
+        let (mut a, mut b) = pair();
+        let (ai, bi) = (a.id(), b.id());
+        // Where a was last: somewhere on the internet.
+        b.set_allow_internet(true);
+        let p = b.peers.get_mut(&ai).unwrap();
+        p.addr = "81.2.69.160:47802".parse().unwrap();
+        b.set_allow_internet(false);
+        assert_eq!(
+            b.peer(ai).unwrap().state,
+            PeerState::Found,
+            "let go of, and still known"
+        );
+        a.set_off(bi, false);
+        let to = b.address();
+        let start = std::time::Instant::now();
+        while start.elapsed().as_secs() < 12 && b.peer(ai).unwrap().state != PeerState::Paired {
+            let _ = a.introduce(&to);
+            a.poll();
+            b.poll();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(b.peer(ai).unwrap().state, PeerState::Paired);
+        assert!(crate::net::allowed(b.peer_addr(ai).unwrap().ip()));
+        assert!(a.peer(bi).is_some());
     }
 
     /// Unlocked messages are refused even from the paired PC's own address,
@@ -3892,6 +5294,10 @@ mod tests {
         let b_now = b.sock.local_addr().unwrap();
         b.find_on_network(a.sock.local_addr().unwrap()).unwrap();
         assert!(settle_udp(&mut a, &mut b, |_, b| b.peer(ai).is_some()));
+        // Its ask takes a second and a half, by way of a far country.
+        a.poll();
+        a.clock_skew_us += 1_500_000;
+        a.poll();
         // A question changes nothing until its code is typed and proven.
         let code = b.start_pairing(ai).unwrap();
         assert!(settle_udp(&mut a, &mut b, |a, _| a.peers[&bi]
@@ -4013,10 +5419,60 @@ mod tests {
     fn ready_pair() -> (UdpLink, UdpLink) {
         let (mut a, mut b) = pair();
         let (ai, bi) = (a.id(), b.id());
-        assert!(settle_udp(&mut a, &mut b, |a, b| a.pairings().len() == 1
-            && b.pairings().len() == 1));
-        assert!(a.peers[&bi].ready() && b.peers[&ai].ready());
+        assert!(settle_udp(&mut a, &mut b, |a, b| a.peers[&bi].ready()
+            && b.peers[&ai].ready()));
+        assert_eq!((a.pairings().len(), b.pairings().len()), (1, 1));
         (a, b)
+    }
+
+    /// The other PC slept, so its clock jumped: the delay shown is right
+    /// again with the first ping, not hours for a while.
+    #[test]
+    fn a_clock_that_jumps_doesnt_spoil_the_delay() {
+        let (mut a, mut b) = ready_pair();
+        let bi = b.id();
+        assert!(settle_udp(&mut a, &mut b, |a, _| a.peers[&bi].pings.len() > 3));
+        b.clock_skew_us += 8 * 3_600_000_000;
+        let p = a.peers.get_mut(&bi).unwrap();
+        (p.buffer.stats.delay_ms_avg, p.buffer.stats.delay_ms_max) = (28_800_000.0, 28_800_000.0);
+        assert!(settle_udp(&mut a, &mut b, |a, _| a
+            .clock_offset_us(bi)
+            .unwrap()
+            > 3_600_000_000));
+        let s = &a.peers[&bi].buffer.stats;
+        assert!(s.delay_ms_avg < 1000.0 && s.delay_ms_max < 1000.0);
+    }
+
+    /// Sound stopped coming from there: its last delay isn't shown for ever.
+    #[test]
+    fn the_delay_of_sound_that_stopped_is_forgotten() {
+        let (mut a, mut b) = ready_pair();
+        let bi = b.id();
+        let now = a.clock();
+        let p = a.peers.get_mut(&bi).unwrap();
+        p.buffer.stats.delay_ms_avg = 180.0;
+        // (It's kept for one more second.)
+        p.buffer.played_at = now + 1_000_000 - DELAY_OLD_US;
+        let start = std::time::Instant::now();
+        assert!(settle_udp(&mut a, &mut b, |a, _| a.peers[&bi]
+            .buffer
+            .stats
+            .delay_ms_avg
+            == 0.0));
+        assert!(
+            start.elapsed().as_millis() >= 900,
+            "not at once: a short quiet keeps it"
+        );
+    }
+
+    /// Paired stays paired while the two lose touch: a program that saves
+    /// the pairing a moment later still finds it.
+    #[test]
+    fn a_pairing_can_be_saved_while_the_two_are_out_of_touch() {
+        let (mut a, b) = ready_pair();
+        a.peers.get_mut(&b.id()).unwrap().session = None;
+        let saved = a.pairings();
+        assert_eq!((saved.len(), saved[0].0), (1, b.id()));
     }
 
     /// A session start from `from`'s lock for `to`, newer than any seen.
@@ -4034,7 +5490,7 @@ mod tests {
     #[test]
     fn a_session_start_from_elsewhere_cant_take_over_a_working_session() {
         let (mut a, mut b) = ready_pair();
-        let (ai, bi) = (a.id(), b.id());
+        let bi = b.id();
         let b_addr = a.peer_addr(bi).unwrap();
         let elsewhere: SocketAddr = "127.0.0.1:9".parse().unwrap();
         let pkt = session_init(&b, &a, a.peers[&bi].their_stamp + 1_000_000);
@@ -4055,7 +5511,6 @@ mod tests {
             Some(elsewhere),
             "a PC that moved is followed"
         );
-        let _ = ai;
     }
 
     /// A session that carries nothing for a while is dropped and started
@@ -4351,7 +5806,7 @@ mod tests {
     #[test]
     fn locked_traffic_lets_an_older_start_be_taken_again() {
         let (mut a, mut b) = ready_pair();
-        let (ai, bi) = (a.id(), b.id());
+        let bi = b.id();
         let known = a.peer_addr(bi).unwrap();
         let taken = a.clock();
         a.peers.get_mut(&bi).unwrap().their_stamp = taken;
@@ -4367,7 +5822,6 @@ mod tests {
         a.peers.get_mut(&bi).unwrap().last_answer = 0;
         a.handle(known, &session_init(&b, &a, taken - 1_000_000));
         assert!(a.peers[&bi].ready(), "taken from the known address");
-        let _ = ai;
     }
 
     /// During a live session, an old start played back with the PC's own
@@ -4502,7 +5956,7 @@ mod tests {
     #[test]
     fn unlocked_sound_at_home_needs_both_switches_off() {
         let (mut a, mut b) = pair();
-        let (ai, bi) = (a.id(), b.id());
+        let bi = b.id();
         assert_eq!(a.sound_locked(bi), Some(true));
         a.set_lock_sound(false);
         contract::pump(&mut a, &mut b, 400);
@@ -4528,7 +5982,6 @@ mod tests {
         p.addr = "93.184.216.34:47800".parse().unwrap();
         b.set_lock_sound(false);
         assert_eq!(a.sound_locked(bi), Some(true));
-        let _ = ai;
     }
 
     /// b's switch is off, a's is on, so a never sends unlocked. An unlocked
@@ -4616,6 +6069,49 @@ mod tests {
         assert!(b.peer_wants_sound(ai));
     }
 
+    /// Switched off here, a PC gets and gives nothing, and it stays that way
+    /// until it's switched on again; the pairing holds.
+    #[test]
+    fn a_pc_switched_off_is_let_go_and_comes_back() {
+        let (mut a, mut b) = ready_pair();
+        let (ai, bi) = (a.id(), b.id());
+        a.set_off(bi, true);
+        assert!(settle_udp(&mut a, &mut b, |_, b| b.off_there(ai)));
+        assert!(!a.peers[&bi].ready() && !b.peers[&ai].ready());
+        // b knocks (it's told to right away here): no answer, no session.
+        b.peers.get_mut(&ai).unwrap().hs_sent = 0;
+        assert!(!settle_udp(&mut a, &mut b, |a, b| a.peers[&bi].ready()
+            || b.peers[&ai].ready()));
+        assert!(a.peers[&bi].key.is_some() && b.peers[&ai].key.is_some());
+        a.set_off(bi, false);
+        assert!(settle_udp(&mut a, &mut b, |a, b| a.peers[&bi].ready()
+            && b.peers[&ai].ready()));
+        assert!(!b.off_there(ai));
+    }
+
+    /// A new name reaches the paired PCs while everything goes on.
+    #[test]
+    fn a_new_name_ends_nothing() {
+        let (mut a, mut b) = ready_pair();
+        let (ai, bi) = (a.id(), b.id());
+        a.set_name("Desk in the attic");
+        assert!(settle_udp(&mut a, &mut b, |a, b| {
+            assert!(a.peers[&bi].ready() && b.peers[&ai].ready(), "still linked");
+            b.peer(ai).unwrap().name == "Desk in the attic"
+        }));
+    }
+
+    /// Removing a PC that was switched off lifts "Off" too, or pairing with
+    /// it again could never finish.
+    #[test]
+    fn a_removed_pc_isnt_off_any_more() {
+        let (mut a, b) = ready_pair();
+        let bi = b.id();
+        a.set_off(bi, true);
+        a.forget(bi).unwrap();
+        assert!(!a.off.contains(&bi));
+    }
+
     /// What a PC wants is asked again with every new session (it may have
     /// restarted with other choices), and a new pairing starts with
     /// nothing wanted.
@@ -4686,7 +6182,7 @@ mod tests {
         b.set_allow_home(false);
         assert!(!b.accepts("127.0.0.1".parse().unwrap()));
         assert!(!b.accepts("192.168.1.20".parse().unwrap()));
-        assert_eq!(b.pairings().len(), 0, "no live session while off");
+        assert!(!b.peers[&ai].ready(), "no live session while off");
         assert!(b.peers.contains_key(&ai), "the saved PC is kept");
         let outside = b.totals().outside;
         contract::pump(&mut a, &mut b, 700);
@@ -4712,5 +6208,415 @@ mod tests {
                 && b.peers[&ai].ready()),
             "back on, they meet again"
         );
+    }
+
+    fn picture(n: u32, key: bool, size: usize, at: u64) -> Packed {
+        Packed {
+            codec: crate::video::VP9,
+            key,
+            captured_us: at,
+            data: (0..size).map(|i| (i as u32 * 17 + n) as u8).collect(),
+        }
+    }
+
+    /// Two paired copies that can both show video, b's clock off by `skew`.
+    fn video_pair(skew: i64) -> (UdpLink, UdpLink) {
+        let (mut a, mut b) = pair_skewed(skew);
+        a.set_video_codecs(crate::video::VP9);
+        b.set_video_codecs(crate::video::VP9);
+        let bi = b.id();
+        assert!(settle_udp(&mut a, &mut b, |a, _| a.peer_video_codecs(bi) != 0));
+        (a, b)
+    }
+
+    /// Copies in use know these numbers. Watching must never read as "this PC
+    /// was switched off", which is what 4 says since Windows 0.1.3.
+    #[test]
+    fn ping_flags_keep_their_meaning() {
+        assert_eq!(
+            [
+                PING_PLAIN_OK,
+                PING_WANTS,
+                PING_OFF,
+                PING_WANTS_VIDEO,
+                PING_FILES
+            ],
+            [1, 2, 4, 8, 16]
+        );
+    }
+
+    #[test]
+    fn video_goes_only_when_offered_and_asked_for() {
+        let (mut a, mut b) = video_pair(0);
+        let (ai, bi) = (a.id(), b.id());
+        // Not offered, not asked for.
+        a.start_video(bi, 5_000_000, 5_000_000);
+        assert_eq!(a.send_video(bi, picture(0, true, 5000, 1)), Ok(false));
+        // Offered: the other PC hears of it, but nothing goes yet.
+        a.offer_video(bi, Some(What::Screen));
+        assert!(settle_udp(&mut a, &mut b, |_, b| {
+            b.video_offered(ai) == Some(What::Screen)
+        }));
+        assert!(!a.peer_shows_video(bi));
+        assert_eq!(a.send_video(bi, picture(0, true, 5000, 1)), Ok(false));
+        // Asked for: now it goes, whole.
+        b.set_shows_video(ai, true);
+        assert!(settle_udp(&mut a, &mut b, |a, _| a.peer_shows_video(bi)));
+        a.start_video(bi, 5_000_000, 5_000_000);
+        let f = picture(0, true, 50_000, a.clock());
+        assert_eq!(a.send_video(bi, f.clone()), Ok(true));
+        let mut got = None;
+        for _ in 0..200 {
+            a.poll();
+            b.poll();
+            got = got.or(b.take_video(ai));
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(got.expect("the frame").0, f);
+        // Hidden: nothing more goes, though it's still offered.
+        b.set_shows_video(ai, false);
+        assert!(settle_udp(&mut a, &mut b, |a, _| !a.peer_shows_video(bi)));
+        assert_eq!(a.send_video(bi, f.clone()), Ok(false));
+        assert!(a.video_out(bi).is_none());
+        // Stopped: the other PC hears that too, even if it asks again.
+        a.offer_video(bi, None);
+        b.set_shows_video(ai, true);
+        assert!(settle_udp(&mut a, &mut b, |_, b| b
+            .video_offered(ai)
+            .is_none()));
+        assert!(!a.peer_shows_video(bi));
+        assert_eq!(a.send_video(bi, f), Ok(false));
+    }
+
+    /// Two paired copies that take files, and a folder with one file of
+    /// `size` bytes to send.
+    fn files_pair(size: usize) -> (UdpLink, UdpLink, std::path::PathBuf) {
+        let (mut a, mut b) = pair();
+        a.set_takes_files(true);
+        b.set_takes_files(true);
+        let (ai, bi) = (a.id(), b.id());
+        assert!(settle_udp(&mut a, &mut b, |a, b| {
+            a.peer_takes_files(bi) == Some(true) && b.peer_takes_files(ai) == Some(true)
+        }));
+        let id = u64::from_le_bytes(random_bytes());
+        let dir = std::env::temp_dir().join(format!("lantern-files-udp-{id:016x}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let data: Vec<u8> = (0..size as u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        std::fs::write(dir.join("big.bin"), data).unwrap();
+        (a, b, dir)
+    }
+
+    fn offer_and_take(a: &mut UdpLink, b: &mut UdpLink, dir: &std::path::Path) {
+        let (ai, bi) = (a.id(), b.id());
+        a.send_files(bi, vec![dir.join("big.bin")]).unwrap();
+        assert!(settle_udp(a, b, |_, b| b.files(ai).1.is_some()));
+        let q = b.files(ai).1.unwrap();
+        assert_eq!(q.state, "asking");
+        let to = crate::files::SaveTo {
+            folder: dir.join("to"),
+            make: true,
+        };
+        assert!(b.answer_files(ai, q.batch, Some(to)));
+    }
+
+    fn over(l: &UdpLink, peer: LinkId, out: bool) -> bool {
+        let (o, i) = l.files(peer);
+        (if out { o } else { i }).is_some_and(|s| s.state == "done")
+    }
+
+    #[test]
+    fn files_and_sound_go_together() {
+        let (mut a, mut b, dir) = files_pair(40_000_000);
+        let (ai, bi) = (a.id(), b.id());
+        offer_and_take(&mut a, &mut b, &dir);
+        let begun = now_us();
+        let (mut seq, mut played) = (0, 0u32);
+        while !(over(&a, bi, true) && over(&b, ai, false) && seq > 200) {
+            assert!(now_us() - begun < 60_000_000, "{:?}", a.files(bi));
+            while (seq as u64) * BLOCK_US < now_us() - begun {
+                let at = a.clock();
+                a.send(bi, &demo_block(seq, at)).unwrap();
+                seq += 1;
+            }
+            a.poll();
+            b.poll();
+            let now = b.clock();
+            while let Some(block) = b.play_due(ai, now) {
+                played += 1;
+                assert_eq!(block.samples, demo_block(block.seq, 0).samples);
+            }
+            std::thread::sleep(std::time::Duration::from_micros(500));
+        }
+        assert!(played > 150);
+        assert_eq!(b.stats(ai).lost, 0);
+        assert_eq!(
+            std::fs::read(dir.join("to/big.bin")).unwrap(),
+            std::fs::read(dir.join("big.bin")).unwrap()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn files_go_on_when_link_starts_again() {
+        let (mut a, mut b, dir) = files_pair(30_000_000);
+        let (ai, bi) = (a.id(), b.id());
+        offer_and_take(&mut a, &mut b, &dir);
+        assert!(settle_udp(&mut a, &mut b, |a, _| {
+            a.files(bi).0.is_some_and(|s| s.part > 0.1)
+        }));
+        // A new session, and a new copy's empty hands filled again.
+        let kept = a.take_files();
+        assert!(!a.files_busy());
+        a.peers.get_mut(&bi).unwrap().session = None;
+        contract::pump(&mut a, &mut b, 50);
+        a.keep_files(kept);
+        let until = now_us() + 60_000_000;
+        while !(over(&a, bi, true) && over(&b, ai, false)) {
+            assert!(now_us() < until, "{:?} {:?}", a.files(bi), b.files(ai));
+            a.poll();
+            b.poll();
+            std::thread::sleep(std::time::Duration::from_micros(500));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_pc_switched_off_ends_the_files_on_both() {
+        let (mut a, mut b, dir) = files_pair(30_000_000);
+        let (ai, bi) = (a.id(), b.id());
+        offer_and_take(&mut a, &mut b, &dir);
+        assert!(settle_udp(&mut a, &mut b, |a, _| {
+            a.files(bi).0.is_some_and(|s| s.part > 0.05)
+        }));
+        a.set_off(bi, true);
+        assert!(settle_udp(&mut a, &mut b, |a, b| {
+            a.files(bi).0.is_some_and(|s| s.state == "failed")
+                && b.files(ai).1.is_some_and(|s| s.state == "failed")
+        }));
+        assert!(a.send_files(bi, vec![dir.join("big.bin")]).is_err());
+        b.take_files().finish();
+        assert_eq!(std::fs::read_dir(dir.join("to")).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_copy_without_files_is_never_offered_any() {
+        // b never says it takes files, like an older copy.
+        let (mut a, mut b) = pair();
+        let (ai, bi) = (a.id(), b.id());
+        a.set_takes_files(true);
+        contract::pump(&mut a, &mut b, 100);
+        assert_eq!(a.peer_takes_files(bi), Some(false));
+        assert!(
+            a.send_files(bi, vec!["x".into()])
+                .is_err_and(|e| e.contains("update Lantern Link there"))
+        );
+        // Nor does it take what's sent all the same, locked or not.
+        let mut body = vec![1u8];
+        body.resize(60, 0);
+        let p = a.peers.get_mut(&bi).unwrap();
+        let pkt = seal(ai, p, Kind::Files, &body).unwrap();
+        let from = a.sock.local_addr().unwrap();
+        b.handle(from, &pkt);
+        assert_eq!(b.files(ai), (None, None));
+        b.set_takes_files(true);
+        let refused = b.totals().refused;
+        b.handle(from, &packet(ai, Kind::Files, &body));
+        assert_eq!(b.totals().refused, refused + 1);
+        assert_eq!(b.files(ai), (None, None));
+    }
+
+    #[test]
+    fn a_copy_without_video_gets_and_sends_none() {
+        // b never says it can show video, like Lantern Audio or an older copy.
+        let (mut a, mut b) = pair();
+        let (ai, bi) = (a.id(), b.id());
+        a.set_video_codecs(crate::video::VP9);
+        a.offer_video(bi, Some(What::Window));
+        // Even if it asks.
+        b.set_shows_video(ai, true);
+        contract::pump(&mut a, &mut b, 400);
+        assert_eq!(a.peer_video_codecs(bi), 0);
+        assert!(a.peer_is_before_video(bi) && !b.peer_is_before_video(ai));
+        assert!(!a.peer_shows_video(bi));
+        // A ping from before video (it ends after the name) means none too.
+        assert!(a.peer_wants_sound(bi), "sound is as before");
+        // Not said about one that's only quiet for now.
+        let p = a.peers.get_mut(&bi).unwrap();
+        p.new_session();
+        assert!(!a.peer_is_before_video(bi));
+    }
+
+    #[test]
+    fn unlocked_and_unasked_video_is_refused() {
+        let (mut a, mut b) = video_pair(0);
+        let (ai, bi) = (a.id(), b.id());
+        let mut v = VideoOut::new(1, 5_000_000, 5_000_000);
+        v.push(1, picture(0, true, 1000, 1));
+        let body = v.packets(1).remove(0);
+        // Locked, but b doesn't show a's video.
+        let p = a.peers.get_mut(&bi).unwrap();
+        let pkt = seal(ai, p, Kind::Video, &body).unwrap();
+        let from = a.sock.local_addr().unwrap();
+        b.handle(from, &pkt);
+        assert!(b.take_video(ai).is_none());
+        // Shown, but not locked: refused, also with sound unlocked on both.
+        b.set_shows_video(ai, true);
+        a.set_lock_sound(false);
+        b.set_lock_sound(false);
+        assert!(settle_udp(&mut a, &mut b, |a, b| {
+            a.sound_locked(bi) == Some(false) && b.sound_locked(ai) == Some(false)
+        }));
+        let refused = b.totals().refused;
+        b.handle(from, &packet(ai, Kind::Video, &body));
+        b.handle(from, &packet(ai, Kind::VideoReport, &body));
+        assert_eq!(b.totals().refused, refused + 2);
+        assert!(b.take_video(ai).is_none());
+        // Locked and shown: taken.
+        let p = a.peers.get_mut(&bi).unwrap();
+        let pkt = seal(ai, p, Kind::Video, &body).unwrap();
+        b.handle(from, &pkt);
+        assert!(b.take_video(ai).is_some());
+    }
+
+    /// Two PCs whose clocks differ, sound and video together at real speed:
+    /// every frame comes, sound loses nothing, and each picture is due
+    /// when the sound recorded with it plays.
+    #[test]
+    fn sound_and_video_stay_whole_and_in_step() {
+        for skew in [0, 3_600_000_000, -86_400_000_000] {
+            let (mut a, mut b) = video_pair(skew);
+            let (ai, bi) = (a.id(), b.id());
+            a.offer_video(bi, Some(What::Screen));
+            b.set_shows_video(ai, true);
+            assert!(settle_udp(&mut a, &mut b, |a, b| {
+                a.peer_shows_video(bi) && a.peer_wants_sound(bi) && b.clock_offset_us(ai).is_some()
+            }));
+            a.start_video(bi, 20_000_000, 20_000_000);
+            let t0 = now_us();
+            let (mut seq, mut n, mut frames, mut played, mut worst) =
+                (0u32, 0u32, 0u32, 0u32, 0i64);
+            while now_us() - t0 < 1_500_000 {
+                let t = now_us() - t0;
+                while (seq as u64) * BLOCK_US <= t {
+                    a.send(bi, &demo_block(seq, a.clock())).unwrap();
+                    seq += 1;
+                }
+                if (n as u64) * 16_667 <= t {
+                    let key = a.video_out(bi).unwrap().take_key_request();
+                    let at = a.clock();
+                    assert_eq!(a.send_video(bi, picture(n, key, 40_000, at)), Ok(true));
+                    n += 1;
+                }
+                a.poll();
+                b.poll();
+                let now = b.clock();
+                while played as u64 * BLOCK_US <= t {
+                    if let Some(s) = b.play(ai, now) {
+                        assert_eq!(s.samples, demo_block(s.seq, 0).samples);
+                    }
+                    played += 1;
+                }
+                while let Some((f, at)) = b.take_video(ai) {
+                    frames += 1;
+                    if t > 800_000 {
+                        let here = f.captured_us as i64 - b.clock_offset_us(ai).unwrap();
+                        let sound = b.peers[&ai].buffer.delay_now as i64;
+                        worst = worst.max((at as i64 - here - sound).abs());
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_micros(500));
+            }
+            let s = b.stats(ai);
+            assert!(frames + 5 >= n && n > 80, "{frames} of {n}");
+            assert_eq!((s.lost, s.late), (0, 0), "sound was hurt: {s:?}");
+            assert!(worst < 60_000, "{worst} µs apart with clocks {skew} apart");
+        }
+    }
+
+    /// Video that comes later than its sound: the sound waits for it a bit,
+    /// and stops waiting once the video is gone.
+    #[test]
+    fn sound_waits_a_little_for_slow_video() {
+        let mut p = Peer::new(
+            PeerInfo {
+                id: LinkId::random(),
+                name: String::new(),
+                address: String::new(),
+                state: PeerState::Paired,
+            },
+            "127.0.0.1:1".parse().unwrap(),
+        );
+        let mut o = VideoOut::new(1, 5_000_000, 5_000_000);
+        let base = 10_000_000;
+        // Sound takes 5 ms, a picture 70 ms until it's whole.
+        for (seq, ms) in (0u32..).zip((0..60_000u64).step_by(5)) {
+            let now = base + ms * 1000;
+            p.buffer
+                .push_at(demo_block(seq, now - 5000), Some((now, 0)));
+            p.buffer.play(now, 0);
+            if ms % 20 == 0 && ms < 20_000 {
+                o.push(now, picture(0, ms == 0, 500, now - 70_000));
+                for b in o.packets(now) {
+                    p.video_in.packet(now, &b, Some(0));
+                }
+                p.video_in.take();
+            }
+            p.keep_in_step(now);
+            if ms == 19_000 {
+                let d = p.buffer.delay_now;
+                assert!((50_000.0..100_000.0).contains(&d), "{d}");
+            }
+        }
+        assert!(p.buffer.delay_now < 25_000.0, "{}", p.buffer.delay_now);
+        assert_eq!(p.buffer.stats.lost, 0);
+    }
+
+    /// A PC that's busy for a few seconds now and then (packing a larger
+    /// picture once more, say) sends pictures late in between: the sound
+    /// neither follows each time nor stops for it.
+    #[test]
+    fn sound_doesnt_follow_every_slow_spell_of_the_video() {
+        let mut p = Peer::new(
+            PeerInfo {
+                id: LinkId::random(),
+                name: String::new(),
+                address: String::new(),
+                state: PeerState::Paired,
+            },
+            "127.0.0.1:1".parse().unwrap(),
+        );
+        let mut o = VideoOut::new(1, 5_000_000, 5_000_000);
+        let base = 10_000_000;
+        let (mut most, mut pauses) = (0f64, 0);
+        for (seq, ms) in (0u32..).zip((0..90_000u64).step_by(5)) {
+            let now = base + ms * 1000;
+            p.buffer
+                .push_at(demo_block(seq, now - 5000), Some((now, 0)));
+            if p.buffer.play(now, 0).is_none() && ms > 1000 {
+                pauses += 1;
+            }
+            if ms % 20 == 0 {
+                // Four slow seconds in every twenty.
+                let late = if ms % 20_000 > 16_000 {
+                    160_000
+                } else {
+                    20_000
+                };
+                o.push(now, picture(0, ms == 0, 500, now - late));
+                for b in o.packets(now) {
+                    p.video_in.packet(now, &b, Some(0));
+                }
+                p.video_in.take();
+            }
+            p.keep_in_step(now);
+            if ms > 1000 {
+                most = most.max(p.buffer.delay_now);
+            }
+        }
+        assert_eq!(pauses, 0, "the sound paused");
+        assert!(most < 40_000.0, "{most}");
     }
 }

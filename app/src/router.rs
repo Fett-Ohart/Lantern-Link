@@ -225,7 +225,9 @@ fn ask(
             RouterLook::At(a) => upnp::find_router_at(a, Duration::from_secs(3)),
         };
         let Ok(router) = found else {
-            set(RouterInfo::new("refused"));
+            // Not a "no": nothing answered at all, which a VPN on this PC
+            // does too, however the router is set.
+            set(RouterInfo::new("silent"));
             if !wait(ASK_AGAIN) {
                 return None;
             }

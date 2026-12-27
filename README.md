@@ -1,15 +1,25 @@
 <p align="center">
-  <img src="assets/banner.png" alt="Lantern Link: send sound between your own PCs, paired with a code" width="100%">
+  <img src="assets/banner.png" alt="Lantern Link: sound, video and files between your own PCs" width="100%">
 </p>
 
 # Lantern Link
 
-Lantern Link sends live sound from one of your PCs to another, with very
+Lantern Link sends live sound, and video and files if you like, from one of your PCs to another, with very
 little delay: across your home network, or over the internet to a PC in
 another home. Pair two PCs once with a six-digit code and they remember
 each other. The sound between them is locked (encrypted) by
 default, and it goes straight from one PC to the other, never through a
 server.
+
+**New in 1.0:**
+
+- **Video:** show a screen, a window or a camera to another of your PCs.
+- **Files:** drop them on a PC, and somebody there presses Save.
+- **A PC in another home**, now also for PCs you already paired at home.
+
+<p align="center">
+  <img src="assets/app/your-pcs-showing.png" alt="Lantern Link showing a screen to another PC, with a red bar that says so and a Stop button" width="70%">
+</p>
 
 It works with any sound on your PC, not with any one brand of gear, so you
 can use it to:
@@ -20,19 +30,20 @@ can use it to:
 - listen to one PC through the headphones plugged into another
 - send sound to a friend's or a second home's PC over the internet
 
-> **Early, not finished.** For Windows there are early test downloads on
-> the [Releases page](https://github.com/Fett-Ohart/Lantern-Link/releases),
-> not signed yet. On Linux there is no download yet, so for now you
-> build it yourself (see [The app](#the-app)). The app runs on the real Link
-> code and works, but it still has [known issues](#known-issues), and help
-> is welcome (see [How to help](#how-to-help)). The shared Lantern Link code
-> (pairing, the lock and the sound link), its test app and the standalone
-> app all live in this repo, and
-> [Lantern Audio](https://github.com/Fett-Ohart/Lantern-Audio) builds on the
-> same code (see [Moving the code here](docs/MOVING-THE-CODE.md)).
+## Download
 
-**Picking this up or building it?** [STATUS.md](STATUS.md) says what works,
-what's broken, what's next and how to build it.
+From the [Releases page](https://github.com/Fett-Ohart/Lantern-Link/releases):
+
+- **Windows 10 and 11:** the .exe. There's nothing to install. It isn't
+  signed, so Windows warns first: click More info, then Run anyway.
+- **Linux Mint 22, Ubuntu 24.04, Debian 13 and similar:** the .deb. Removing
+  the package closes Lantern Link if it's open; your pairings and settings stay.
+- **SteamOS and most other Linux systems from 2024 or newer:** the AppImage.
+
+[Lantern Audio](https://github.com/Fett-Ohart/Lantern-Audio) has the same Link
+built in, from the same code (see
+[Moving the code here](docs/MOVING-THE-CODE.md)), so a PC with Lantern Audio
+doesn't need this one too.
 
 ## What it can do
 
@@ -41,19 +52,31 @@ what's broken, what's next and how to build it.
 - **Send, receive or both:** for each paired PC you choose whether this PC
   sends sound to it, plays sound from it, or both at once.
 - **Choose what to send:** everything you hear on this PC, one
-  microphone, only the apps you choose, or one of Lantern Audio's mixes
+  microphone, only the apps you choose (on Windows, one app), or one of Lantern Audio's mixes
   (the stream mix, your mix or the voice chat mix) when Lantern Audio is running.
 - **Only the apps you choose:** Lantern Link adds a sound device called
   "Lantern Link: to" and the other PC's name. Point an app at it and only
   that app's sound goes to that PC.
-- **Sound that arrives gets its own device:** called "Lantern Link: from"
-  and the other PC's name, like a microphone, so OBS, Discord or a
-  recording app can pick it up on its own.
+- **Sound that arrives plays on this PC,** and is never sent back to where it
+  came from. On Linux each PC has its own switch and volume, and its sound also
+  gets its own device, called "Lantern Link: from" and the other PC's name, like a
+  microphone, so OBS, Discord or a recording app can pick it up on its own.
 - **At home or in another home:** at home there is nothing to set up. For a
   PC somewhere else, see
   [Linking with a PC in another home](#linking-with-a-pc-in-another-home).
+- **Video too:** show a screen, one window or a camera to a paired PC. Nothing
+  is sent until you press Start showing and someone there presses Watch, a red
+  bar shows the whole time it's on, and video is always locked (see
+  [docs/VIDEO.md](docs/VIDEO.md)).
+- **Files too:** press Send files on a PC's card, or drop files on it. Someone
+  at the other PC presses Save each time, and they go into the folder "Lantern
+  Link" in its Downloads, or one you pick. Files are always locked, never replace one that's
+  there, and give way to sound and video (see [docs/FILES.md](docs/FILES.md)).
 - **Locked by default:** the sound is encrypted between your PCs, and
   always over the internet.
+- **Check for updates:** Settings shows your version and looks for a newer
+  one when you press the button, not before. On Linux Mint, Ubuntu and Debian,
+  new versions also show up in your Update Manager.
 - **Stays out of the way:** it can start when you log in and wait in the
   tray, and it has a Report a problem button that copies a report with no
   addresses, keys, codes or PC names in it.
@@ -64,9 +87,10 @@ The Lantern Link window is built and in this repo ([app/qml](app/qml)). It
 uses the same look as Lantern Audio: the Manrope font, Solar icons and the
 four styles (Midnight, Ember, Daylight and Console). It runs on the real Link
 code in this repo: it finds and pairs PCs, sends and plays sound through
-PipeWire, and opens the router only while "Link with a PC in another home"
+PipeWire, shows screens and cameras, sends files, and opens the router only while "Link with a PC in another home"
 is on. These
-pictures are taken from the real window, with made-up PCs.
+pictures are taken from the real window, with made-up PCs. (The Windows one is
+the real Windows program, run on Linux with Wine.)
 
 | Your PCs | Add a PC |
 | --- | --- |
@@ -76,13 +100,17 @@ pictures are taken from the real window, with made-up PCs.
 | --- | --- |
 | <img src="assets/app/another-home-open.png" alt="A PC in another home: the router opened the way in, the address stays hidden until Show"> | <img src="assets/app/settings.png" alt="Settings: the four looks, this PC's name, window and tray options, and Report a problem"> |
 
-| First start | Windows design (preview) |
+| Showing a screen | A file asks first |
 | --- | --- |
-| <img src="assets/app/welcome.png" alt="Welcome: name this PC and two plain choices"> | <img src="assets/app/your-pcs-windows.png" alt="The Windows version, where you pick where each PC plays the sound. On Linux, received sound comes in on its own sound device"> |
+| <img src="assets/app/your-pcs-showing.png" alt="Showing a screen: a red bar on top of every page says so, with Stop showing in it"> | <img src="assets/app/your-pcs-file.png" alt="Another PC wants to send a file: Save, Save somewhere else, or No thanks"> |
 
-The Windows picture is a preview of the planned design; the early test
-version may look different. On Linux, sound from another PC comes in on its own sound device,
-named after that PC, which apps like OBS can pick.
+| First start | On Windows |
+| --- | --- |
+| <img src="assets/app/welcome.png" alt="Welcome: name this PC and two plain choices"> | <img src="assets/app/your-pcs-windows.png" alt="The Windows program, where you pick where each PC plays the sound. On Linux, each PC has a switch and a volume there"> |
+
+The Windows app draws its own window, so it can look a little different. On Linux, sound from another PC plays on your main output and
+also comes in on its own sound device, named after that PC, which apps like
+OBS can pick.
 
 The other looks:
 
@@ -90,7 +118,8 @@ The other looks:
 | --- | --- | --- |
 | <img src="assets/app/your-pcs-ember.png" alt="Your PCs in the Ember look"> | <img src="assets/app/your-pcs-daylight.png" alt="Your PCs in the Daylight look"> | <img src="assets/app/your-pcs-console.png" alt="Your PCs in the Console look"> |
 
-To build the app (needs Rust, Qt 6 and PipeWire's development files):
+To build the app (needs Rust, the development files of Qt 6, PipeWire and
+VA-API (libva), a C compiler, make, perl and nasm):
 
 ```
 cargo build --release -p lantern-link-app
@@ -121,6 +150,13 @@ PCs has to be reachable from outside on UDP port 47801:
 - **Router with UPnP off:** you can open the port by hand in the router's
   settings ("port forwarding": UDP port 47801 to this PC). Lantern Link
   tells you which port, and you can remove it the same way.
+- **Windows Firewall:** on a Windows PC that has to be reachable, Windows
+  Firewall must allow Lantern Link too. Windows asks the first time; if that
+  was cancelled, allow it in Windows Security under "Firewall & network
+  protection", "Allow an app through firewall".
+- **A VPN on this PC** often hides your own router from Lantern Link, so it
+  says no router answered. This PC can still connect to a PC whose own
+  router opened the way in.
 - **Shared internet address:** some internet providers share one address
   between several homes (called carrier-grade NAT). Then nothing from
   outside can reach that PC, and Lantern Link says so. If there's a second
@@ -131,8 +167,8 @@ PCs has to be reachable from outside on UDP port 47801:
   another PC already has it.
 
 Only one of the two PCs needs to be reachable. Over the internet the sound
-is always locked. Linking two homes is built into the app, but it hasn't
-been tested between two real homes yet.
+is always locked. We tried it once so far
+(December 26, 2026), with one PC going out to the internet in another country.
 
 ## How it works
 
@@ -150,7 +186,9 @@ been tested between two real homes yet.
   goes through a server of ours or
   anyone else's. For a PC somewhere else, Lantern Link can ask your home
   router (UPnP) to open that one port while "Link with a PC in another
-  home" is on, and closes it again when you turn that off.
+  home" is on, and closes it again when you turn that off. "Check for
+  updates" is the one thing that asks a server: when you press it, it reads
+  the list of releases on GitHub, and it sends nothing about you or your PCs.
 - **Steady sound:** sound goes in 5 ms blocks. The receiving PC keeps a
   small buffer that grows when the connection is uneven and shrinks again
   when it settles, so the delay stays as low as the connection allows.
@@ -167,37 +205,37 @@ been tested between two real homes yet.
   exactly, none were lost, and the average delay was about 43 ms, with 2
   short moments where the buffer ran dry. Music and test tones played
   smoothly.
-- **Windows:** the early Windows version has only been tested under Wine so
-  far, against a Linux PC. It still needs a test on a real Windows PC.
-- **Two-way sound:** sending both ways at once has passed tests between two
-  copies on one PC, but not yet between two real PCs.
-- **Two homes:** linking over the internet is built in, but hasn't been
-  tried between two real homes yet.
+- **Windows (December 25, 2026):** a real Windows laptop and a Linux PC running
+  Lantern Audio found each other, paired and played music both ways at once,
+  with 15 to 28 ms of delay and no gaps heard. Closing and opening again
+  brought the sound back by itself. "One app" and a microphone haven't been
+  tried on a real Windows PC yet.
+- **Video and files (December 26, 2026):** the same two showed a screen with sound
+  in 1080p at 60 pictures a second, and sent files. A 288 MB file took
+  19 to 26 seconds and arrived exactly as it was sent.
+- **Two homes:** tried once on December 26, 2026: a Windows laptop at home and
+  a Linux PC that went out to the internet through Brisbane (a VPN), with
+  sound and a shown screen, at about 245 ms. More tries are welcome.
 - **Automated tests:** every build runs unit tests, shared checks for the
   network code, tests with hostile packets, a test where two separate
   copies pair and send sound both ways, and tests that click through the
-  whole window: 84 tests for the app, 105 for the shared core and 130 for the
-  window.
+  whole window.
 
 ## Plans
 
 - Fix the [known issues](#known-issues) below.
-- Try two-way sound between two real PCs, and linking two real homes.
-- A Linux download, once it's ready.
-- A signed Windows version, checked on a real Windows PC.
+- Try linking more homes, with routers of many kinds.
+- A signed Windows version.
 
 ## Known issues
 
 The 14 problems that the December 16, 2026 release check found are fixed.
 These are still open:
 
-- **Two-way sound between two real PCs isn't tried yet.** It's tested
-  between two copies of the app on one PC.
-- **Linking two different homes over the internet isn't tried yet** with
-  real PCs.
-- **Windows:** the early test version isn't signed yet, so Windows warns
-  before it runs. It's been tried under Wine only, and the Tab key doesn't
-  move between buttons yet. On Windows 10 older than version 2004,
+- **Video on the graphics card** is experimental: it hasn't been tried on
+  a real card yet, and is off until you turn it on.
+- **Windows:** the program isn't signed yet, so Windows warns
+  before it runs. The Tab key doesn't move between buttons yet. On Windows 10 older than version 2004,
   "Everything you hear" also sends back what comes from the other PC.
 - **One at a time on the same PC:** Lantern Audio's built-in Link and this
   app use the same network port, so only one of them can link on a PC at
@@ -239,10 +277,13 @@ Lantern Link is free and open, and help of any size is welcome.
 - `app`: the Lantern Link app: its window (`app/qml`), the code that joins
   the window to the core (`app/src`) and its PipeWire sound (`app/cpp`).
 - `crates/lantern-link`: the shared core: the network transport, pairing
-  steps, which addresses are allowed, the router (UPnP) helper, test sounds
+  steps, which addresses are allowed, sending files, the router (UPnP) helper, test sounds
   and privacy-safe reports. Plain Rust with no outside libraries.
 - `crates/lantern-lock`: the lock: SPAKE2 for the code, Noise for keys and
   sealing, and the key file.
+- `crates/lantern-video`: packs and unpacks video, with `crates/libvpx`, our
+  copy of Google's VP9 library, and `crates/dav1d`, our copy of VideoLAN's
+  AV1 reader.
 - `crates/snow`, `crates/spake2`: the copied security libraries, with their
   licenses and `UPSTREAM.md` notes.
 - `crates/cxx`, `crates/cxx-qt`: the copied libraries that join the app's
@@ -264,7 +305,7 @@ To build and test it you need Rust 1.88 or newer:
 ```
 cargo test --release --workspace
 cargo build --release -p lantern-link-tester
-cargo build --release -p lantern-link-app   # also needs Qt 6 and PipeWire's development files
+cargo build --release -p lantern-link-app   # also needs the development files of Qt 6, PipeWire and libva
 ```
 
 ## Works great with Lantern Audio
@@ -288,7 +329,8 @@ CXX-Qt libraries (MIT or Apache-2.0).
 
 The pictures in `assets/` are our own. The icon, banner and social preview
 are drawn by `tools/make_pictures.py`, and the window pictures in
-`assets/app/` are taken from the real app by `tools/app_shots.py`. The text in
+`assets/app/` are taken from the real app by `tools/app_shots.py` (the Windows
+one by hand, from the Windows program in Wine). The text in
 them uses the Manrope font (SIL Open Font License 1.1).
 
 The desktop entry, app info and package scripts are in `packaging/`. See

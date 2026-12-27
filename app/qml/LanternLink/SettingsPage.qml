@@ -24,6 +24,8 @@ Page {
     // Set when another PC's request takes the window away mid-typing: the
     // name isn't saved then, and is still there to finish on coming back.
     property bool holdName: false
+    // Quitting saves a name typed before going to another app.
+    function saveName() { if (link && nameField.edited && nameField.text.trim() !== "") { link.rename(nameField.text.replace(/[\r\n\t\u0085\u2028\u2029]+/g, " ")); nameField.edited = false } }
     onVisibleChanged: { if (visible) holdName = false; else showReport = false }
     function focusName() { nameField.forceActiveFocus(); nameField.selectAll() }
 
@@ -103,6 +105,70 @@ Page {
     Card {
         width: pg.contentW
         Column {
+            width: parent.width; spacing: 12
+            Txt { text: "Files from your PCs"; font.pixelSize: 15; font.weight: Font.Bold }
+            Txt {
+                objectName: "settings:filesfolder"; width: parent.width; wrapMode: Text.Wrap; font.capitalization: Font.MixedCase
+                text: pg.link && pg.link.filesFolder ? pg.link.filesFolder : "\"Lantern Link\" in your Downloads"
+            }
+            Flow {
+                width: parent.width; spacing: 8
+                PillButton { objectName: "settings:filespick"; about: "for files from your PCs"; text: "Pick a folder..."; onClicked: pg.link.filesPickAlways() }
+                PillButton { objectName: "settings:filesreset"; visible: pg.link !== null && pg.link.filesFolder !== ""; text: "Use Downloads"; onClicked: pg.link.setFilesFolder("") }
+            }
+            Note { width: parent.width; text: "Files you say yes to go there. Lantern Link still asks every time." }
+        }
+    }
+
+    Card {
+        width: pg.contentW
+        visible: pg.link !== null && pg.link.videoCardThere === true
+        Column {
+            width: parent.width; spacing: 12
+            Txt { text: "Video"; font.pixelSize: 15; font.weight: Font.Bold }
+            Toggle { objectName: "settings:videocard"; label: "Use the graphics card for video (Experimental)"; helpName: "videocard"; help: "Newer graphics cards can make AV1 video, which looks better at the same speed and leaves the processor free for games. Lantern Link tests the card for a moment first and uses the processor when the test fails or the other PC can't show AV1. It's new and hasn't been tried on many cards, so turn it off if the video looks wrong."; checked: pg.link ? pg.link.videoCard === true : true; onToggled: (on) => pg.link.videoCard = on }
+            Note { objectName: "settings:videocardnote"; width: parent.width; tone: "warn"; icon: "warn"; text: pg.link && pg.link.videoCardNote ? pg.link.videoCardNote : ""; visible: text !== "" }
+        }
+    }
+
+    // About Lantern Link itself. It only looks online when this is pressed.
+    Card {
+        width: pg.contentW
+        Column {
+            id: news
+            width: parent.width; spacing: 10
+            property var s: pg.link ? pg.link.appUpdate("") : ({ step: "", version: "", apt: false })
+            property string openedLink: ""
+            readonly property bool busy: s.step === "checking" || s.step === "installing"
+            function press() {
+                if (busy) return
+                if (s.step === "newer" && !s.apt) {
+                    openedLink = "https://github.com/Fett-Ohart/Lantern-Link/releases"
+                    if (pg.link.simUpdate === undefined) Qt.openUrlExternally(openedLink)
+                } else s = pg.link.appUpdate(s.step === "newer" ? "install" : "check")
+            }
+            Timer { interval: 300; repeat: true; running: news.busy; onTriggered: news.s = pg.link.appUpdate("") }
+            Txt { objectName: "settings:version"; text: "Lantern Link" + (pg.link && pg.link.version ? " " + pg.link.version : ""); font.pixelSize: 15; font.weight: Font.Bold }
+            Note {
+                objectName: "settings:news"; width: parent.width
+                text: news.s.step === "checking" ? "Looking..."
+                    : news.s.step === "newest" ? "You have the newest version."
+                    : news.s.step === "newer" ? (news.s.apt ? "Lantern Link " + news.s.version + " is out. Your computer asks for your password, then only Lantern Link is updated. Your settings stay."
+                                                            : "Lantern Link " + news.s.version + " is out. The download page has the file for your computer.")
+                    : news.s.step === "unknown" ? "Couldn't check right now. Is the internet working? Try again in a moment."
+                    : news.s.step === "installing" ? "Updating to " + news.s.version + "... You can keep using Lantern Link."
+                    : news.s.step === "installed" ? "Lantern Link " + news.s.version + " is installed. Quit Lantern Link and open it again to use it."
+                    : news.s.step === "notinstalled" ? news.s.version + " couldn't be installed right now. It can take an hour until your computer finds a new version. Try again later, or let your Update Manager bring it."
+                    : news.s.apt ? "New versions also show up in your computer's Update Manager by themselves."
+                    : "Lantern Link only looks online for a new version when you press this, and sends nothing about you."
+            }
+            PillButton { objectName: "settings:newspress"; visible: news.s.step !== "installed"; enabled: !news.busy; text: news.s.step === "newer" ? (news.s.apt ? "Update now" : "Open the download page") : "Check for updates"; onClicked: news.press() }
+        }
+    }
+
+    Card {
+        width: pg.contentW
+        Column {
             width: parent.width; spacing: 10
             Txt { text: "Help"; font.pixelSize: 15; font.weight: Font.Bold }
             Row {
@@ -115,7 +181,7 @@ Page {
                         if (pg.showReport) copyRep.forceActiveFocus()
                     }
                 }
-                Info { name: "report"; anchors.verticalCenter: parent.verticalCenter; text: "Makes a short report you can read, then copy into a message or a bug report. It holds the app version, your system's name (like Linux Mint), your settings and how many packets were sent or turned away, never addresses, keys, codes or PC names." }
+                Info { name: "report"; anchors.verticalCenter: parent.verticalCenter; text: "Makes a short report you can read, then copy into a message or a bug report. It holds the app version, your system's name (like Linux Mint), your settings, how many packets were sent or turned away, and how the connection to each PC is doing (as PC 1, PC 2), never addresses, keys, codes or PC names." }
             }
             Rectangle {
                 visible: pg.showReport; width: parent.width; height: rep.implicitHeight + 20; radius: 10; color: pg.t.well; border.color: pg.t.border

@@ -139,45 +139,55 @@ impl LinkId {
 }
 
 /// Drops packets seen before, and packets too far behind the newest one.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct ReplayWindow {
     newest: Option<u64>,
-    /// Bit i: newest - i was seen.
-    seen: u128,
+    /// One bit for each of the last [`ReplayWindow::SPAN`] counters, at
+    /// `counter % SPAN`: set when that packet was seen.
+    seen: [u64; WORDS],
+}
+
+const WORDS: usize = 64;
+
+impl Default for ReplayWindow {
+    fn default() -> ReplayWindow {
+        ReplayWindow {
+            newest: None,
+            seen: [0; WORDS],
+        }
+    }
 }
 
 impl ReplayWindow {
-    /// How far behind the newest packet a packet may still arrive.
-    pub const SPAN: u64 = 128;
+    /// How far behind the newest packet a packet may still arrive. Wide
+    /// enough that a sound packet overtaken by a burst of video packets is
+    /// still taken.
+    pub const SPAN: u64 = 64 * WORDS as u64;
 
     /// True (and remembered) if `counter` is new.
     pub fn accept(&mut self, counter: u64) -> bool {
+        let (word, bit) = ((counter % Self::SPAN / 64) as usize, 1u64 << (counter % 64));
         match self.newest {
-            None => {
-                self.newest = Some(counter);
-                self.seen = 1;
-                true
-            }
-            Some(n) if counter > n => {
-                let shift = counter - n;
-                self.seen = if shift >= Self::SPAN {
-                    0
-                } else {
-                    self.seen << shift
-                };
-                self.seen |= 1;
-                self.newest = Some(counter);
-                true
-            }
-            Some(n) => {
-                let back = n - counter;
-                if back >= Self::SPAN || self.seen & (1u128 << back) != 0 {
+            Some(n) if counter <= n => {
+                if n - counter >= Self::SPAN || self.seen[word] & bit != 0 {
                     return false;
                 }
-                self.seen |= 1u128 << back;
-                true
+            }
+            newest => {
+                // The places of the counters skipped over are free again.
+                match newest {
+                    Some(n) if counter - n < Self::SPAN => {
+                        for c in n + 1..counter {
+                            self.seen[(c % Self::SPAN / 64) as usize] &= !(1 << (c % 64));
+                        }
+                    }
+                    _ => self.seen = [0; WORDS],
+                }
+                self.newest = Some(counter);
             }
         }
+        self.seen[word] |= bit;
+        true
     }
 }
 
@@ -520,10 +530,32 @@ mod tests {
         assert!(w.accept(7));
         assert!(w.accept(6), "a little out of order is fine");
         assert!(!w.accept(6));
-        assert!(w.accept(1000));
-        assert!(!w.accept(1000 - ReplayWindow::SPAN), "too far behind");
-        assert!(w.accept(1000 - ReplayWindow::SPAN + 1));
-        assert!(w.accept(5000));
-        assert!(!w.accept(1000));
+        assert!(w.accept(10_000));
+        assert!(!w.accept(10_000 - ReplayWindow::SPAN), "too far behind");
+        assert!(w.accept(10_000 - ReplayWindow::SPAN + 1));
+        assert!(w.accept(50_000));
+        assert!(!w.accept(10_000));
+        // The same as simply remembering every counter, for a long run of
+        // jumps ahead and back.
+        let (mut w, mut all, mut top) = (
+            ReplayWindow::default(),
+            std::collections::HashSet::new(),
+            0u64,
+        );
+        let mut x = 7u64;
+        for i in 0..200_000u64 {
+            x = x
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let r = x >> 33;
+            let c = match i % 500 {
+                0 => top + r % 9000,
+                _ if r.is_multiple_of(3) => top + 1 + r % 4,
+                _ => top.saturating_sub(r % 5000),
+            };
+            let new = c + ReplayWindow::SPAN > top && all.insert(c);
+            assert_eq!(w.accept(c), new, "{c} with {top} the newest");
+            top = top.max(c);
+        }
     }
 }

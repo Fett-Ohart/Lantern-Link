@@ -21,5 +21,8 @@ class OnTheSystemsQt(unittest.TestCase):
         if "module \"QtTest\" is not installed" in text:
             self.skipTest("Qt's QtTest QML module isn't installed")
         self.assertEqual(out.returncode, 0, text[-3000:])
-        self.assertNotIn("QWARN", text, text[-3000:])
+        # Closing the window ends the app with Qt.exit, which this runner
+        # has nothing connected to.
+        warned = [x for x in text.splitlines() if "QWARN" in x and "Signal QQmlEngine::exit() emitted" not in x]
+        self.assertEqual(warned, [])
         self.assertIn("0 failed", text)

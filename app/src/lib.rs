@@ -3,7 +3,9 @@
 //! The Lantern Link app: the window, and the working Link behind it on top
 //! of the shared Link core (crates/lantern-link).
 pub mod app_instance;
+pub mod app_update;
 pub mod autostart;
+pub mod camera;
 pub mod core;
 pub mod engine;
 #[cfg(test)]
@@ -11,6 +13,9 @@ mod packaging_tests;
 pub mod router;
 pub mod settings;
 pub mod sound;
+pub mod video;
+pub mod video_linux;
+pub mod x11;
 
 /// This copy's socket, taken at start (see app_instance.rs).
 pub(crate) static CLAIMED: std::sync::Mutex<Option<app_instance::Claimed>> =
@@ -32,6 +37,9 @@ pub fn run() -> i32 {
     {
         println!("Lantern Link {}", env!("CARGO_PKG_VERSION"));
         return 0;
+    }
+    if std::env::args().nth(1).as_deref() == Some(video_linux::LOOK_FOR_CARD) {
+        return video_linux::look_for_card();
     }
     // Only one copy at a time. Started at login while a copy is already
     // running: nothing to do. Opened again from the app menu: the running
@@ -94,11 +102,15 @@ pub fn run() -> i32 {
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
 
+    // Before anything opens a connection to an X11 desktop.
+    x11::prepare();
     // A Qt Widgets app object, because the tray menu needs Widgets on KDE
     // (see cpp/widgets_app.cpp).
     let name = std::ffi::CString::new("Lantern Link").expect("no zero bytes");
     // SAFETY: made once, on the main thread, before any other Qt object.
     let app = unsafe { lantern_link_app_new(name.as_ptr()) };
+    // SAFETY: tells QML about one more kind of item, before any is made.
+    unsafe { lantern_link_register_video() };
     let mut engine = QQmlApplicationEngine::new();
     let mut loaded = false;
     if let Some(mut engine) = engine.as_mut() {
@@ -136,6 +148,7 @@ pub fn run() -> i32 {
 }
 
 unsafe extern "C" {
+    fn lantern_link_register_video();
     fn lantern_link_app_new(name_utf8: *const std::ffi::c_char) -> *mut std::ffi::c_void;
     fn lantern_link_app_exec(app: *mut std::ffi::c_void) -> i32;
     fn lantern_link_engine_loaded(engine: *const std::ffi::c_void) -> i32;

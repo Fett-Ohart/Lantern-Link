@@ -19,6 +19,8 @@ id=io.github.fett_ohart.LanternLink
 
 # Without PipeWire's development files the app can't move sound.
 pkg-config --exists libpipewire-0.3 || { echo "build: install libpipewire-0.3-dev first (Lantern Link's sound needs it)" >&2; exit 1; }
+# Without VA-API's the app would never use a graphics card for AV1.
+pkg-config --exists 'libva >= 1.20' || { echo "build: install libva-dev first (2.20 or newer)" >&2; exit 1; }
 cargo build --release --locked -p lantern-link-app --manifest-path "$here/Cargo.toml"
 
 work=$(mktemp -d)
@@ -58,24 +60,40 @@ fi
 qml="qml6-module-qtqml, qml6-module-qtqml-models, qml6-module-qtquick, qml6-module-qtquick-controls, qml6-module-qtquick-templates, qml6-module-qtquick-window, qml6-module-qtqml-workerscript, qml6-module-qt-labs-platform, qt6-qpa-plugins"
 
 mkdir -p "$root/DEBIAN"
+# A test copy (0.2.0-test2) is older than what it tests, which a "~" says.
+debver=$(printf '%s' "$version" | tr - '~')
 size=$(du -sk "$root/usr" | cut -f1)
 cat > "$root/DEBIAN/control" <<CTRL
 Package: lantern-link
-Version: $version
+Version: $debver
 Architecture: $arch
 Maintainer: Joshua C <107557387+Fett-Ohart@users.noreply.github.com>
 Installed-Size: $size
-Depends: $shlibs, $qml
-Recommends: pipewire, wireplumber, qt6-wayland
+Depends: $shlibs, $qml, curl
+Recommends: pipewire, wireplumber, qt6-wayland, xdg-desktop-portal
+Suggests: libva-drm2
 Section: sound
 Priority: optional
 Homepage: https://github.com/Fett-Ohart/Lantern-Link
-Description: Send sound between your own PCs
- Lantern Link sends sound between your own PCs, at home or in another
- home. Pair two PCs once with a short code, then pick for each one whether
- it sends, receives or both. Made for Lantern Audio, and works on its own
+Description: Send sound, video and files between your own PCs
+ Lantern Link sends sound, video and files between your own PCs, at home
+ or in another home. Pair two PCs once with a short code, then pick for each one whether
+ it sends, receives or both. It can also show a screen, a window or a
+ camera on the other PC, and send files. Made for Lantern Audio, and works on its own
  too. It is not made by or affiliated with Beacn.
 CTRL
+
+# Its updates come through the computer's own Update Manager (the source is
+# Lantern Audio's, packaging/apt there; nothing without its public key).
+if [ -f "$here/packaging/apt/lantern.asc" ]; then
+    for when in add:postinst remove:postrm; do
+        { printf '#!/bin/sh\nset -e\n'; sh "$here/packaging/apt/apt-source.sh" "${when%:*}"; } > "$root/DEBIAN/${when#*:}"
+        chmod 755 "$root/DEBIAN/${when#*:}"
+    done
+fi
+install -m755 "$here/packaging/deb/on-remove.sh" "$root/DEBIAN/prerm"
+# So dpkg can tell whether an installed file was damaged.
+(cd "$root" && find . -type f -not -path './DEBIAN/*' -printf '%P\0' | sort -z | xargs -0 md5sum > DEBIAN/md5sums)
 
 mkdir -p "$out"
 dpkg-deb --root-owner-group --build "$root" "$out/lantern-link_${version}_$arch.deb"
