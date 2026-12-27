@@ -210,6 +210,9 @@ is always locked. We tried it once so far
   with 15 to 28 ms of delay and no gaps heard. Closing and opening again
   brought the sound back by itself. "One app" and a microphone haven't been
   tried on a real Windows PC yet.
+- **Video and files (December 26, 2026):** the same two showed a screen with sound
+  in 1080p at 60 pictures a second, and sent files. A 288 MB file took
+  19 to 26 seconds and arrived exactly as it was sent.
 - **Two homes:** tried once on December 26, 2026: a Windows laptop at home and
   a Linux PC that went out to the internet through Brisbane (a VPN), with
   sound and a shown screen, at about 245 ms. More tries are welcome.

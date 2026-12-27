@@ -49,7 +49,7 @@
     <binary>lantern-link</binary>
   </provides>
   <releases>
-    <release version="1.0.0" date="2026-12-26">
+    <release version="1.0.0" date="2026-12-27">
       <description>
         <p>
           The first finished version: sound both ways, your screen, a window
