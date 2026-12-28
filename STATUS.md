@@ -1,6 +1,6 @@
 # Where Lantern Link stands
 
-Written December 27, 2026. A short note for picking the work back up. The
+Written December 28, 2026. A short note for picking the work back up. The
 [README](README.md) has the full picture.
 
 ## Which branch is what

@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Arch Linux package (not for SteamOS: there the AppImage is the way, since
+# SteamOS updates replace system packages). The README says how to use it.
+pkgname=lantern-link
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Send sound, video and files between your own PCs"
+arch=('x86_64')
+url="https://github.com/Fett-Ohart/Lantern-Link"
+license=('GPL-3.0-or-later')
+depends=('curl' 'qt6-base' 'qt6-declarative' 'pipewire' 'wireplumber' 'gcc-libs' 'glibc')
+optdepends=('qt6-wayland: Wayland desktops'
+            'xdg-desktop-portal: showing a screen or window on Wayland'
+            'libva: packing video on AMD and Intel graphics cards')
+makedepends=('cargo' 'clang' 'libva' 'make' 'nasm' 'perl')
+# makepkg's link-time optimisation flags don't mix with Rust's own linking.
+options=('!lto' '!debug')
+# The published version, not today's main. GitHub packs this file from the tag
+# when it is asked for, so there is no checksum to keep here.
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+    cd "Lantern-Link-$pkgver"
+    cargo build --release --locked -p lantern-link-app
+}
+
+check() {
+    cd "Lantern-Link-$pkgver"
+    cargo test --release --locked
+}
+
+package() {
+    cd "Lantern-Link-$pkgver"
+    install -Dm755 target/release/lantern-link "$pkgdir/usr/bin/lantern-link"
+    sh packaging/linux/install-desktop-files.sh "$pkgdir/usr"
+    # Our license, the notices and every license text of what's copied in
+    # (Arch keeps license files in /usr/share/licenses).
+    sh packaging/licenses/install.sh "$pkgdir/usr/share/licenses/$pkgname"
+}

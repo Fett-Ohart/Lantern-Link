@@ -48,6 +48,27 @@ sudo apt-get update
 sudo apt-get install lantern-link
 ```
 
+**Arch Linux** (not SteamOS: take the AppImage there). There's no ready-made
+package yet, so your PC builds one from the newest published version. That took
+about 8 minutes on a PC with 4 processor cores. Copy this into a terminal, as
+yourself and not as root:
+
+```
+sudo pacman -Syu --needed base-devel
+mkdir -p ~/lantern-link
+cd ~/lantern-link
+curl -fLO https://raw.githubusercontent.com/Fett-Ohart/Lantern-Link/main/packaging/arch/PKGBUILD
+makepkg -sic
+```
+
+It asks for your password for the parts the build needs, and again at the end
+to install Lantern Link. Then it's in your app menu.
+
+- **Update:** quit Lantern Link from its tray icon and run the same lines again.
+  `pacman -Syu` alone doesn't bring new versions of it.
+- **Remove:** quit Lantern Link, then `sudo pacman -R lantern-link`. Your
+  pairings and settings stay.
+
 [Lantern Audio](https://github.com/Fett-Ohart/Lantern-Audio) has the same Link
 built in, from the same code (see
 [Moving the code here](docs/MOVING-THE-CODE.md)), so a PC with Lantern Audio
