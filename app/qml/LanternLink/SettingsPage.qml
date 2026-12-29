@@ -196,9 +196,15 @@ Page {
         }
     }
 
-    Txt {
-        width: pg.contentW; wrapMode: Text.WordWrap; font.pixelSize: 12; color: pg.t.dim; lineHeight: 1.2
-        text: "Lantern Link" + (pg.link && pg.link.version ? " " + pg.link.version : "") + " · free and open source (GPL-3.0-or-later) · made for Lantern Audio and works on its own. Not made by or linked to Beacn. Font: Manrope (SIL Open Font License). Solar icons by 480 Design, CC BY 4.0."
+    Item {
+        // Dash stands in the page's own corner, right of the text and a little under it.
+        width: pg.contentW; height: Math.max(credit.height, dash.height - 26)
+        Txt {
+            id: credit; objectName: "settings:credit"
+            width: Math.min(parent.width, dash.x - 24); wrapMode: Text.WordWrap; font.pixelSize: 12; color: pg.t.dim; lineHeight: 1.2
+            text: "Lantern Link" + (pg.link && pg.link.version ? " " + pg.link.version : "") + " · free and open source (GPL-3.0-or-later) · made for Lantern Audio and works on its own. Not made by or linked to Beacn. Font: Manrope (SIL Open Font License). Solar icons by 480 Design, CC BY 4.0."
+        }
+        WavingDash { id: dash; objectName: "settings:dash"; x: pg.width - 2 * 32 + 14 - width; y: parent.height + 26 - height; flick: pg; ground: pg.t.bg; ink: pg.t.text; light: pg.t.light }
     }
     // A new name from elsewhere shows here, but never over a name being typed.
     onLinkChanged: nameField.text = link ? link.name : ""
