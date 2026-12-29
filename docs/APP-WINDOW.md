@@ -51,7 +51,7 @@ they fail if the window prints any QML or JavaScript warning.
 | own window | the video of a PC being watched | `VideoWindow.qml`, `VideoPicture.qml` |
 | Add a PC | PCs found at home (also a paired one that forgot this PC), or an address; this PC then shows a six-digit code to type on the other one. When another PC starts pairing, this page asks for the code it shows. | `AddPage.qml`, `CodeBoxes.qml` |
 | A PC in another home | linking over the internet, router state, this home's address (hidden until Show), connecting to theirs | `AwayPage.qml` |
-| Settings | look, this PC's Link name, window and tray, Report a problem, credits | `SettingsPage.qml` |
+| Settings | look, this PC's Link name, window and tray, Report a problem, credits | `SettingsPage.qml`, `WavingDash.qml` (a faint Dash in the corner, for fun) |
 | tray | status, Stop showing video (while it is shown), Hide/Show, Pause all PCs, Settings, Quit | `Tray.qml` |
 
 `plat` is `"linux"` or `"windows"`; on Windows the wording changes where the

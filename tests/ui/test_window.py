@@ -844,6 +844,27 @@ class Window_(unittest.TestCase):
         self.assertTrue(w.find("sendNote:p1").property("visible"))
         self.assertIn("isn't running", w.find("sendNote:p1").property("text"))
 
+    def test_dash_waves_only_while_he_is_in_view(self):
+        w = self.w
+        w.page(3)
+        page, dash, credit = w.find("page:3"), w.find("settings:dash"), w.find("settings:credit")
+        page.setProperty("contentY", 0)
+        wait(900)
+        self.assertFalse(dash.property("seen"))
+        self.assertEqual(dash.property("turn"), 0)
+        page.setProperty("contentY", page.property("contentHeight") - page.height())
+        wait(60)
+        self.assertTrue(dash.property("seen"))
+        turns = set()
+        for _ in range(12):
+            wait(100)
+            turns.add(round(dash.property("turn")))
+        self.assertGreater(len(turns), 2, "his hand moves")
+        self.assertLess(credit.x() + credit.width(), dash.x(), "he stands beside the words")
+        page.setProperty("contentY", 0)
+        wait(60)
+        self.assertEqual(dash.property("turn"), 0, "and rests out of view")
+
     def test_settings_name_follows_this_pcs_name(self):
         w = self.w
         w.page(3)

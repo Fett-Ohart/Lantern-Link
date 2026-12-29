@@ -40,4 +40,5 @@ VideoPicture 1.0 VideoPicture.qml
 VideoWindow 1.0 VideoWindow.qml
 Volume 1.0 Volume.qml
 WaitingBar 1.0 WaitingBar.qml
+WavingDash 1.0 WavingDash.qml
 WelcomePage 1.0 WelcomePage.qml
